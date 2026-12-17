@@ -132,7 +132,7 @@ export function bindScenePresence({ awareness, modeler, host, me, nameOf }) {
   }
 
   awareness.on('change', sync);
-  offFrame = modeler.onFrame(frame);
+  offFrame = modeler.addFrameListener(frame);
   sync();
   return { onSelect, onDragStart, onDragEnd, dispose };
 }

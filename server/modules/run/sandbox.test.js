@@ -271,3 +271,19 @@ test('dockerArgs falls back to the default memory cap when memMb is null', () =>
   assert.equal(args[args.indexOf('--memory') + 1], '1024m');
   assert.equal(args.some((a) => a.startsWith('cpu=')), false);
 });
+
+test('blockedAncestor finds a folder the sandbox user cannot enter', async () => {
+  const { blockedAncestor } = await import('./sandbox.js');
+  const { mkdtempSync, mkdirSync, chmodSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const base = mkdtempSync(join(tmpdir(), 'kiln-blk-'));
+  try {
+    chmodSync(base, 0o755);
+    mkdirSync(join(base, 'private/data'), { recursive: true });
+    chmodSync(join(base, 'private'), 0o700);
+    assert.equal(blockedAncestor(join(base, 'private/data')), join(base, 'private'));
+    chmodSync(join(base, 'private'), 0o755);
+    assert.equal(blockedAncestor(join(base, 'private/data/not-yet')), null);
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});

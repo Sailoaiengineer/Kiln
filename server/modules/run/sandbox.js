@@ -5,6 +5,7 @@
 import { spawn, spawnSync, execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmod, chown, mkdir, rm, writeFile } from 'node:fs/promises';
+import { statSync } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
@@ -22,6 +23,16 @@ const STDIO_GRACE_MS = 1000; // after exit, wait this long for pipes to close (e
 const IMAGE_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/; // a leading '-' would be read by docker as an option
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const isPosInt = (x) => Number.isInteger(x) && x > 0;
+
+// The process driver runs steps as uid 65534, which must be able to enter every folder above the data dir.
+// Returns the first folder that blocks it (no o+x), or null.
+export function blockedAncestor(dir) {
+  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+    const st = statSync(d, { throwIfNoEntry: false });
+    if (st && !(st.mode & 0o001)) return d;
+    if (d === path.dirname(d)) return null;
+  }
+}
 
 export function dockerArgs({ name, workdir, image, cmd, env = {}, memMb = null, pids = 64, fileMb = 50, cpuSec = null }) {
   const bytes = fileMb * MB;

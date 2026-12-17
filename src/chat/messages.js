@@ -1,3 +1,4 @@
+import './chat-messages.css';
 import { icon } from '../icons.js';
 import { esc, renderBody, dayLabel, timeLabel, ago, groupMessages } from './format.js';
 import { mountComposer } from './composer.js';

@@ -8,7 +8,7 @@ import { HttpError, str } from '../../lib/http.js';
 import { requireRole, newId } from '../../lib/access.js';
 import { LANGUAGES, detectLanguage, planRun, availability } from './languages.js';
 import { parseDiagnostics } from './diagnostics.js';
-import { createSandbox } from './sandbox.js';
+import { createSandbox, blockedAncestor } from './sandbox.js';
 import { initPreview } from './preview.js';
 import { initTerminal } from './terminal.js';
 
@@ -124,6 +124,8 @@ export default {
   init(ctx) {
     const runs = new Map(); // runId -> { runId, userId, projectId, client, handle }
     const sandbox = createSandbox(ctx.config);
+    const blocked = process.getuid?.() === 0 && ctx.config.sandbox !== 'docker' ? blockedAncestor(ctx.config.dataDir) : null;
+    if (blocked) ctx.log('warn', `run: code runs will fail with "Permission denied": the sandbox user (uid 65534) cannot enter ${blocked}. Set KILN_DATA to a folder outside it, e.g. /var/lib/kiln.`);
     const terminals = initTerminal(ctx, {
       files: (projectId) => ctx.services.sync.getProjectFiles(projectId),
       start: (opts) => startRun(ctx, runs, sandbox, opts),

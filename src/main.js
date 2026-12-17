@@ -154,7 +154,7 @@ function renderTabs() {
   $('#tabs').innerHTML = S.openTabs.map((p) => {
     const n = p.split('/').pop();
     return `<div class="tab ${p === S.active ? 'on' : ''}" role="tab" aria-selected="${p === S.active}"><button data-act="file" data-path="${esc(p)}" style="display:flex;gap:6px;align-items:center">${fileIcon(n)}${esc(n)}</button><button class="x" data-act="close-tab" data-path="${esc(p)}" aria-label="Close ${esc(n)}">${icon('x', 13)}</button></div>`;
-  }).join('') + `<div class="tab-tools"><button class="btn ghost" data-act="run-toggle" title="Run panel">${icon('square-terminal', 14)} Run</button><button class="btn ghost" data-act="preview-open">${icon('monitor', 14)} Preview</button><button class="btn ghost" data-act="model-open">${icon('box', 14)} Open 3D</button></div>`;
+  }).join('') + `<div class="tab-tools"><button class="btn ghost" data-act="run-toggle" title="Run panel" aria-label="Run panel">${icon('square-terminal', 14)}<span class="lbl">Run</span></button><button class="btn ghost" data-act="preview-open" title="Preview" aria-label="Preview">${icon('monitor', 14)}<span class="lbl">Preview</span></button><button class="btn ghost" data-act="model-open" title="Open 3D" aria-label="Open 3D">${icon('box', 14)}<span class="lbl">Open 3D</span></button></div>`;
   renderCrumbs();
 }
 // Who else has this file open, from the project's awareness states.
@@ -888,10 +888,13 @@ document.addEventListener('click', (e) => {
   if (tabLink) S.settingsTab = tabLink.dataset.tab;
   else if (e.target.closest('a[href="#prefs"]') && S.route !== 'prefs') S.settingsTab = 'profile';
 });
+// Capture phase: Monaco handles Ctrl+Enter itself (insert line below) and stops propagation.
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && isWork() && P) { e.preventDefault(); e.stopPropagation(); ensureRunPanel().run(); }
+}, true);
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('#layer')?.innerHTML) { closeLayer(); return; }
   if (e.key === 'Enter' && e.target.matches('[role=button]')) { e.target.click(); return; }
-  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && isWork()) { e.preventDefault(); ensureRunPanel().run(); return; }
   if (e.key === 'Enter' && !e.shiftKey && e.target.matches('.composer textarea')) { e.preventDefault(); e.target.form.requestSubmit(); return; }
   if (M && e.target.closest?.('#modeler') && !e.target.matches('input, textarea, select')) {
     const k = e.key.toLowerCase();
