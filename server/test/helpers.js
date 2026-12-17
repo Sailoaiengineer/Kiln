@@ -1,13 +1,15 @@
 // Shared test helpers: boot an in-memory app on a random port and talk to it over HTTP/WS.
 import { createApp } from '../app.js';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
 import { createSession, newId } from '../lib/access.js';
 
 export async function boot(overrides = {}) {
-  const app = await createApp({ dbPath: ':memory:', dataDir: mkdtempSync(join(tmpdir(), 'kiln-')), log: () => {}, ...overrides });
+  const dataDir = mkdtempSync(join(tmpdir(), 'kiln-'));
+  chmodSync(dataDir, 0o755); // mkdtemp makes 0700; the sandbox's unprivileged uid must traverse it
+  const app = await createApp({ dbPath: ':memory:', dataDir, log: () => {}, ...overrides });
   const port = await app.listen(0);
   const base = `http://127.0.0.1:${port}`;
   const api = async (method, path, body, token) => {
