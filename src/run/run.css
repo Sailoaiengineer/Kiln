@@ -1,0 +1,38 @@
+/* Run panel: bottom dock under the code editor. Uses style.css tokens and the .tabs/.tab, .btn, .badge, .input, .icon-btn classes. */
+.run-panel { position: relative; flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--bg-panel); border-top: 1px solid var(--border); }
+.run-resize { position: absolute; left: 0; right: 0; top: -3px; height: 6px; z-index: 2; cursor: row-resize; touch-action: none; transition: background .12s; }
+.run-resize:hover, .run-resize.drag, .run-resize:focus-visible { background: var(--accent); outline: none; }
+
+.run-head { flex: none; height: 36px; display: flex; align-items: stretch; gap: 8px; padding-right: 6px; border-bottom: 1px solid var(--border); }
+.run-head .tabs { border-bottom: 0; }
+.run-head .icon-btn { align-self: center; }
+.run-status { margin-left: auto; align-self: center; display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-2); }
+.run-status::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.run-status:empty::before { display: none; }
+.run-status.busy { color: var(--accent-h); }
+.run-status.busy::before { animation: run-pulse 1.2s infinite; }
+.run-status.ok { color: var(--online); }
+.run-status.warn { color: var(--warn); }
+.run-status.err { color: var(--danger); }
+@keyframes run-pulse { 50% { opacity: .3; } }
+
+.run-bar { flex: none; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--border); }
+.run-bar .btn { flex: none; }
+.run-lang { flex: none; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.run-args { flex: 1 1 0; height: 26px; min-width: 80px; font: 12px var(--mono); }
+.run-go { min-width: 76px; }
+
+.run-views { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.run-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.run-xterm { flex: 1; min-height: 0; padding: 8px 12px; overflow: hidden; background: var(--bg-app); }
+
+.run-problems { overflow: auto; background: var(--bg-app); }
+.run-problems ul { list-style: none; margin: 0; padding: 4px 0; }
+.run-prob { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 26px; padding: 4px 12px; text-align: left; font-size: 12px; color: var(--text); }
+.run-prob:hover { background: var(--bg-elev); }
+.run-prob.sev-error .ic { color: var(--danger); }
+.run-prob.sev-warning .ic { color: var(--warn); }
+.run-prob.sev-info .ic, .run-prob.sev-hint .ic { color: var(--text-2); }
+.run-loc { flex: none; color: var(--text-2); }
+.run-msg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-empty { margin: 0; padding: 16px 12px; font-size: 12px; color: var(--text-3); }
