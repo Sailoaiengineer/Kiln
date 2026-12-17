@@ -4,6 +4,8 @@ import { defineConfig } from 'vite';
 const target = process.env.KILN_SERVER ?? 'http://localhost:8787';
 export default defineConfig({
   base: './',
+  // y-monaco deep-imports editor.api.js, which monaco 0.58's export map no longer resolves; share the main instance.
+  resolve: { alias: [{ find: /^monaco-editor\/esm\/vs\/editor\/editor\.api(\.js)?$/, replacement: 'monaco-editor' }] },
   build: { chunkSizeWarningLimit: 4000 },
   server: {
     proxy: {

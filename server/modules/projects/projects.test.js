@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import { boot, makeUser, makeProject, addMember, wsClient } from '../../test/helpers.js';
 import { connectY } from '../../test/yclient.js';
 import { sha256 } from '../../lib/access.js';
-import { projects as demoProjects, users as demoUsers, activity as demoActivity, notifications as demoNotifications } from '../../../src/data.js';
+// Key sets of the v1 prototype's fake data (src/data.js, now removed): the UI still reads these shapes.
+const SHAPE = {
+  user: ['color', 'email', 'id', 'name', 'online', 'role', 'title'],
+  project: ['desc', 'icon', 'id', 'members', 'name', 'online'],
+  activity: ['who', 'time', 'text', 'sub'],
+  notification: ['id', 'type', 'icon', 'text', 'time'],
+};
 
 // Owner, Admin, Editor, Viewer and an outsider on one project "demo". Roles here are the starting roles.
 function fixture(t) {
@@ -304,7 +310,7 @@ test('member changes push project.member, notifications, and presence removal ov
   } finally { await t.close(); }
 });
 
-test('bootstrap: data.js shapes, roles scoped to the project, activity authors who left stay resolvable', async () => {
+test('bootstrap: v1 UI shapes, roles scoped to the project, activity authors who left stay resolvable', async () => {
   const t = await boot();
   try {
     const f = fixture(t);
@@ -316,23 +322,23 @@ test('bootstrap: data.js shapes, roles scoped to the project, activity authors w
     assert.equal(b.me, f.id('Owner'));
     assert.deepEqual(b.teams, []);
 
-    assert.deepEqual(Object.keys(b.users[f.id('Owner')]).sort(), Object.keys(demoUsers.riley).sort());
+    assert.deepEqual(Object.keys(b.users[f.id('Owner')]).sort(), SHAPE.user);
     assert.equal(b.users[f.id('Owner')].role, 'Owner');
     assert.equal(b.users[f.id('Admin')].role, 'Admin');
     assert.equal(b.users[f.id('Viewer')].role, 'Editor');
     assert.equal(b.users[f.id('Owner')].online, false);
     assert.equal(b.users[f.id('Outsider')], undefined);
 
-    assert.deepEqual(Object.keys(b.projects[0]).sort(), Object.keys(demoProjects[0]).sort());
+    assert.deepEqual(Object.keys(b.projects[0]).sort(), SHAPE.project);
     assert.equal(b.projects[0].desc, '');
     assert.deepEqual(b.projects[0].members.sort(), [f.id('Owner'), f.id('Admin'), f.id('Editor'), f.id('Viewer')].sort());
 
     assert.deepEqual(Object.keys(b.activity[0]).sort(), ['at', 'sub', 'text', 'time', 'who']);
-    for (const k of Object.keys(demoActivity[0])) assert.ok(k in b.activity[0], k);
+    for (const k of SHAPE.activity) assert.ok(k in b.activity[0], k);
     assert.match(b.activity[0].time, CLOCK);
 
     const viewerBoot = (await f.call('Viewer', 'GET', '/api/bootstrap')).data;
-    for (const k of Object.keys(demoNotifications[0]).filter((k) => k !== 'actions')) assert.ok(k in viewerBoot.notifications[0], k);
+    for (const k of SHAPE.notification) assert.ok(k in viewerBoot.notifications[0], k);
     assert.equal(viewerBoot.notifications[0].type, 'member');
     assert.equal(viewerBoot.users[f.id('Viewer')].role, 'Editor', 'without a project, the highest role across my projects');
 
