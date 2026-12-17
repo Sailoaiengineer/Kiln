@@ -22,7 +22,9 @@ export function createRouter() {
     const route = routes.find((r) => r.method === req.method && (match = r.re.exec(url.pathname)));
     if (!route) return false;
     try {
-      const params = Object.fromEntries(route.keys.map((k, i) => [k, decodeURIComponent(match[i + 1])]));
+      let params;
+      try { params = Object.fromEntries(route.keys.map((k, i) => [k, decodeURIComponent(match[i + 1])])); }
+      catch { throw new HttpError(400, 'Malformed URL'); }
       const user = auth(req);
       if (!user && !route.opts.public) throw new HttpError(401, 'Sign in required');
       const body = route.opts.raw ? await readRaw(req, route.opts.limit ?? MAX_BODY) : await readJson(req);
