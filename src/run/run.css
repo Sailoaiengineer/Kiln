@@ -25,6 +25,8 @@
 .run-views { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .run-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .run-xterm { flex: 1; min-height: 0; padding: 8px 12px; overflow: hidden; background: var(--bg-app); }
+.run-xterm > .xterm { height: 100%; }
+.run-xterm .xterm-viewport, .run-xterm .xterm-scrollable-element { background-color: var(--bg-app) !important; }
 
 .run-problems { overflow: auto; background: var(--bg-app); }
 .run-problems ul { list-style: none; margin: 0; padding: 4px 0; }

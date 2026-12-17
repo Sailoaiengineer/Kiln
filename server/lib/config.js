@@ -7,6 +7,8 @@ const env = process.env;
 export function loadConfig(overrides = {}) {
   return {
     port: Number(env.PORT ?? 8787),
+    // Loopback by default: the dev 'process' sandbox must never be reachable from the network.
+    host: env.HOST ?? (env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1'),
     dbPath: env.KILN_DB ?? 'kiln.db', // ':memory:' in tests
     dataDir: env.KILN_DATA ?? 'data', // run workspaces, uploaded assets
     publicUrl: env.KILN_PUBLIC_URL ?? 'http://localhost:5173',

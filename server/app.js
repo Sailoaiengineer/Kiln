@@ -1,7 +1,7 @@
 // App factory: wires config, DB, router, WS hub and modules. index.js starts it; tests call createApp().
 import http from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
-import { join, normalize, extname, resolve } from 'node:path';
+import { join, normalize, extname, resolve, sep } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { loadConfig } from './lib/config.js';
 import { openDb, migrate } from './lib/db.js';
@@ -42,12 +42,12 @@ export async function createApp(overrides = {}) {
   const distDir = resolve(overrides.distDir ?? join(import.meta.dirname, '..', 'dist'));
   const server = http.createServer(async (req, res) => {
     if (await router.handle(req, res, ctx, auth)) return;
-    if (req.url.startsWith('/api/')) return send(res, 404, { error: 'Not found' });
+    if (req.url.startsWith('/api/') || req.url.startsWith('/preview/')) return send(res, 404, { error: 'Not found' });
     // Static SPA (production build). Dev uses Vite's proxy instead.
     try {
       let p = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^([/\\])+/, '');
       let file = resolve(distDir, p || 'index.html');
-      if (!file.startsWith(distDir)) return send(res, 400, { error: 'Bad path' });
+      if (file !== distDir && !file.startsWith(distDir + sep)) return send(res, 400, { error: 'Bad path' });
       if (!(await stat(file).catch(() => null))?.isFile()) file = join(distDir, 'index.html');
       const body = await readFile(file);
       res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
@@ -69,7 +69,10 @@ export async function createApp(overrides = {}) {
 
   return {
     ctx, server,
-    listen: (port = config.port) => new Promise((r) => server.listen(port, () => r(server.address().port))),
+    listen: (port = config.port, host = config.host) => new Promise((r) => {
+      if (config.sandbox === 'process' && !['127.0.0.1', '::1', 'localhost'].includes(host)) log('warn', `sandbox: the 'process' driver has no isolation and the server listens on ${host}. Use KILN_SANDBOX=docker for anything others can reach.`);
+      server.listen(port, host, () => r(server.address().port));
+    }),
     close: async () => {
       for (const m of modules) await m.close?.(ctx);
       for (const c of hub.clients) c.ws.terminate();

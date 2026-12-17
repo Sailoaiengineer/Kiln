@@ -1,54 +1,83 @@
 # Kiln
 
-Kiln is a collaborative workspace for small game and 3D teams: code together with live cursors, message each other, share one AI assistant that everyone can see, and build simple 3D models without leaving the project.
+Kiln is a collaborative workspace for small game and 3D teams. You code together with live cursors, run code in 11 languages, chat in channels and threads, share one AI assistant that everyone can see, and build 3D scenes together, all in one project.
 
-**This is the v1 clickable prototype.** It runs on fake data with no backend. Nothing saves, syncs or calls a real service, and everything resets on reload.
+**This is v2:** a real Node server with accounts, a database and realtime sync. The v1 clickable prototype lives on in the UI.
 
-![Project hub](docs/hub.png)
-![Code workspace with live cursors and the chat panel](docs/code.png)
-![3D modeler in full screen](docs/modeler.png)
+![Code, run output and the chat panel](docs/run.png)
+![3D modeler beside the code, synced live between two browsers](docs/modeler.png)
+![Channels and threads](docs/chat.png)
+![Live preview of the project's index.html](docs/preview.png)
 
-## What you can click through
+## What works
 
-1. Sign in with GitHub, land on the project hub, open `kiln-app`.
-2. Edit `App.tsx` while two simulated teammates type beside you.
-3. Open the AI panel, ask it to add a typing indicator, watch it edit `ChatPanel.tsx`, view the diff, undo.
-4. DM Alex a code snippet.
-5. Open the 3D modeler, add a cube, scale it, paint it orange, save it to the library, add it to the project.
-6. Invite a teammate by link as Editor, then change them to Viewer.
-7. Connect an API key in Settings and grant Jamie access with a $20 monthly cap.
-
-Screens use hash routes, so each has a shareable link: `#hub`, `#code`, `#modeler`, `#scm`, `#messages`, `#ai`, `#search`, `#prefs`, `#members`.
+- **Accounts:** email and password sign-up. GitHub and Google sign-in turn on when you set their OAuth keys.
+- **Projects and roles:** Owner, Admin, Editor and Viewer. Invite links carry a role. Viewers can read but not edit.
+- **Live co-editing:** files sync through Yjs, so everyone sees each other's cursors and edits as they type.
+- **Run code:** Python, JavaScript, TypeScript, Rust, C, C++, Go, Java, Ruby, PHP and Bash. Press Ctrl+Enter (Cmd+Enter on Mac) or click Run. Compiler errors show up as red squiggles and in the Problems tab.
+- **Terminal:** a restricted Kiln shell in dev mode, or a real shell inside the container in docker mode.
+- **Live preview:** `index.html` and everything it loads, served from a sandboxed origin with the page console forwarded to Kiln.
+- **Chat:** channels, threads, DMs, @mentions, edits, unread badges.
+- **Shared AI:** members connect their own provider **API key** and grant teammates access with a monthly cap. Kiln refuses a request before it reaches the provider if the cap would be exceeded. Keys are encrypted at rest and never sent back to any browser.
+- **3D co-editing:** primitives, move/rotate/scale, materials, undo, a GLB asset library, and live selection locks so two people don't drag the same object.
 
 ## Shared AI and provider terms
 
-Teams share AI through **API keys**, never through someone's personal subscription. Consumer plans such as Claude Pro or ChatGPT Plus are licensed to one person. A member who connects a key sets a monthly cap per teammate, and teammates never see the key. In this prototype every AI reply is scripted and no key leaves the page.
+Teams share AI through **API keys**, never through someone's personal subscription. Consumer plans such as Claude Pro or ChatGPT Plus are licensed to one person, so Kiln has no way to connect one.
 
 ## Run it
 
+You need Node 22 or newer. For code runs, install the language toolchains you want (dev mode), or Docker (production).
+
 ```bash
-npm install
-npm run dev      # http://localhost:5173
-npm run build    # static site in dist/, works on GitHub Pages
+npm install && (cd server && npm install)
+npm run build        # builds the web app into dist/
+npm run server       # http://localhost:8787 serves the app, API and realtime sync
 ```
 
-Stack: Vite, vanilla JavaScript, [Monaco](https://github.com/microsoft/monaco-editor), [Three.js](https://threejs.org), [Lucide](https://lucide.dev) icons, Inter and JetBrains Mono.
+For UI work with hot reload, run `npm run server` in one terminal and `npm run dev` (http://localhost:5173) in another. Vite forwards API and WebSocket traffic to the server.
+
+Tests: `npm test` (client) and `cd server && npm test` (server, about 5 minutes because it compiles and runs real programs in every language).
+
+## Configuration
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `PORT` | `8787` | HTTP port |
+| `HOST` | `127.0.0.1` (dev), `0.0.0.0` (production) | Address to listen on |
+| `NODE_ENV` | | Set to `production` for real deployments |
+| `KILN_DB` | `kiln.db` | SQLite database file |
+| `KILN_DATA` | `data` | Run workspaces and uploaded 3D assets |
+| `KILN_PUBLIC_URL` | `http://localhost:5173` | Public URL, used in invite links and OAuth redirects |
+| `KILN_SECRET_KEY` | generated in dev | 64 hex characters (32 bytes) that encrypt saved API keys. **Required in production.** Generate one with `openssl rand -hex 32` |
+| `KILN_SANDBOX` | `process` (dev), `docker` (production) | How user code runs, see below |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | | Turns on GitHub sign-in |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | | Turns on Google sign-in |
+
+## How code runs (read before deploying)
+
+- **`docker` (production):** every run gets its own container with no network, a read-only root filesystem, and memory, CPU, process and file-size limits. Pull the images first: `python:3.12-slim node:22-slim rust:1-slim gcc:14 golang:1.24 eclipse-temurin:21 ruby:3.3-slim php:8.3-cli bash:5`.
+- **`process` (dev only):** runs the host's toolchains with resource limits, and as the `nobody` user when the server runs as root. It does **not** isolate the filesystem or network, so only use it on your own machine. The server listens on localhost by default for this reason, and warns if you expose it.
+- When the server runs as root in process mode, the `nobody` user must be able to enter every folder above `KILN_DATA`. If it can't, the server prints a warning at startup naming the folder.
 
 ## Project layout
 
-| File | What it does |
+| Path | What it does |
 | --- | --- |
-| `src/main.js` | App shell, routing, every screen and flow |
-| `src/editor.js` | Monaco setup, Kiln theme, simulated teammate cursors, AI edits and diffs |
+| `server/` | Node server: `lib/` (config, db, HTTP, WebSocket hub), `modules/` (auth, projects, sync, chat, ai, run, scene) |
+| `src/main.js` | App shell, routing and every screen |
+| `src/editor.js` | Monaco setup and the Kiln theme |
+| `src/sync/` | Yjs client and the Monaco binding |
+| `src/run/` | Run panel, terminal, problems and live preview |
+| `src/chat/` | Chat store, channel list, messages, threads, composer |
+| `src/scene/` | 3D scene sync, presence and locks, asset library |
 | `src/modeler.js` | Three.js viewport, primitives, gizmos, materials, GLB export |
-| `src/data.js` | Fake users, files, messages, AI thread and assets |
-| `src/style.css` | Design tokens and all styles |
+| `docs/V2-ARCHITECTURE.md` | Server and realtime contracts |
 
 ## Roadmap
 
-- **v1 (this):** polished clickable prototype.
-- **v2:** real accounts, Yjs realtime sync, AI gateway with encrypted keys and caps, run code in isolated containers, GitHub sync, live 3D co-editing, desktop app.
-- **v3:** channels and calls, workspaces up to 50 people.
+- **v2 (this):** real backend, live code and 3D co-editing, run code, chat, shared AI gateway.
+- **Next:** GitHub sync, voice calls, desktop app, teams up to 50.
 
 ## License
 
