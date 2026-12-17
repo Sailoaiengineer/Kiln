@@ -1,0 +1,88 @@
+// Project file operations on the `project:<id>` Yjs document. Pure Yjs: no DOM, no network.
+// Layout: doc.getMap('files') maps a relative path (e.g. 'src/main.py') to a Y.Text with its content.
+import * as Y from 'yjs';
+
+const MAX_PATH = 256;
+
+export const filesMap = (doc) => doc.getMap('files');
+
+// Same rules as the server (server/modules/sync). Throws on absolute paths, '..', empty or '.' segments, backslashes, NUL, > 256 chars.
+export function checkPath(path) {
+  if (typeof path !== 'string' || path.length === 0 || path.length > MAX_PATH || /[\\\0]/.test(path)) throw new Error('Invalid path');
+  if (path.split('/').some((s) => s === '' || s === '.' || s === '..')) throw new Error(`Invalid path: ${path}`);
+  return path;
+}
+
+// True when `path` would clash with an existing file or folder (ignoring `except`, a path being moved away).
+function clashes(m, path, except) {
+  for (const k of m.keys()) {
+    if (k === except) continue;
+    if (k === path || k.startsWith(path + '/') || path.startsWith(k + '/')) return true;
+  }
+  return false;
+}
+
+// Tree in the same shape as src/data.js `tree`: folders first, each group sorted by name.
+export function listTree(doc) {
+  const root = { type: 'dir', name: '', path: '', children: [] };
+  const dirs = new Map([['', root]]);
+  const dirAt = (dir) => {
+    if (dirs.has(dir)) return dirs.get(dir);
+    const i = dir.lastIndexOf('/');
+    const node = { type: 'dir', name: dir.slice(i + 1), path: dir, children: [] };
+    dirAt(i < 0 ? '' : dir.slice(0, i)).children.push(node);
+    dirs.set(dir, node);
+    return node;
+  };
+  for (const path of filesMap(doc).keys()) {
+    const i = path.lastIndexOf('/');
+    dirAt(i < 0 ? '' : path.slice(0, i)).children.push({ type: 'file', name: path.slice(i + 1), path });
+  }
+  const sort = (node) => {
+    node.children.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
+    for (const c of node.children) if (c.type === 'dir') sort(c);
+  };
+  sort(root);
+  return root.children;
+}
+
+// Content as a string, or null when the file does not exist.
+export const readFile = (doc, path) => filesMap(doc).get(path)?.toString() ?? null;
+
+export function createFile(doc, path, content = '') {
+  checkPath(path);
+  const m = filesMap(doc);
+  if (clashes(m, path)) throw new Error(`File exists: ${path}`);
+  m.set(path, new Y.Text(content));
+}
+
+// Moves a file, keeping its content. Both steps happen in one transaction, so observers see one change.
+export function renameFile(doc, from, to) {
+  checkPath(from); checkPath(to);
+  if (from === to) return;
+  const m = filesMap(doc);
+  const old = m.get(from);
+  if (!old) throw new Error(`No such file: ${from}`);
+  if (clashes(m, to, from)) throw new Error(`File exists: ${to}`);
+  doc.transact(() => {
+    m.set(to, new Y.Text(old.toString()));
+    m.delete(from);
+  });
+}
+
+// Deletes a file, or every file under a folder path. Returns how many files were removed.
+export function deleteFile(doc, path) {
+  checkPath(path);
+  const m = filesMap(doc);
+  const gone = [...m.keys()].filter((k) => k === path || k.startsWith(path + '/'));
+  if (gone.length) doc.transact(() => gone.forEach((k) => m.delete(k)));
+  return gone.length;
+}
+
+// fn() runs when files are added, removed or replaced. Text edits inside a file do not fire it.
+export function observeFiles(doc, fn) {
+  const m = filesMap(doc);
+  const handler = () => fn();
+  m.observe(handler);
+  return () => m.unobserve(handler);
+}
