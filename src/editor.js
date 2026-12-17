@@ -3,7 +3,9 @@ import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import TsWorker from 'monaco-editor/languages/features/typescript/ts.worker?worker';
 import JsonWorker from 'monaco-editor/languages/features/json/json.worker?worker';
 import CssWorker from 'monaco-editor/languages/features/css/css.worker?worker';
-import { files, langOf, cursorScripts, users } from './data.js';
+import { filesMap } from './sync/files.js';
+import { bindEditor } from './sync/monaco-binding.js';
+import { toMonacoMarkers } from './run/diagnostics.js';
 
 self.MonacoEnvironment = {
   getWorker(_, label) {
@@ -14,7 +16,7 @@ self.MonacoEnvironment = {
   },
 };
 
-// Fake project: imports can't resolve, so keep the editor free of red squiggles.
+// Kiln doesn't load project type definitions, so unresolved imports would paint every file red.
 const tsd = monaco.typescript?.typescriptDefaults ?? monaco.languages.typescript?.typescriptDefaults;
 tsd?.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: true });
 tsd?.setCompilerOptions({ jsx: 2 });
@@ -54,16 +56,22 @@ monaco.editor.defineTheme('kiln-dark', {
   },
 });
 
-const models = {};
-export const modelFor = (path) => models[path] ??= monaco.editor.createModel(files[path] ?? '', langOf(path), monaco.Uri.parse('file:///' + path));
+const EXT = { js: 'javascript', mjs: 'javascript', jsx: 'javascript', ts: 'typescript', tsx: 'typescript', py: 'python', rs: 'rust', c: 'c', h: 'c', cpp: 'cpp', cc: 'cpp', hpp: 'cpp', go: 'go', java: 'java', rb: 'ruby', php: 'php', sh: 'shell', html: 'html', css: 'css', json: 'json', md: 'markdown', yml: 'yaml', yaml: 'yaml', toml: 'ini', sql: 'sql' };
+export const langOf = (p) => EXT[p.split('.').pop().toLowerCase()] ?? 'plaintext';
 
-let editor;
+// One Monaco model per path while a project is open; contents come from the project's Y.Doc through y-monaco.
+const models = new Map();
+export const modelFor = (path) => {
+  if (!models.has(path)) models.set(path, monaco.editor.createModel('', langOf(path), monaco.Uri.parse('file:///' + path)));
+  return models.get(path);
+};
+
+let editor, binding, current, doc, awareness;
 const viewStates = {};
-let current;
 
-export function mountEditor(el, path, onChange) {
+export function mountEditor(el) {
   editor = monaco.editor.create(el, {
-    model: modelFor(path), theme: 'kiln-dark',
+    model: null, theme: 'kiln-dark',
     fontFamily: "'JetBrains Mono', ui-monospace, monospace", fontSize: 13, lineHeight: 20,
     fontLigatures: true, minimap: { enabled: false }, automaticLayout: true,
     scrollBeyondLastLine: false, renderLineHighlight: 'line', padding: { top: 8 },
@@ -71,88 +79,53 @@ export function mountEditor(el, path, onChange) {
     scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
     guides: { indentation: true }, stickyScroll: { enabled: false },
   });
-  current = path;
-  editor.onDidChangeModelContent((e) => { if (!e.isFlush) onChange?.(current); });
-  startCursors();
   return editor;
 }
 
+// Switch to another project's Y.Doc: drop every binding and model of the old one.
+export function attachProject(d, aw) {
+  binding?.destroy(); binding = null;
+  editor?.setModel(null);
+  for (const m of models.values()) m.dispose();
+  models.clear();
+  for (const k of Object.keys(viewStates)) delete viewStates[k];
+  doc = d; awareness = aw; current = null;
+}
+
+// Returns false when the file no longer exists in the project.
 export function openInEditor(path) {
-  if (!editor || path === current) return;
-  viewStates[current] = editor.saveViewState();
-  editor.setModel(modelFor(path));
+  const ytext = doc && filesMap(doc).get(path);
+  if (!editor || !ytext) return false;
+  if (path === current) return true;
+  if (current) viewStates[current] = editor.saveViewState();
+  binding?.destroy(); // before setModel, so the old file's remote cursors are cleared
+  const model = modelFor(path);
+  editor.setModel(model);
+  binding = bindEditor(editor, model, ytext, awareness);
   if (viewStates[path]) editor.restoreViewState(viewStates[path]);
   current = path;
-  renderCursors();
+  awareness?.setLocalStateField('file', path);
   editor.focus();
+  return true;
+}
+
+export function closeModel(path) {
+  if (path === current) { binding?.destroy(); binding = null; editor.setModel(null); current = null; awareness?.setLocalStateField('file', null); }
+  models.get(path)?.dispose(); models.delete(path);
 }
 
 export function setReadOnly(ro) { editor?.updateOptions({ readOnly: ro }); }
 
-// ---- Simulated teammates: decorations for a caret + name tag, typing their script.
-const remote = cursorScripts.map((s, i) => ({ ...s, pos: { line: s.line, col: s.col }, typed: 0, deco: null, idx: i }));
-const cssDone = new Set();
-function cursorCss(who) {
-  if (cssDone.has(who)) return;
-  cssDone.add(who);
-  const c = users[who].color;
-  const st = document.createElement('style');
-  st.textContent = `.rc-${who}{border-left:2px solid ${c};margin-left:-1px}
-.rc-${who}-tag::after{content:'${users[who].name.split(' ')[0]}';position:absolute;transform:translate(-2px,-18px);background:${c};color:#0B1120;font:500 11px/16px Inter,sans-serif;padding:0 5px;border-radius:4px 4px 4px 0;white-space:nowrap;pointer-events:none;z-index:5}`;
-  document.head.appendChild(st);
-}
-function renderCursors() {
-  if (!editor) return;
-  for (const r of remote) {
-    cursorCss(r.who);
-    const decos = r.file === current ? [{
-      range: new monaco.Range(r.pos.line, r.pos.col, r.pos.line, r.pos.col),
-      options: { className: `rc-${r.who}`, beforeContentClassName: `rc-${r.who}-tag`, stickiness: 1 },
-    }] : [];
-    r.deco ? r.deco.set(decos) : (r.deco = editor.createDecorationsCollection(decos));
-  }
-}
-let timer;
-function startCursors() {
-  renderCursors();
-  clearInterval(timer);
-  timer = setInterval(() => {
-    for (const r of remote) {
-      const m = modelFor(r.file);
-      if (r.typed < r.text.length) {
-        // pause between bursts so it reads as human typing
-        if (Math.random() < 0.25) continue;
-        const ch = r.text[r.typed++];
-        const maxCol = m.getLineMaxColumn(r.pos.line);
-        const col = Math.min(r.pos.col, maxCol);
-        m.applyEdits([{ range: new monaco.Range(r.pos.line, col, r.pos.line, col), text: ch }]);
-        r.pos.col = col + 1;
-      } else if (Math.random() < 0.03) {
-        // erase and start again later so the demo keeps moving
-        const m2 = modelFor(r.file);
-        const start = r.pos.col - r.text.length;
-        m2.applyEdits([{ range: new monaco.Range(r.pos.line, start, r.pos.line, r.pos.col), text: '' }]);
-        r.pos.col = start; r.typed = 0;
-      }
-    }
-    renderCursors();
-  }, 140);
+// Run diagnostics as squiggles: clears every file, then marks the ones in the list.
+export function setDiagnostics(diags) {
+  for (const [path, m] of models) monaco.editor.setModelMarkers(m, 'kiln-run', toMonacoMarkers(diags, path, monaco.MarkerSeverity));
 }
 
-// ---- Shared AI edit: insert a block, highlight it, allow undo.
-let aiDeco;
-export function aiEdit(path, afterLine, text) {
-  const m = modelFor(path);
-  const before = m.getValue();
-  m.pushEditOperations([], [{ range: new monaco.Range(afterLine + 1, 1, afterLine + 1, 1), text }], () => null);
-  const lines = text.split('\n').length - 1;
-  const highlight = () => {
-    if (current !== path) return;
-    aiDeco?.clear();
-    aiDeco = editor.createDecorationsCollection([{ range: new monaco.Range(afterLine + 1, 1, afterLine + lines, 1), options: { isWholeLine: true, className: 'ai-line', linesDecorationsClassName: 'ai-gutter' } }]);
-    editor.revealLineInCenter(afterLine + 1);
-  };
-  return { before, after: m.getValue(), highlight, undo: () => { m.setValue(before); aiDeco?.clear(); } };
+export function reveal(line, column = 1) {
+  if (!editor?.getModel()) return;
+  editor.setPosition({ lineNumber: line, column });
+  editor.revealLineInCenter(line);
+  editor.focus();
 }
 
 // Two reusable models: disposing models while the TS worker still reads them throws.
