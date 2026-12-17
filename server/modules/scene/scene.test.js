@@ -366,3 +366,25 @@ test('validateSceneObject is exposed on ctx.services.scene and names the failing
   ];
   for (const [label, obj, re] of cases) assert.match(validateSceneObject(obj), re, label);
 });
+
+test('deleting a project removes its asset files', async () => {
+  const { boot, makeUser, makeProject } = await import('../../test/helpers.js');
+  const { readdir } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const t = await boot();
+  try {
+    const { user, token } = makeUser(t.ctx.db);
+    const pid = makeProject(t.ctx.db, user.id);
+    const json = Buffer.from('{"asset":{"version":"2.0"}} ');
+    const glb = Buffer.alloc(12 + 8 + json.length);
+    glb.write('glTF', 0); glb.writeUInt32LE(2, 4); glb.writeUInt32LE(glb.length, 8);
+    glb.writeUInt32LE(json.length, 12); glb.writeUInt32LE(0x4E4F534A, 16); json.copy(glb, 20);
+    const up = await fetch(`${t.base}/api/projects/${pid}/assets?name=a.glb`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: glb });
+    assert.equal(up.status, 200);
+    const dir = join(t.ctx.config.dataDir, 'assets');
+    assert.equal((await readdir(dir)).length, 1);
+    assert.equal((await t.api('DELETE', `/api/projects/${pid}`, undefined, token)).status, 200);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal((await readdir(dir)).length, 0);
+  } finally { await t.close(); }
+});

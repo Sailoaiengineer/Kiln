@@ -169,6 +169,7 @@ export default {
 
     // ---- sources and chat
     router.get('/api/ai/sources', ({ user }) => sourcesFor(user.id));
+    router.get('/api/ai/models', () => Object.entries(PRICES).map(([id, p]) => ({ id, provider: p.provider })));
 
     const hits = new Map(); // userId -> request times in the last minute. shortcut: per process, move to shared storage before running several instances
     const allow = (userId) => {
