@@ -73,8 +73,9 @@ export async function createApp(overrides = {}) {
     close: async () => {
       for (const m of modules) await m.close?.(ctx);
       for (const c of hub.clients) c.ws.terminate();
-      await new Promise((r) => server.close(r));
+      const closed = new Promise((r) => server.close(r));
       server.closeAllConnections?.();
+      await closed;
       db.close();
     },
   };
