@@ -1,15 +1,20 @@
 import './scm.css';
 import { icon } from '../icons.js';
-import { esc, filterRepos, mergeRepos, repoKey, branchError, projectNameError, projectNameFor, plural, countOf, isTokenRejected } from './scm-model.js';
+import { esc, filterRepos, mergeRepos, repoKey, branchError, projectNameError, projectNameFor, plural, countOf, isTokenRejected, isGitHubAuthUrl } from './scm-model.js';
+
+const TOKEN_PAGE = 'https://github.com/settings/personal-access-tokens/new';
+const OAUTH_START = '/api/github/oauth/start';
 
 // Modal to create a project from a GitHub repo: POST /api/projects, then PUT /api/projects/:id/github (link and import).
+// A user without a GitHub account connects right here (token or OAuth), then picks the repo.
 // onCreated(projectId) runs when the user opens the new project, also after a failed import so they can link it from Source control.
 export function openImportDialog({ api, toast, onCreated }) {
   const { get, post, put } = api;
   const opener = document.activeElement;
   const S = {
     phase: 'loading', // loading | connect | form | working | done | partial
-    error: '', repos: null, repoPage: 0, repoMore: false, repoError: '', q: '',
+    error: '', busy: false, oauth: false,
+    repos: null, repoPage: 0, repoMore: false, repoError: '', q: '',
     picked: '', branch: '', name: '',
     target: null, // { key, branch, name } of the import in progress
     projectId: null, imported: 0, skipped: [], // skipped: [{ path, reason }]
@@ -30,7 +35,7 @@ export function openImportDialog({ api, toast, onCreated }) {
   // ---------- Markup ----------
   function bodyHtml() {
     if (S.phase === 'loading') return '<p class="muted" role="status">Loading your repositories…</p>';
-    if (S.phase === 'connect') return `<p>Connect a GitHub account first. Open <b>Source control</b> in any project and paste a personal access token.</p>${S.error ? `<div class="scm-err" role="alert">${esc(S.error)}</div>` : ''}`;
+    if (S.phase === 'connect') return connectHtml();
     if (S.phase === 'working') return `<p role="status">Creating the project and importing files from ${esc(S.target.key)} on ${esc(S.target.branch)}…</p>`;
     if (S.phase === 'done') {
       const list = S.skipped.length
@@ -40,6 +45,22 @@ export function openImportDialog({ api, toast, onCreated }) {
     }
     if (S.phase === 'partial') return `<div class="scm-err" role="alert">Linking failed: ${esc(S.error)}</div><p class="muted">The project <b>${esc(S.target.name)}</b> was created. Open it, then link the repository from Source control.</p>`;
     return formHtml();
+  }
+
+  function connectHtml() {
+    return `<p>Connect GitHub to pick a repository. Kiln uses a fine-grained personal access token that can reach only the repositories you choose.</p>
+      <ol class="scm-steps">
+        <li>Open <a href="${TOKEN_PAGE}" target="_blank" rel="noopener">GitHub's token page</a> and choose the repositories.</li>
+        <li>Under repository permissions, set Contents to Read and write.</li>
+        <li>Paste the token below.</li>
+      </ol>
+      ${S.oauth ? `<button class="btn ghost lg block" type="button" data-act="imp-oauth" data-focus="oauth" ${S.busy ? 'disabled' : ''}>${icon('github', 16)} Connect with GitHub</button><div class="scm-or">or use a token</div>` : ''}
+      <form class="scm-form" data-form="imp-connect">
+        <label class="field"><span>Personal access token</span><input class="input mono" type="password" name="token" autocomplete="off" autocapitalize="off" spellcheck="false" required data-focus="token" ${S.busy ? 'disabled' : ''}></label>
+        <div class="scm-hint">Encrypted on the server. Kiln never shows it again.</div>
+        <div class="scm-err" role="alert">${esc(S.error)}</div>
+        <div><button class="btn primary lg" type="submit" data-focus="connect" ${S.busy ? 'disabled' : ''}>${icon('key-round', 15)} Connect</button></div>
+      </form>`;
   }
 
   function formHtml() {
@@ -111,16 +132,26 @@ export function openImportDialog({ api, toast, onCreated }) {
 
   // A revoked token shows the connect step again instead of a repo list that cannot load.
   function sendToConnect(e) {
-    S.phase = 'connect'; S.error = e.message;
+    S.phase = 'connect'; S.error = e.message; S.busy = false; want = 'token';
     paint();
+  }
+
+  // Any error hides the OAuth button, same as the Source control page.
+  async function oauthAvailable() {
+    try { await get(OAUTH_START); return true; }
+    catch { return false; }
   }
 
   async function init() {
     try {
       const account = await get('/api/github/account');
       if (closed) return;
-      if (!account?.connected) S.phase = 'connect';
-      else { S.phase = 'form'; await loadRepos(); }
+      if (!account?.connected) {
+        S.phase = 'connect';
+        S.oauth = await oauthAvailable();
+        if (closed) return;
+        want = 'token';
+      } else { S.phase = 'form'; await loadRepos(); }
     } catch (e) {
       if (closed) return;
       if (isTokenRejected(e)) return sendToConnect(e);
@@ -128,6 +159,41 @@ export function openImportDialog({ api, toast, onCreated }) {
     }
     if (S.phase === 'form') want = 'q';
     paint();
+  }
+
+  // Saves the token, then continues to the repo picker in the same dialog.
+  async function connectAccount(token) {
+    if (S.busy) return;
+    S.busy = true; S.error = '';
+    paint();
+    try {
+      await put('/api/github/account', { token });
+    } catch (e) {
+      S.busy = false; S.error = e.message; want = 'token';
+      paint();
+      return;
+    }
+    S.busy = false; S.phase = 'form';
+    S.repos = null; S.repoPage = 0; S.repoMore = false; S.repoError = '';
+    try { await loadRepos(); }
+    catch (e) { return sendToConnect(e); }
+    want = 'q';
+    paint();
+  }
+
+  // Calls the start route from a click (it needs the Bearer token), then goes to GitHub only for a github.com URL.
+  async function startOAuth() {
+    if (S.busy) return;
+    S.busy = true; S.error = '';
+    paint();
+    try {
+      const r = await get(OAUTH_START);
+      if (!isGitHubAuthUrl(r?.url)) throw new Error('GitHub sign-in is not available right now.');
+      location.href = r.url;
+    } catch (e) {
+      S.busy = false; S.error = e.message; want = 'oauth';
+      paint();
+    }
   }
 
   // One request at a time: a double click on Load more must not skip a page.
@@ -185,12 +251,21 @@ export function openImportDialog({ api, toast, onCreated }) {
   function close() {
     if (closed || S.phase === 'working') return;
     closed = true;
+    document.removeEventListener('keydown', onEscape, true);
     root.remove();
     opener?.focus?.();
   }
 
   // ---------- Events ----------
+  // Escape is caught on the document, so it closes the dialog whatever element has focus.
+  const onEscape = (e) => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault(); e.stopPropagation();
+    close();
+  };
+
   const ACTS = {
+    'imp-oauth': () => startOAuth(),
     'imp-close': () => close(),
     'imp-pick': (el) => pick(el.dataset.key),
     'imp-more': () => loadMore(),
@@ -209,8 +284,14 @@ export function openImportDialog({ api, toast, onCreated }) {
     else if (t.dataset.field === 'branch') { S.branch = t.value; S.error = ''; paint(); }
     else if (t.dataset.field === 'name') { S.name = t.value; S.error = ''; paint(); }
   });
+  root.addEventListener('submit', (e) => {
+    if (e.target.dataset?.form !== 'imp-connect') return;
+    e.preventDefault();
+    const token = e.target.token.value.trim();
+    if (!token) { S.error = 'Paste your token first.'; want = 'token'; paint(); return; }
+    connectAccount(token);
+  });
   root.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { e.stopPropagation(); close(); return; }
     if (e.key === 'Enter' && ['name', 'branch'].includes(e.target.dataset?.field)) {
       e.preventDefault();
       if (!importBlocked()) doImport();
@@ -226,6 +307,7 @@ export function openImportDialog({ api, toast, onCreated }) {
     }
   });
 
+  document.addEventListener('keydown', onEscape, true);
   document.body.append(root);
   paint();
   dialog.querySelector('[data-focus="dlg"]').focus({ preventScroll: true });
