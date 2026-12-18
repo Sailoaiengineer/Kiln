@@ -71,6 +71,15 @@ test('import keeps text files and skips binary, non-UTF-8, oversized and .git fi
   assert.deepEqual(s.link, { owner: 'acme', repo: 'app', branch: 'main', baseSha: h.gh.head() });
 });
 
+test('import is refused with a clear error when the text would pass the project size limit, and nothing is imported', async () => {
+  const remote = {};
+  for (let i = 0; i < 41; i++) remote[`data/part${i}.txt`] = 'x'.repeat(1024 * 1024); // 41 MiB of text
+  const h = harness(remote);
+  await assert.rejects(h.engine.importRepo(P, TARGET, U), (e) => e.status === 413 && /40 MB/.test(e.message));
+  assert.equal(h.store.size, 0);
+  assert.equal(h.db.prepare('SELECT 1 FROM github_links WHERE project_id = ?').get(P), undefined);
+});
+
 test('import overwrites same-path project files and keeps the others', async () => {
   const h = await linked({ 'README.md': 'from repo\n' }, { 'README.md': 'local draft\n', 'notes.txt': 'mine\n' });
   assert.equal(h.store.get('README.md'), 'from repo\n');

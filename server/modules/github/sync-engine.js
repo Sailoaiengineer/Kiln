@@ -10,6 +10,7 @@ import { merge3, changes } from './merge.js';
 
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_FILES = 2000;
+const MAX_IMPORT_TEXT = 40 * 1024 * 1024; // project text after an import, in the sync doc's units (cap is 50 MiB; the rest is headroom for edits)
 const CONCURRENCY = 8;
 // fatal: invalid UTF-8 throws. ignoreBOM: a BOM stays in the text, so the bytes round-trip and the sha matches.
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -89,6 +90,13 @@ export function createEngine({ db, sync, clientFor }) {
           if (reason) skipped.push({ path: b.path, reason });
           else imported.push({ path: b.path, sha: b.sha, text });
         }
+
+        // Over the doc cap, every edit would be refused, so the whole import is refused instead.
+        const incoming = new Set(imported.map((f) => f.path));
+        const local = await sync.getProjectFiles(projectId);
+        let textSize = imported.reduce((n, f) => n + f.text.length, 0);
+        for (const [p, t] of local) if (!incoming.has(p)) textSize += t.length;
+        if (textSize > MAX_IMPORT_TEXT) throw new HttpError(413, 'This repository has more than 40 MB of text, which is too large for a Kiln project. Nothing was imported.');
 
         // Files are written before the link is stored, so a link never points at files that are missing.
         for (const f of imported) await sync.writeFile(projectId, f.path, f.text);
