@@ -244,6 +244,16 @@ test('typing shows other users for 4 s and ignores my own typing', async () => {
   assert.equal(store.state.typing.has('c1'), false);
 });
 
+test('typing in a thread does not show in the channel typing line', async () => {
+  const { store, rt } = setup();
+  await store.loadProject(PROJECT);
+  await store.select('c1');
+  rt.push('chat.typing', { channelId: 'c1', parentId: 'm1', userId: 'alex' });
+  assert.deepEqual(store.typingUsers('c1'), []);
+  rt.push('chat.typing', { channelId: 'c1', parentId: null, userId: 'alex' });
+  assert.deepEqual(store.typingUsers('c1'), ['alex']);
+});
+
 test('typing signals are sent at most once every 2 s per channel', async () => {
   const { store, rt, advance } = setup();
   await store.loadProject(PROJECT);
@@ -350,6 +360,34 @@ test('createChannel adds the channel and opens it', async () => {
   assert.equal(ch.name, 'ideas');
   assert.ok(store.state.channels.some((c) => c.id === 'c9'));
   assert.equal(store.state.activeId, 'c9');
+});
+
+test('more than 200 channels and DMs are subscribed in batches of 200, so live chat still works', async () => {
+  const { store, rt, base } = setup();
+  base.channels = Array.from({ length: 150 }, (_, i) => ({ id: `c${i + 1}`, projectId: PROJECT, kind: 'channel', name: `ch-${i}`, isPrivate: false, memberIds: [], unread: 0 }));
+  base.dms = Array.from({ length: 80 }, (_, i) => ({ id: `d${i}`, projectId: null, kind: 'dm', memberIds: [], unread: 0 }));
+  await store.loadProject(PROJECT);
+  const subs = rt.requests.filter((r) => r.t === 'chat.subscribe');
+  assert.deepEqual(subs.map((r) => r.channelIds.length), [200, 30]);
+  const subscribed = subs.flatMap((r) => r.channelIds);
+  assert.equal(new Set(subscribed).size, 230);
+  assert.ok(subscribed.includes('d79'));
+});
+
+test('a history load that is in flight does not bring back a message deleted or edited while it loaded', async () => {
+  const { store, rt, base } = setup();
+  await store.loadProject(PROJECT);
+  let release;
+  base.latest = new Promise((r) => { release = r; }); // the snapshot is taken now, answered later
+  const sel = store.select('c1');
+  rt.push('chat.message.deleted', { channelId: 'c1', messageId: 'm1', parentId: null });
+  rt.push('chat.message.edited', { channelId: 'c1', message: msg('m2', { channelId: 'c1', body: 'v2', editedAt: 5000 }) });
+  release([msg('m1'), msg('m2')]);
+  await sel;
+  const [m1, m2] = store.state.messages.get('c1');
+  assert.equal(m1.deleted, true);
+  assert.equal(m1.body, '');
+  assert.equal(m2.body, 'v2');
 });
 
 test('subscribe returns an unsubscribe and dispose stops realtime updates', async () => {

@@ -101,6 +101,14 @@ test('branchError: accepts normal branch names and refuses what git refuses', ()
   assert.match(branchError('x'.repeat(256)), /at most 255/);
 });
 
+test('branchError refuses names the server would refuse only after the project exists', () => {
+  assert.match(branchError('feat+x'), /can only use letters/);
+  assert.match(branchError('feat@x'), /can only use letters/);
+  assert.match(branchError('feat/.hidden'), /not valid/);
+  assert.match(branchError('fix/x.lock/y'), /not valid/);
+  assert.equal(branchError('release/v1.2_rc-3'), '');
+});
+
 test('projectNameError and projectNameFor match the server project-name rule', () => {
   assert.equal(projectNameError('my-game_2.0'), '');
   assert.match(projectNameError(''), /Name the project/);

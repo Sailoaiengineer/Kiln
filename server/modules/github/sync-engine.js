@@ -10,6 +10,7 @@ import { merge3, changes } from './merge.js';
 
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_FILES = 2000;
+const MAX_IMPORT_TEXT = 40 * 1024 * 1024; // project text after an import, in the sync doc's units (cap is 50 MiB; the rest is headroom for edits)
 const CONCURRENCY = 8;
 // fatal: invalid UTF-8 throws. ignoreBOM: a BOM stays in the text, so the bytes round-trip and the sha matches.
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -80,15 +81,27 @@ export function createEngine({ db, sync, clientFor }) {
           const reason = skipByPath(b.path) ?? (b.size > MAX_FILE_BYTES ? 'Larger than 1 MB' : null);
           if (reason) skipped.push({ path: b.path, reason }); else candidates.push(b);
         }
-        // splice returns everything past the limit; those are not fetched at all.
-        for (const b of candidates.splice(MAX_FILES)) skipped.push({ path: b.path, reason: 'Over the 2000-file limit' });
-
-        const decoded = await mapLimit(candidates, CONCURRENCY, async (b) => ({ b, ...decode(await gh.getBlob(owner, repo, b.sha)) }));
+        // Binary and non-UTF-8 files do not use up the 2000-file budget: each round reads only as many blobs as are left in it.
         const imported = [];
-        for (const { b, text, reason } of decoded) {
-          if (reason) skipped.push({ path: b.path, reason });
-          else imported.push({ path: b.path, sha: b.sha, text });
+        let next = 0;
+        while (next < candidates.length && imported.length < MAX_FILES) {
+          const batch = candidates.slice(next, next + MAX_FILES - imported.length);
+          next += batch.length;
+          const decoded = await mapLimit(batch, CONCURRENCY, async (b) => ({ b, ...decode(await gh.getBlob(owner, repo, b.sha)) }));
+          for (const { b, text, reason } of decoded) {
+            if (reason) skipped.push({ path: b.path, reason });
+            else imported.push({ path: b.path, sha: b.sha, text });
+          }
         }
+        // The rest are not fetched at all.
+        for (const b of candidates.slice(next)) skipped.push({ path: b.path, reason: 'Over the 2000-file limit' });
+
+        // Over the doc cap, every edit would be refused, so the whole import is refused instead.
+        const incoming = new Set(imported.map((f) => f.path));
+        const local = await sync.getProjectFiles(projectId);
+        let textSize = imported.reduce((n, f) => n + f.text.length, 0);
+        for (const [p, t] of local) if (!incoming.has(p)) textSize += t.length;
+        if (textSize > MAX_IMPORT_TEXT) throw new HttpError(413, 'This repository has more than 40 MB of text, which is too large for a Kiln project. Nothing was imported.');
 
         // Files are written before the link is stored, so a link never points at files that are missing.
         for (const f of imported) await sync.writeFile(projectId, f.path, f.text);
@@ -127,19 +140,20 @@ export function createEngine({ db, sync, clientFor }) {
         const only = paths && new Set(paths);
         const picked = changes(baseOf(projectId), local, gitBlobSha).filter((c) => !only || only.has(c.path));
         if (!picked.length) throw new HttpError(400, 'Nothing to commit');
+        // Pull cannot merge a file over 1 MB (import skips them too), so a commit of one would break every later pull.
+        const big = picked.find((c) => c.status !== 'deleted' && Buffer.byteLength(local.get(c.path)) > MAX_FILE_BYTES);
+        if (big) throw new HttpError(413, `${big.path} is larger than 1 MB. Kiln does not commit files that size, so nothing was committed.`);
 
         const { owner, repo, branch } = link;
         const gh = clientFor(userId);
         if ((await gh.getBranchHead(owner, repo, branch)) !== link.base_sha) throw new HttpError(409, NOT_ON_BRANCH);
         const { tree } = await gh.getCommit(owner, repo, link.base_sha);
-        // A new file must not overwrite a remote file Kiln does not track (binary, oversized, or past the file limit).
-        if (picked.some((c) => c.status === 'added')) {
-          const onRemote = new Set((await gh.getTree(owner, repo, tree)).map((b) => b.path));
-          const clash = picked.find((c) => c.status === 'added' && onRemote.has(c.path));
-          if (clash) throw new HttpError(409, `${clash.path} already exists on GitHub and is not tracked here, so it was not overwritten`);
-        }
+        // Remote modes are kept so an executable or symlink stays one. A new file must not overwrite a remote file Kiln does not track (binary, oversized, or past the file limit).
+        const remote = new Map((await gh.getTree(owner, repo, tree)).map((b) => [b.path, b]));
+        const clash = picked.find((c) => c.status === 'added' && remote.has(c.path));
+        if (clash) throw new HttpError(409, `${clash.path} already exists on GitHub and is not tracked here, so it was not overwritten`);
         const blobShas = await mapLimit(picked, CONCURRENCY, (c) => (c.status === 'deleted' ? null : gh.createBlob(owner, repo, local.get(c.path))));
-        const newTree = await gh.createTree(owner, repo, tree, picked.map((c, i) => ({ path: c.path, sha: blobShas[i] })));
+        const newTree = await gh.createTree(owner, repo, tree, picked.map((c, i) => ({ path: c.path, mode: remote.get(c.path)?.mode, sha: blobShas[i] })));
         const sha = await gh.createCommit(owner, repo, { message: msg, tree: newTree, parents: [link.base_sha] });
         await gh.updateRef(owner, repo, branch, sha);
 
@@ -230,6 +244,11 @@ export function createEngine({ db, sync, clientFor }) {
           else if (m.text !== ours) updated.push(p);
         }
 
+        // Text typed while the remote files were fetched would be overwritten by the merged text, so nothing is written.
+        const now = await sync.getProjectFiles(projectId);
+        if ([...writes.keys(), ...removes].some((p) => now.get(p) !== local.get(p))) {
+          throw new HttpError(409, 'Files changed while the pull was running, so nothing was pulled. Pull again.');
+        }
         for (const [p, text] of writes) await sync.writeFile(projectId, p, text);
         for (const p of removes) await sync.deleteFile(projectId, p);
         tx(db, () => {

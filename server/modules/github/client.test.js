@@ -138,7 +138,7 @@ test('getTree returns blobs only, recursively', async () => {
       ],
     },
   }));
-  assert.deepEqual(await gh.getTree('acme', 'site', SHA2), [{ path: 'src/main.js', sha: SHA, size: 12, type: 'blob' }]);
+  assert.deepEqual(await gh.getTree('acme', 'site', SHA2), [{ path: 'src/main.js', mode: '100644', sha: SHA, size: 12, type: 'blob' }]);
   assert.equal(calls[0].url, `https://api.github.com/repos/acme/site/git/trees/${SHA2}?recursive=1`);
 });
 

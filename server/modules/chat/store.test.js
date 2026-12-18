@@ -345,6 +345,37 @@ test('channel names are unique per project and must be slugs', () => {
   } finally { t.close(); }
 });
 
+test('a taken name gets the same error whether the channel holding it is public or private', () => {
+  const t = setup();
+  try {
+    const { db, store } = t;
+    const s = scene(db);
+    general(store, s.project, s.owner.id);
+    store.createChannel({ projectId: s.project, name: 'layoffs', isPrivate: true, createdBy: s.editor.id, memberIds: [] });
+    store.createChannel({ projectId: s.project, name: 'open', createdBy: s.editor.id });
+    const failure = (fn) => { try { fn(); return null; } catch (e) { return [e.status, e.message]; } };
+    const create = (name) => failure(() => store.createChannel({ projectId: s.project, name, createdBy: s.owner.id }));
+    assert.deepEqual(create('layoffs'), [400, '#layoffs is not available']);
+    assert.deepEqual(create('open'), [400, '#open is not available']);
+    const rename = failure(() => store.updateChannel(store.createChannel({ projectId: s.project, name: 'mine', createdBy: s.owner.id }).id, s.owner.id, { name: 'layoffs' }));
+    assert.deepEqual(rename, [400, '#layoffs is not available']);
+  } finally { t.close(); }
+});
+
+test('the migration drops private-channel rows of people who are no longer in the project', () => {
+  const t = setup();
+  try {
+    const { db, store } = t;
+    const s = scene(db);
+    general(store, s.project, s.owner.id);
+    const secret = store.createChannel({ projectId: s.project, name: 'secret', isPrivate: true, createdBy: s.editor.id, memberIds: [s.viewer.id] });
+    db.prepare('DELETE FROM members WHERE project_id = ? AND user_id = ?').run(s.project, s.viewer.id); // a removal from before the fix
+    db.exec(migrations[1].sql);
+    assert.equal(db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(secret.id, s.viewer.id), undefined);
+    assert.ok(db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(secret.id, s.editor.id));
+  } finally { t.close(); }
+});
+
 test('channel edits: creator or project Admin, slugs unique, DMs read-only', () => {
   const t = setup();
   try {

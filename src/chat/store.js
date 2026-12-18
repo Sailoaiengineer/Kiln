@@ -31,6 +31,14 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
   const loadingOlder = new Set();
   const lastTyping = new Map();
   const seen = new Set(); // message ids already handled from pushes, so a replayed push is not counted twice
+  const deletedIds = new Set(); // deleted by a push: a history snapshot taken before it must not bring the text back
+  const editedById = new Map(); // id -> last edit pushed: a snapshot taken before it must not revert it
+  // A history snapshot as it should be shown, given the delete and edit pushes that arrived while it loaded.
+  const fresh = (m) => {
+    if (deletedIds.has(m.id)) return { ...m, deleted: true, body: '' };
+    const e = editedById.get(m.id);
+    return e && (e.editedAt ?? 0) >= (m.editedAt ?? 0) ? e : m;
+  };
   let seq = 0;
   const emit = (reason, channelId) => { for (const fn of listeners) fn(reason, channelId); };
 
@@ -57,7 +65,11 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
     emit('messages', at.m.channelId);
   }
   const markRead = (channelId) => api.post(`/api/chat/channels/${channelId}/read`).catch(() => {});
-  const subscribeAll = () => rt.request({ t: 'chat.subscribe', channelIds: [...state.channels, ...state.dms].map((c) => c.id) });
+  // The server takes at most 200 ids per chat.subscribe, and DMs are account-wide, so subscribe in batches of 200.
+  const subscribeAll = () => {
+    const ids = [...state.channels, ...state.dms].map((c) => c.id);
+    return Promise.all(Array.from({ length: Math.ceil(ids.length / 200) }, (_, i) => rt.request({ t: 'chat.subscribe', channelIds: ids.slice(i * 200, i * 200 + 200) })));
+  };
 
   function putChannel(ch) {
     const dm = ch.kind === 'dm';
@@ -75,7 +87,7 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
     if (state.projectId !== pid) return;
     if (!state.hasMore.has(channelId)) state.hasMore.set(channelId, page.length === PAGE);
     const list = listOf(channelId, null, true);
-    for (const m of page) if (!m.parentId) upsert(list, m);
+    for (const m of page) if (!m.parentId) upsert(list, fresh(m));
     emit('messages', channelId);
   }
 
@@ -130,7 +142,7 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
       if (state.projectId !== pid) return 0;
       state.hasMore.set(channelId, page.length === PAGE);
       const list = listOf(channelId, null, true);
-      for (const m of page) if (!m.parentId) upsert(list, m);
+      for (const m of page) if (!m.parentId) upsert(list, fresh(m));
       emit('messages', channelId);
       return page.length;
     } finally {
@@ -202,9 +214,9 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
     const { parent, replies } = await api.get(`/api/chat/messages/${parentId}/thread`);
     if (state.projectId !== pid) return;
     const top = listOf(parent.channelId, null);
-    if (top) { swap(top, parent); emit('messages', parent.channelId); }
+    if (top) { swap(top, fresh(parent)); emit('messages', parent.channelId); }
     const list = listOf(null, parentId, true);
-    for (const r of replies) upsert(list, r);
+    for (const r of replies) upsert(list, fresh(r));
     emit('thread', parentId);
   }
 
@@ -283,11 +295,12 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
       emit('messages', channelId);
     }),
     rt.on('chat.message.edited', ({ channelId, message: m }) => {
+      editedById.set(m.id, m);
       const list = listOf(channelId, m.parentId);
       if (list) swap(list, m);
       emit('messages', channelId);
     }),
-    rt.on('chat.message.deleted', ({ messageId }) => tombstone(messageId)),
+    rt.on('chat.message.deleted', ({ messageId }) => { deletedIds.add(messageId); tombstone(messageId); }),
     rt.on('chat.thread', ({ channelId, parentId, replyCount, lastReplyAt }) => {
       const list = listOf(channelId, null);
       const parent = list?.find((x) => x.id === parentId);
@@ -295,8 +308,9 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
       swap(list, { ...parent, replyCount, lastReplyAt });
       emit('messages', channelId);
     }),
-    rt.on('chat.typing', ({ channelId, userId }) => {
-      if (userId === meId) return;
+    // Thread typing (parentId set) has no indicator of its own, so it must not show in the channel's typing line.
+    rt.on('chat.typing', ({ channelId, userId, parentId }) => {
+      if (userId === meId || parentId) return;
       if (!state.typing.has(channelId)) state.typing.set(channelId, new Map());
       state.typing.get(channelId).set(userId, now() + TYPING_TTL);
       setTimer(expireTyping, TYPING_TTL);

@@ -47,6 +47,12 @@ export const migrations = [{
     last_read_at INTEGER NOT NULL,
     PRIMARY KEY (channel_id, user_id)
   );`,
+}, {
+  // Private-channel rows of people no longer in the project (removal used to leave them behind).
+  id: 'chat-002',
+  sql: `DELETE FROM channel_members WHERE (channel_id, user_id) IN (SELECT cm.channel_id, cm.user_id FROM channel_members cm
+    JOIN channels c ON c.id = cm.channel_id WHERE c.kind = 'channel' AND c.is_private = 1
+    AND NOT EXISTS (SELECT 1 FROM members m WHERE m.project_id = c.project_id AND m.user_id = cm.user_id))`,
 }];
 
 const SLUG = /^[a-z0-9][a-z0-9_-]{0,79}$/;
@@ -181,7 +187,8 @@ export function createChatStore(db) {
     requireRole(db, projectId, createdBy, 'Editor');
     checkName(name);
     checkText(topic, 'topic', TOPIC_MAX);
-    if (db.prepare('SELECT 1 FROM channels WHERE project_id = ? AND name = ?').get(projectId, name)) throw new HttpError(400, `#${name} already exists`);
+    // Same message whether the taken name is public or private, so the error does not reveal private channels.
+    if (db.prepare('SELECT 1 FROM channels WHERE project_id = ? AND name = ?').get(projectId, name)) throw new HttpError(400, `#${name} is not available`);
     let members = [];
     if (isPrivate) {
       if (!Array.isArray(memberIds) || memberIds.some((u) => typeof u !== 'string' || !roleIn(db, projectId, u))) throw new HttpError(400, 'memberIds must be members of this project');
@@ -197,7 +204,7 @@ export function createChatStore(db) {
     if (c.created_by !== userId && rank(roleIn(db, c.project_id, userId)) < rank('Admin')) throw new HttpError(403, 'Only the creator or a project Admin can edit a channel');
     const nextName = name === undefined ? c.name : checkName(name);
     const nextTopic = topic === undefined ? c.topic : checkText(topic, 'topic', TOPIC_MAX);
-    if (nextName !== c.name && db.prepare('SELECT 1 FROM channels WHERE project_id = ? AND name = ?').get(c.project_id, nextName)) throw new HttpError(400, `#${nextName} already exists`);
+    if (nextName !== c.name && db.prepare('SELECT 1 FROM channels WHERE project_id = ? AND name = ?').get(c.project_id, nextName)) throw new HttpError(400, `#${nextName} is not available`);
     db.prepare('UPDATE channels SET name = ?, topic = ? WHERE id = ?').run(nextName, nextTopic, id);
     return channelView(id, userId);
   };

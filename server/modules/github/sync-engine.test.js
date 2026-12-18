@@ -71,6 +71,26 @@ test('import keeps text files and skips binary, non-UTF-8, oversized and .git fi
   assert.deepEqual(s.link, { owner: 'acme', repo: 'app', branch: 'main', baseSha: h.gh.head() });
 });
 
+test('import is refused with a clear error when the text would pass the project size limit, and nothing is imported', async () => {
+  const remote = {};
+  for (let i = 0; i < 41; i++) remote[`data/part${i}.txt`] = 'x'.repeat(1024 * 1024); // 41 MiB of text
+  const h = harness(remote);
+  await assert.rejects(h.engine.importRepo(P, TARGET, U), (e) => e.status === 413 && /40 MB/.test(e.message));
+  assert.equal(h.store.size, 0);
+  assert.equal(h.db.prepare('SELECT 1 FROM github_links WHERE project_id = ?').get(P), undefined);
+});
+
+test('binary files do not use up the 2000-file limit, so text files after them are imported', async () => {
+  const remote = {};
+  for (let i = 0; i < 1500; i++) remote[`assets/img${String(i).padStart(4, '0')}.bin`] = Buffer.from([0x89, 0x00, 0x47]);
+  for (let i = 0; i < 1000; i++) remote[`docs/n${String(i).padStart(4, '0')}.md`] = `# note ${i}\n`;
+  const h = harness(remote);
+  const r = await h.engine.importRepo(P, TARGET, U);
+  assert.equal(r.imported, 1000);
+  assert.equal(r.skipped.filter((s) => s.reason === 'Binary file').length, 1500);
+  assert.equal(r.skipped.filter((s) => s.reason === 'Over the 2000-file limit').length, 0);
+});
+
 test('import overwrites same-path project files and keeps the others', async () => {
   const h = await linked({ 'README.md': 'from repo\n' }, { 'README.md': 'local draft\n', 'notes.txt': 'mine\n' });
   assert.equal(h.store.get('README.md'), 'from repo\n');
@@ -131,6 +151,17 @@ test('commit with paths commits only those files and leaves the rest as changes'
   assert.deepEqual(r2.committed, ['b.txt', 'c.txt']);
   assert.deepEqual(Object.fromEntries(h.gh.remoteFiles()), { 'a.txt': 'ONE\n', 'c.txt': 'three\n' });
   assert.deepEqual((await h.engine.status(P)).changes, []);
+});
+
+test('commit refuses a file over 1 MB, names it, and commits nothing', async () => {
+  const h = await linked({ 'a.txt': 'one\n' });
+  const before = h.gh.head();
+  h.store.set('a.txt', 'two\n');
+  h.store.set('big.txt', LONG);
+  await assert.rejects(h.engine.commit(P, { message: 'big' }, U), (e) => e.status === 413 && /^big\.txt is larger than 1 MB/.test(e.message));
+  assert.equal(h.gh.head(), before);
+  const r = await h.engine.commit(P, { message: 'small only', paths: ['a.txt'] }, U);
+  assert.deepEqual(r.committed, ['a.txt']);
 });
 
 test('commit refuses an empty change set and a bad message or paths', async () => {
