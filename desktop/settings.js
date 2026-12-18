@@ -17,6 +17,7 @@ export function defaults() {
     mode: 'local',
     servers: [],
     activeServer: null,
+    localPort: null, // the port This computer last used: reused so the app's origin (and its saved sign-in) stays the same
     window: { x: null, y: null, width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT, maximized: false },
   };
 }
@@ -78,7 +79,8 @@ function clampSize(v, fallback, min) {
 function sanitize(raw) {
   const d = defaults();
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return d;
-  const s = { mode: raw.mode === 'remote' ? 'remote' : 'local', servers: [], activeServer: null, window: d.window };
+  const port = Number.isInteger(raw.localPort) && raw.localPort >= 1024 && raw.localPort <= 65535 ? raw.localPort : null;
+  const s = { mode: raw.mode === 'remote' ? 'remote' : 'local', servers: [], activeServer: null, localPort: port, window: d.window };
   const seen = new Set();
   for (const item of Array.isArray(raw.servers) ? raw.servers : []) {
     if (s.servers.length >= MAX_SERVERS) break;

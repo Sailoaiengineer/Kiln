@@ -16,8 +16,22 @@ test('defaults has the documented shape', () => {
     mode: 'local',
     servers: [],
     activeServer: null,
+    localPort: null,
     window: { x: null, y: null, width: 1280, height: 800, maximized: false },
   });
+});
+
+test('localPort is kept when it is a usable port, and dropped otherwise', async () => {
+  const dir = await tempDir();
+  try {
+    const file = join(dir, 'settings.json');
+    for (const [raw, want] of [[49152, 49152], [1023, null], [0, null], [65536, null], [8.5, null], ['8787', null], [null, null]]) {
+      await writeFile(file, JSON.stringify({ localPort: raw }));
+      assert.equal((await loadSettings(file)).localPort, want, String(raw));
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('save then load round-trips every field', async () => {

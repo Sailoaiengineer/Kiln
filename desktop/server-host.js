@@ -75,9 +75,10 @@ function listen(server, port) {
   });
 }
 
-// Starts the Kiln server on 127.0.0.1 with a random port. Resolves { url, port, sandbox, close }.
+// Starts the Kiln server on 127.0.0.1. Resolves { url, port, sandbox, close }.
+// port: the port to try first (the one used last time); when it is busy, a random free port is used instead.
 // serverDir: folder holding the server's app.js (packaged builds pass process.resourcesPath/server).
-export async function startLocalServer({ dataRoot, distDir, log, sandbox, serverDir } = {}) {
+export async function startLocalServer({ dataRoot, distDir, log, sandbox, serverDir, port: preferred } = {}) {
   if (!dataRoot || !distDir) throw new Error('startLocalServer needs dataRoot and distDir.');
   if (sandbox !== undefined && sandbox !== 'docker' && sandbox !== 'process') {
     throw new Error(`sandbox must be 'docker' or 'process', got '${sandbox}'.`);
@@ -96,7 +97,7 @@ export async function startLocalServer({ dataRoot, distDir, log, sandbox, server
   const { createApp } = await import(serverDir ? pathToFileURL(join(resolve(serverDir), 'app.js')).href : '../server/app.js');
 
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const port = await freePort();
+    const port = attempt === 1 && preferred ? preferred : await freePort();
     const url = `http://${HOST}:${port}`;
     const app = await createApp({
       dbPath: join(root, 'kiln.db'),
