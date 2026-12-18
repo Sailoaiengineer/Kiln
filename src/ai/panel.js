@@ -427,12 +427,10 @@ export function renderAiThread(host, ctx) {
     if (disposed) return;
     stream = null;
     const text = cur.text.trim();
-    if (error?.name === 'AbortError') {
-      if (text) finishAnswer({ text, s, model, cost: null, stopped: true });
+    if (error) {
+      if (error.name !== 'AbortError') c.toast?.(error.message || 'The AI request failed', 'triangle-alert');
+      if (text) finishAnswer({ text, s, model, cost: null, stopped: true }); // the provider billed what streamed, so keep it
       else clearBusy();
-    } else if (error) {
-      c.toast?.(error.message || 'The AI request failed', 'triangle-alert');
-      clearBusy();
     } else if (!text) {
       c.toast?.('The model returned no text', 'triangle-alert');
       clearBusy();
