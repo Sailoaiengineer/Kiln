@@ -72,6 +72,6 @@ Security: `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, `
   >>>>>>> REPLACE
   ```
   ````
-  (empty SEARCH with a path that does not exist = create file). Proposals live in the project Y.Doc array `aiEdits`: `{ id, msgId, path, blocks: [{ search, replace }], status: 'pending'|'applied'|'rejected'|'failed', by, decidedBy, at }`. Applying (Editor+) edits the file's `Y.Text` in one transaction; a SEARCH that no longer matches exactly → `failed` with a reason, nothing applied.
+  (empty SEARCH with a path that does not exist = create file). Proposals live in the project Y.Doc map `aiEdits` (id `${msgId}:${path}` → plain object, replaced whole on change): `{ id, msgId, path, blocks: [{ search, replace }], status: 'pending'|'applied'|'rejected'|'failed', by, decidedBy, at }`. Applying (Editor+) edits the file's `Y.Text` in one transaction; a SEARCH that no longer matches exactly → `failed` with a reason, nothing applied.
 - `src/ai/` frontend: `edits.js` (pure parse/apply), `markdown.js` (safe markdown → HTML: paragraphs, code fences with language, inline code, bold/italic, lists, links http(s) only with rel=noopener), `panel.js` (`renderAiThread(host, ctx)`), `ai.css`.
 - 3D: `src/modeler.js` gains duplicate, grid snap, multi-select, keyboard shortcuts, camera views; `src/scene/io.js` imports OBJ/STL/glTF → GLB and exports GLB/OBJ/STL.

@@ -3,12 +3,23 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { defaults, normalize, diff, presets, heldKeys, throttleWait, TRANSFORM, MATERIAL } from './modeler-model.js';
+import {
+  defaults, normalize, diff, presets, heldKeys, throttleWait, copyName, selectionCentre, groundOffset,
+  normalizeSnap, snapOn, effectiveSnap, SNAP_DEFAULTS, viewOffset, frameDistance, TRANSFORM, MATERIAL,
+} from './modeler-model.js';
+import { KEYMAP, actionFor, isMacPlatform } from './modeler-keys.js';
 
 export { presets } from './modeler-model.js';
+export { KEYMAP } from './modeler-keys.js';
 
 const ACCENT = 0xF97316;
 const LIVE_MS = 50;
+const TWEEN_MS = 240;
+const FOV = 50;
+const HOME = { pos: [4.5, 3.5, 5.5], target: [0, 0.5, 0] };
+const LEGACY_SNAP = { translate: 0.25, rotateDeg: 15, scale: 0.25 }; // setSnap(true), as before
+const MODES = { 'mode:translate': 'translate', 'mode:rotate': 'rotate', 'mode:scale': 'scale' };
+const MAC = isMacPlatform(globalThis.navigator);
 const geos = {
   cube: () => new THREE.BoxGeometry(1, 1, 1),
   sphere: () => new THREE.SphereGeometry(0.6, 48, 32),
@@ -19,23 +30,35 @@ const geos = {
 };
 const pick = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k]]));
 const meta = (m) => ({ id: m?.userData.id ?? null, lockedBy: m?.userData.lockedBy ?? null });
+const canMove = (m) => !m.userData.locked && !m.userData.lockedBy;
+const reducedMotion = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const _p = new THREE.Vector3();
+const _v = new THREE.Vector3();
 
 // Local edits fire onLocalChange/onLocalAdd/onLocalRemove; remote edits (addObject, updateObject, removeObject) never do.
-export function createModeler(host, { onChange, onSelect, onLocalChange, onLocalAdd, onLocalRemove, onFrame, onDragStart, onDragEnd } = {}) {
+// Selection: onSelect gets the primary (last picked) object and its meta, as before; onSelectionChange gets all ids.
+// onBlocked(ids) reports objects locked by someone else that a drag skipped. canEdit() false: no gizmo, no drag, remove/duplicate/dropToGround do nothing.
+export function createModeler(host, {
+  onChange, onSelect, onSelectionChange, onLocalChange, onLocalAdd, onLocalRemove, onFrame, onDragStart, onDragEnd,
+  onBlocked, onSnapChange, canEdit = () => true,
+} = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.shadowMap.enabled = true;
   host.appendChild(renderer.domElement);
+  if (!host.hasAttribute('tabindex')) host.tabIndex = 0; // keys go to the host, so it must be focusable
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0B1120);
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 
-  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 200);
-  camera.position.set(4.5, 3.5, 5.5);
+  // One of these is the active camera; orbit and gizmo follow it (see useCamera).
+  const persp = new THREE.PerspectiveCamera(FOV, 1, 0.1, 200);
+  persp.position.set(...HOME.pos);
+  const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 200);
+  let camera = persp, aspect = 1, orthoHalf = 4;
 
   const grid = new THREE.GridHelper(20, 20, 0x334155, 0x1E293B);
   scene.add(grid);
@@ -46,16 +69,37 @@ export function createModeler(host, { onChange, onSelect, onLocalChange, onLocal
   ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; ground.userData.helper = true;
   scene.add(ground);
 
+  // Camera tween: eased move of camera and orbit target. A user drag cancels it.
+  const tw = { on: false, t0: 0, p0: new THREE.Vector3(), p1: new THREE.Vector3(), g0: new THREE.Vector3(), g1: new THREE.Vector3() };
   const orbit = new OrbitControls(camera, renderer.domElement);
-  orbit.enableDamping = true; orbit.target.set(0, 0.5, 0);
+  orbit.enableDamping = true; orbit.target.set(...HOME.target);
+  orbit.addEventListener('start', () => { tw.on = false; });
+
   const gizmo = new TransformControls(camera, renderer.domElement);
   gizmo.addEventListener('dragging-changed', (e) => {
     orbit.enabled = !e.value;
     if (e.value) beginDrag(); else { endDrag(); onChange?.(); }
   });
-  gizmo.addEventListener('objectChange', () => { if (drag) live(); onSelect?.(selected, meta(selected)); });
+  gizmo.addEventListener('objectChange', () => { followPivot(); if (drag) live(); onSelect?.(selected, meta(selected)); });
   const gizmoHelper = gizmo.getHelper();
   scene.add(gizmoHelper);
+  // Group transforms: the gizmo sits on this pivot and the selected objects follow it (followPivot).
+  const pivot = new THREE.Object3D(); scene.add(pivot);
+  const pivot0 = new THREE.Vector3(); // pivot position when the group drag started
+
+  // Snap: the gizmo's steps. Ctrl held during a drag inverts them (snapInv), restored on release.
+  let snapCfg = normalizeSnap(), snapMemo = { ...SNAP_DEFAULTS }, snapInv = false;
+  function applySnap() {
+    const e = effectiveSnap(snapCfg, snapInv);
+    gizmo.setTranslationSnap(e.translate);
+    gizmo.setRotationSnap(e.rotateDeg == null ? null : THREE.MathUtils.degToRad(e.rotateDeg));
+    gizmo.setScaleSnap(e.scale);
+  }
+  renderer.domElement.addEventListener('pointermove', (e) => {
+    if (!gizmo.dragging) return;
+    const inv = e.ctrlKey || e.metaKey;
+    if (inv !== snapInv) { snapInv = inv; applySnap(); }
+  }, { capture: true });
 
   // Axis gizmo in the corner
   const axes = new THREE.AxesHelper(0.8);
@@ -64,8 +108,11 @@ export function createModeler(host, { onChange, onSelect, onLocalChange, onLocal
 
   const objects = []; // THREE meshes; the schema id lives in userData.id
   const byId = new Map();
-  let selected = null;
-  let drag = null; // { id, start, buffered } while the local user drags the gizmo
+  let selection = []; // picked meshes in pick order; the last one is the primary
+  let selected = null; // primary
+  let pivotMode = false; // gizmo is on the pivot (more than one movable object selected)
+  // { items: [{ id, m, start, p0, q0, s0, buffered }], primary } while the local user drags the gizmo
+  let drag = null;
   let liveAt = 0, liveTimer = 0;
   let frameFns = onFrame ? [onFrame] : []; // replaced, never mutated, so the loop can index it
   let loader = null;
@@ -75,6 +122,8 @@ export function createModeler(host, { onChange, onSelect, onLocalChange, onLocal
   const outline = new THREE.BoxHelper(undefined, ACCENT);
   outline.visible = false; outline.userData.helper = true;
   scene.add(outline);
+  const selGroup = new THREE.Group(); scene.add(selGroup);
+  let selBoxes = []; // outlines of the selected objects other than the primary
   let counts = {};
 
   const resolve = (x) => (typeof x === 'string' ? byId.get(x) ?? null : x ?? null);
@@ -89,6 +138,11 @@ export function createModeler(host, { onChange, onSelect, onLocalChange, onLocal
   };
   const transformOf = (m) => pick(stateOf(m), TRANSFORM);
   const emit = (m, patch, phase = 'commit') => { if (Object.keys(patch).length) onLocalChange?.(m.userData.id, patch, phase); };
+  // Several objects as one undo step: each but the last goes out 'live', the last closes the step with 'commit'.
+  function emitBatch(list) {
+    const todo = list.filter((x) => Object.keys(x.patch).length);
+    todo.forEach((x, i) => emit(x.m, x.patch, i < todo.length - 1 ? 'live' : 'commit'));
+  }
   const nextOrder = () => objects.reduce((mx, m) => Math.max(mx, m.userData.order + 1), 0);
 
   function apply(m, p) {
@@ -166,55 +220,115 @@ export function createModeler(host, { onChange, onSelect, onLocalChange, onLocal
     return m;
   }
 
-  // Shared by local and remote removal. Cancels a drag on it and detaches the gizmo.
+  // Shared by local and remote removal. Takes it out of a running drag and out of the selection.
   function removeMesh(m) {
     const id = m.userData.id;
-    if (drag?.id === id) { drag = null; clearTimeout(liveTimer); liveTimer = 0; onDragEnd?.(id); }
-    if (m === selected) select(null);
+    const wasSelected = selection.includes(m);
     scene.remove(m); objects.splice(objects.indexOf(m), 1); byId.delete(id);
+    if (drag) leave(id);
+    if (wasSelected) setSelection(selection.filter((x) => x !== m));
     disposeTree(m);
     return id;
   }
 
+  // Replaces the selection. onSelect gets the primary as before; onSelectionChange gets every id.
+  function setSelection(list) {
+    selection = [...new Set(list)].filter((m) => m && byId.get(m.userData.id) === m);
+    selected = selection.at(-1) ?? null;
+    if (!drag) refreshGizmo();
+    refreshOutlines();
+    onSelect?.(selected, meta(selected));
+    onSelectionChange?.(getSelection());
+  }
   function select(x) {
     const obj = resolve(x);
-    selected = obj;
-    if (obj && !obj.userData.locked && !obj.userData.lockedBy) gizmo.attach(obj); else gizmo.detach();
-    outline.visible = !!obj;
-    if (obj) outline.setFromObject(obj);
-    onSelect?.(obj, meta(obj));
+    setSelection(obj ? [obj] : []);
   }
+  // Gizmo on the one movable object, or on the pivot at the centre of several. Only called when no drag runs.
+  // Without edit rights the gizmo is never attached, so no drag can start. Selection itself still works.
+  function refreshGizmo() {
+    const movers = selection.filter(canMove);
+    const edit = movers.length > 0 && canEdit();
+    pivotMode = edit && selection.length > 1;
+    if (!edit) { gizmo.detach(); return; }
+    if (!pivotMode) { gizmo.attach(movers[0]); return; }
+    pivot.position.fromArray(selectionCentre(movers.map((m) => m.position.toArray())));
+    pivot.quaternion.identity(); pivot.scale.set(1, 1, 1);
+    gizmo.attach(pivot);
+  }
+  function refreshOutlines() {
+    for (const b of selBoxes) { selGroup.remove(b); b.geometry.dispose(); b.material.dispose(); }
+    selBoxes = [];
+    outline.visible = !!selected;
+    if (selected) outline.setFromObject(selected);
+    for (const m of selection) {
+      if (m === selected) continue;
+      const b = new THREE.BoxHelper(m, ACCENT);
+      b.userData.helper = true; selGroup.add(b); selBoxes.push(b);
+    }
+  }
+  const getSelection = () => selection.map((m) => m.userData.id);
+  const selectMany = (ids = []) => setSelection(ids.map(resolve));
 
-  function remove(obj = selected) {
+  // remove(obj) removes one object; remove() with no argument removes the whole selection. False when nothing was removed or editing is off.
+  function remove(obj) {
+    if (!canEdit()) return false;
+    if (obj === undefined) return removeMany(getSelection()).length > 0;
     const m = resolve(obj);
-    if (!m) return;
+    if (!m) return false;
     const id = removeMesh(m);
-    if (selected) select(null);
     onLocalRemove?.(id); onChange?.();
+    return true;
+  }
+  function removeMany(ids) {
+    const removed = ids.map((id) => byId.get(id)).filter(Boolean).map(removeMesh);
+    for (const id of removed) onLocalRemove?.(id);
+    if (removed.length) onChange?.();
+    return removed;
   }
 
-  // Click to select
+  // Click to select. Shift, Ctrl or Cmd click toggles the object in the selection; a plain click replaces it.
   const ray = new THREE.Raycaster(); const ptr = new THREE.Vector2(); let down;
-  renderer.domElement.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
+  renderer.domElement.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; host.focus({ preventScroll: true }); });
   renderer.domElement.addEventListener('pointerup', (e) => {
     if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4 || gizmo.dragging) return;
     const r = renderer.domElement.getBoundingClientRect();
     ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
     ray.setFromCamera(ptr, camera);
     const hit = ray.intersectObjects(objects.filter((o) => o.visible))[0];
-    select(hit ? owner(hit.object) : null);
+    const obj = hit ? owner(hit.object) : null;
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      if (obj) setSelection(selection.includes(obj) ? selection.filter((x) => x !== obj) : [...selection, obj]);
+    } else setSelection(obj ? [obj] : []);
   });
 
   // Gizmo drag: 'live' while dragging (throttled, trailing edge sent), 'commit' on release.
+  // Objects locked by someone else are skipped and reported through onBlocked.
   function beginDrag() {
-    if (!selected) return;
-    drag = { id: selected.userData.id, start: transformOf(selected), buffered: null };
-    onDragStart?.(drag.id);
+    if (!canEdit()) return;
+    const movers = selection.filter(canMove);
+    const blocked = selection.filter((m) => m.userData.lockedBy).map((m) => m.userData.id);
+    if (blocked.length) onBlocked?.(blocked);
+    if (!movers.length) return;
+    pivot0.copy(pivot.position);
+    const items = movers.map((m) => ({
+      id: m.userData.id, m, start: transformOf(m), p0: m.position.clone(), q0: m.quaternion.clone(), s0: m.scale.clone(), buffered: null,
+    }));
+    drag = { items, primary: movers.at(-1).userData.id };
+    onDragStart?.(drag.primary);
+  }
+  // Group drag: each member keeps its offset from the pivot, so the pivot's move, turn and scale apply to all.
+  function followPivot() {
+    if (!drag || !pivotMode) return;
+    for (const d of drag.items) {
+      d.m.position.copy(_v.subVectors(d.p0, pivot0).multiply(pivot.scale).applyQuaternion(pivot.quaternion).add(pivot.position));
+      d.m.quaternion.multiplyQuaternions(pivot.quaternion, d.q0);
+      d.m.scale.multiplyVectors(d.s0, pivot.scale);
+    }
   }
   function sendLive() {
     liveTimer = 0; liveAt = performance.now();
-    const m = drag && byId.get(drag.id);
-    if (m) emit(m, diff(drag.start, transformOf(m)), 'live');
+    if (drag) for (const d of drag.items) emit(d.m, diff(d.start, transformOf(d.m)), 'live');
   }
   function live() {
     const wait = throttleWait(liveAt, performance.now(), LIVE_MS);
@@ -224,28 +338,30 @@ export function createModeler(host, { onChange, onSelect, onLocalChange, onLocal
     clearTimeout(liveTimer); liveTimer = 0;
     const d = drag; drag = null;
     if (!d) return;
-    const m = byId.get(d.id);
-    if (m) {
-      const changed = diff(d.start, transformOf(m));
-      emit(m, changed);
-      // remote transform kept back during the drag, applied now for the keys the local user did not move
-      apply(m, heldKeys(d.buffered ?? {}, changed));
-    }
-    onDragEnd?.(d.id);
+    if (snapInv) { snapInv = false; applySnap(); }
+    const done = d.items.map((it) => ({ it, changed: diff(it.start, transformOf(it.m)) }));
+    emitBatch(done.map(({ it, changed }) => ({ m: it.m, patch: changed })));
+    // remote transform kept back during the drag, applied now for the keys the local user did not move
+    for (const { it, changed } of done) apply(it.m, heldKeys(it.buffered ?? {}, changed));
+    onDragEnd?.(d.primary);
+    refreshGizmo();
   }
-  // Cancels a local drag (object locked by someone else): gizmo detached, pre-drag transform restored and committed.
-  function abortDrag() {
+  // An item leaves the running drag. The last one leaving ends the drag.
+  function leave(id) {
+    drag.items = drag.items.filter((x) => x.id !== id);
+    if (drag.items.length) return;
     clearTimeout(liveTimer); liveTimer = 0;
-    const d = drag; drag = null;
+    const primary = drag.primary; drag = null;
+    onDragEnd?.(primary);
+  }
+  // Locked by someone else mid-drag: that object goes back to its pre-drag transform and the drag goes on without it.
+  function abortItem(id) {
+    const d = drag?.items.find((x) => x.id === id);
     if (!d) return;
-    gizmo.detach();
-    const m = byId.get(d.id);
-    if (m) {
-      const restored = { ...d.start, ...(d.buffered ?? {}) };
-      apply(m, restored);
-      emit(m, pick(stateOf(m), TRANSFORM));
-    }
-    onDragEnd?.(d.id);
+    leave(id);
+    apply(d.m, { ...d.start, ...(d.buffered ?? {}) });
+    emit(d.m, pick(stateOf(d.m), TRANSFORM));
+    if (!drag) gizmo.detach();
   }
 
   function resize() {
@@ -253,15 +369,145 @@ export function createModeler(host, { onChange, onSelect, onLocalChange, onLocal
     if (!w || !h) return;
     renderer.setSize(w, h, false);
     renderer.domElement.style.width = w + 'px'; renderer.domElement.style.height = h + 'px';
-    camera.aspect = w / h; camera.updateProjectionMatrix();
+    fitCamera(w / h);
   }
-  const ro = new ResizeObserver(resize); ro.observe(host);
+  // Sizes the active camera: perspective takes the aspect, orthographic a frustum of orthoHalf height.
+  function fitCamera(a) {
+    aspect = a;
+    if (camera === ortho) {
+      const h = orthoHalf;
+      Object.assign(ortho, { left: -h * a, right: h * a, top: h, bottom: -h });
+      ortho.updateProjectionMatrix();
+    } else { persp.aspect = a; persp.updateProjectionMatrix(); }
+  }
+  // Switches the active camera. Orthographic keeps the apparent size of the perspective view at the orbit distance.
+  function useCamera(next) {
+    if (next === camera) return;
+    tw.on = false;
+    if (next === ortho) { orthoHalf = camera.position.distanceTo(orbit.target) * Math.tan(THREE.MathUtils.degToRad(persp.fov) / 2); ortho.zoom = 1; }
+    next.position.copy(camera.position); next.quaternion.copy(camera.quaternion);
+    camera = next; orbit.object = camera; gizmo.camera = camera;
+    fitCamera(aspect); orbit.update();
+  }
+  // Eased move of camera and orbit target. Instant with prefers-reduced-motion.
+  function moveTo(pos, target) {
+    if (reducedMotion()) { camera.position.copy(pos); orbit.target.copy(target); tw.on = false; return; }
+    tw.p0.copy(camera.position); tw.g0.copy(orbit.target); tw.p1.copy(pos); tw.g1.copy(target);
+    tw.t0 = performance.now(); tw.on = true;
+  }
+  function stepTween() {
+    if (!tw.on) return;
+    const k = Math.min(1, (performance.now() - tw.t0) / TWEEN_MS);
+    const e = k < 0.5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2;
+    camera.position.lerpVectors(tw.p0, tw.p1, e);
+    orbit.target.lerpVectors(tw.g0, tw.g1, e);
+    if (k >= 1) tw.on = false;
+  }
+  function setView(view) {
+    const off = viewOffset(view, camera.position.distanceTo(orbit.target) || 8);
+    if (!off) return false;
+    if (view === 'persp') useCamera(persp);
+    moveTo(new THREE.Vector3(...off).add(orbit.target), orbit.target.clone());
+    return true;
+  }
+  const toggleOrtho = () => { useCamera(camera === persp ? ortho : persp); return camera === ortho; };
+  function resetCamera() {
+    useCamera(persp);
+    moveTo(new THREE.Vector3(...HOME.pos), new THREE.Vector3(...HOME.target));
+  }
+  // Frames the given objects (default: selection, or the whole scene when nothing is selected), keeping the view direction.
+  function frameSelection(ids = getSelection()) {
+    const list = (ids.length ? ids.map((id) => byId.get(id)) : objects).filter(Boolean);
+    const box = new THREE.Box3();
+    for (const m of list) box.expandByObject(m);
+    if (box.isEmpty()) return false;
+    const c = box.getCenter(new THREE.Vector3());
+    const r = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 0.5);
+    const dir = new THREE.Vector3().subVectors(camera.position, orbit.target);
+    if (!dir.lengthSq()) dir.fromArray(viewOffset('persp', 1));
+    moveTo(c.clone().addScaledVector(dir.normalize(), frameDistance(r, persp.fov)), c);
+    if (camera === ortho) { ortho.zoom = orthoHalf / (1.2 * r); ortho.updateProjectionMatrix(); }
+    return true;
+  }
+
+  // Copies the given objects (default: selection) at +0.5 on x, named "Cube 2", "Cube 3"; the copies become the selection.
+  function duplicate(ids = getSelection()) {
+    if (!canEdit()) return [];
+    const src = ids.map((id) => byId.get(id)).filter(Boolean);
+    if (!src.length) return [];
+    const taken = new Set(objects.map((m) => m.name));
+    const made = src.map((m) => {
+      const base = stateOf(m);
+      const name = copyName(base.name, taken); taken.add(name);
+      const [x, y, z] = base.position;
+      const s = normalize({ ...base, id: crypto.randomUUID(), name, position: [x + 0.5, y, z], order: nextOrder() });
+      const nm = build(s);
+      onLocalAdd?.(stateOf(nm));
+      return nm;
+    });
+    setSelection(made);
+    onChange?.();
+    return made.map((m) => m.userData.id);
+  }
+
+  // Moves the given movable objects (default: selection) as one group so the lowest bottom sits on y = 0.
+  function dropToGround(ids = getSelection()) {
+    if (!canEdit()) return false;
+    const list = ids.map((id) => byId.get(id)).filter(Boolean);
+    const blocked = list.filter((m) => m.userData.lockedBy).map((m) => m.userData.id);
+    if (blocked.length) onBlocked?.(blocked);
+    const lows = [], ok = [];
+    for (const m of list.filter(canMove)) {
+      const b = new THREE.Box3().setFromObject(m);
+      if (!b.isEmpty()) { lows.push(b.min.y); ok.push(m); }
+    }
+    const dy = groundOffset(lows);
+    if (!dy) return false;
+    for (const m of ok) m.position.y += dy;
+    emitBatch(ok.map((m) => ({ m, patch: pick(stateOf(m), ['position']) })));
+    onChange?.();
+    if (!drag) refreshGizmo();
+    return true;
+  }
+
+  // Snap steps: { translate, rotateDeg, scale }, null = off. true/false keep the old on/off switch.
+  function setSnap(cfg) {
+    snapCfg = normalizeSnap(cfg === true ? LEGACY_SNAP : cfg === false ? {} : cfg);
+    if (snapOn(snapCfg)) snapMemo = snapCfg;
+    applySnap();
+    onSnapChange?.({ ...snapCfg });
+  }
+  const toggleSnap = () => setSnap(snapOn(snapCfg) ? {} : snapMemo);
+
+  // Keyboard: on the host only, never window. Inputs and Monaco keep their own keys (actionFor).
+  function runAction(a) {
+    if (MODES[a]) return gizmo.setMode(MODES[a]);
+    if (a.startsWith('view:')) return setView(a.slice(5));
+    switch (a) {
+      case 'frame': return frameSelection();
+      case 'delete': return canEdit() && removeMany(getSelection());
+      case 'duplicate': return canEdit() && duplicate();
+      case 'select-all': return selectMany(objects.map((m) => m.userData.id));
+      case 'deselect': return setSelection([]);
+      case 'snap': return toggleSnap();
+      case 'ortho': return toggleOrtho();
+      case 'reset-camera': return resetCamera();
+    }
+  }
+  host.addEventListener('keydown', (e) => {
+    const a = actionFor(e, { mac: MAC });
+    if (!a) return;
+    e.preventDefault();
+    runAction(a);
+  });
 
   let running = true;
   renderer.setAnimationLoop(() => {
     if (!running || !host.clientWidth) return;
+    stepTween();
     orbit.update();
     if (selected) outline.setFromObject(selected);
+    for (const b of selBoxes) b.update();
     for (const r of remoteSel) {
       const m = byId.get(r.id);
       r.helper.visible = !!m && m.visible;
@@ -283,6 +529,7 @@ export function createModeler(host, { onChange, onSelect, onLocalChange, onLocal
     renderer.autoClear = true;
     for (let i = 0; i < frameFns.length; i++) frameFns[i]();
   });
+  const ro = new ResizeObserver(resize); ro.observe(host);
   // Per-frame subscribers (after render). Returns the unsubscribe function.
   function addFrameListener(fn) {
     frameFns = [...frameFns, fn];
@@ -304,14 +551,15 @@ export function createModeler(host, { onChange, onSelect, onLocalChange, onLocal
 
   // Thumbnail of the current scene objects as a data URL
   function thumbnail() {
-    const vis = [outline.visible, gizmoHelper.visible, grid.visible, remoteGroup.visible];
-    outline.visible = gizmoHelper.visible = grid.visible = remoteGroup.visible = false;
+    const helpers = [outline, gizmoHelper, grid, remoteGroup, selGroup];
+    const vis = helpers.map((h) => h.visible);
+    helpers.forEach((h) => { h.visible = false; });
     const w = 160, h = 120;
     renderer.setScissorTest(false);
-    renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+    renderer.setSize(w, h, false); fitCamera(w / h);
     renderer.render(scene, camera);
     const url = renderer.domElement.toDataURL('image/png');
-    [outline.visible, gizmoHelper.visible, grid.visible, remoteGroup.visible] = vis;
+    helpers.forEach((h, i) => { h.visible = vis[i]; });
     resize();
     return url;
   }
@@ -362,10 +610,11 @@ export function createModeler(host, { onChange, onSelect, onLocalChange, onLocal
     const cur = stateOf(m);
     const changed = diff(cur, normalize({ ...cur, ...patch, id, type: cur.type }));
     if (!Object.keys(changed).length) return;
-    if (drag?.id === id) {
+    const d = drag?.items.find((x) => x.id === id);
+    if (d) {
       const held = {};
       for (const k of TRANSFORM) if (k in changed) { held[k] = changed[k]; delete changed[k]; }
-      drag.buffered = { ...drag.buffered, ...held };
+      d.buffered = { ...d.buffered, ...held };
     }
     apply(m, changed);
   }
@@ -384,14 +633,14 @@ export function createModeler(host, { onChange, onSelect, onLocalChange, onLocal
     }
   }
 
-  // Remote lock: user is the other editor ({ id, name, color }) or null. Locked objects cannot be attached.
+  // Remote lock: user is the other editor ({ id, name, color }) or null. Locked objects cannot be attached or moved.
   function setLockedBy(id, user) {
     const m = byId.get(id); if (!m) return;
     m.userData.lockedBy = user ?? null;
-    if (m !== selected) return;
-    if (m.userData.lockedBy) { if (drag?.id === id) abortDrag(); gizmo.detach(); }
-    else if (!m.userData.locked) gizmo.attach(m);
-    onSelect?.(m, meta(m));
+    if (!selection.includes(m)) return;
+    if (m.userData.lockedBy) abortItem(id);
+    if (!drag) refreshGizmo();
+    if (m === selected) onSelect?.(m, meta(m));
   }
 
   // Screen position of an object's centre in host CSS pixels; visible when in front of the camera and inside the view.
@@ -406,16 +655,34 @@ export function createModeler(host, { onChange, onSelect, onLocalChange, onLocal
 
   function setAssetLoader(fn) { loader = fn; for (const m of objects) requestAsset(m); }
 
+  // Call when canEdit() may have changed (role change). Cancels a running drag if editing is now off.
+  function refreshEditable() {
+    if (!canEdit()) for (const d of drag?.items ?? []) abortItem(d.id);
+    if (!drag) refreshGizmo();
+  }
+
+  function setVisible(o, v) {
+    o.visible = v; o.userData.visible = v;
+    if (!v && selection.includes(o)) setSelection(selection.filter((x) => x !== o));
+  }
+  function setLocked(o, v) {
+    o.userData.locked = v;
+    if (!selection.includes(o)) return;
+    if (!drag) refreshGizmo();
+    onSelect?.(selected, meta(selected));
+  }
+
   return {
     add, select, remove, exportGlb, thumbnail, serialize: getObjects, restore, commit,
     addObject, updateObject, removeObject, getObject, getObjects, setRemoteSelections, setLockedBy, projectToScreen, setAssetLoader, addFrameListener,
+    getSelection, selectMany, duplicate, dropToGround, refreshEditable,
+    setSnap, getSnap: () => ({ ...snapCfg }), toggleSnap,
+    setView, toggleOrtho, frameSelection, resetCamera, keymap: KEYMAP,
     get objects() { return objects; }, get selected() { return selected; },
     get selectedId() { return selected?.userData.id ?? null; },
     setMode: (m) => gizmo.setMode(m),
     setSpace: (s) => gizmo.setSpace(s),
-    setSnap: (on) => { gizmo.setTranslationSnap(on ? 0.25 : null); gizmo.setRotationSnap(on ? THREE.MathUtils.degToRad(15) : null); gizmo.setScaleSnap(on ? 0.25 : null); },
-    setVisible: (o, v) => { o.visible = v; o.userData.visible = v; if (!v && o === selected) select(null); },
-    setLocked: (o, v) => { o.userData.locked = v; if (o === selected) select(o); },
+    setVisible, setLocked,
     setColor, setPreset, setMat,
     pause: (p) => { running = !p; },
     resize,

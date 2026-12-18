@@ -1,6 +1,6 @@
 // Module: ai. Shared AI through provider API keys only: keys encrypted at rest, per-member grants with monthly USD caps.
 import { keyBox } from './crypto.js';
-import { complete, PRICES, priceFor } from './providers.js';
+import { complete, streamComplete, PRICES, priceFor } from './providers.js';
 import { HttpError, str } from '../../lib/http.js';
 import { newId } from '../../lib/access.js';
 
@@ -12,6 +12,7 @@ const CENT = 1e4; // micro-USD per cent
 const MAX_CHARS = 400_000; // whole conversation; keeps input under ~115k tokens, so OpenAI long-context rates never apply
 const RATE_MAX = 20;
 const RATE_WINDOW_MS = 60_000;
+const SSE_HEADERS = { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' };
 
 const monthStart = () => { const d = new Date(); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); };
 const hint = (k) => `${k.slice(0, k.startsWith('sk-ant-') ? 7 : 3)}…${k.slice(-4)}`;
@@ -181,7 +182,52 @@ export default {
       if (!ok) throw new HttpError(429, 'Too many AI requests. Wait a minute and try again.');
     };
 
-    router.post('/api/ai/chat', async ({ body, user }) => {
+    // Final charge for one call: actual tokens replace the reservation. Returns micro-USD.
+    const settle = (usageId, model, inTok, outTok) => {
+      const rate = priceFor(model, inTok);
+      const cost = Math.round(inTok * rate.in + outTok * rate.out);
+      db.prepare('UPDATE ai_usage SET input_tokens = ?, output_tokens = ?, cost_microusd = ? WHERE id = ?').run(inTok, outTok, cost, usageId);
+      return cost;
+    };
+
+    // Relays the provider's deltas as SSE. Headers go out only once the provider accepts the request, so earlier failures stay JSON errors.
+    const streamReply = async (res, { src, model, system, messages, maxTokens, usageId, estIn, capMicro, userId }) => {
+      const ac = new AbortController();
+      const onClose = () => { if (!res.writableFinished) ac.abort(); }; // client left before the stream ended: stop upstream
+      res.once('close', onClose);
+      let open = false;
+      const sse = (ev) => { if (!res.destroyed) res.write(`data: ${JSON.stringify(ev)}\n\n`); };
+      let out;
+      try {
+        out = await streamComplete({
+          provider: src.provider, key: box.open(src.enc_key), model, system, messages, maxTokens, fetch: ctx.fetch ?? globalThis.fetch, signal: ac.signal,
+          onOpen: () => { open = true; res.writeHead(200, SSE_HEADERS); res.flushHeaders(); },
+          onDelta: (text) => sse({ type: 'delta', text }),
+        });
+      } catch (e) {
+        if (!open) { // nothing accepted by the provider: no charge
+          db.prepare('DELETE FROM ai_usage WHERE id = ?').run(usageId);
+          if (e.name === 'AbortError') return res.end();
+          throw e;
+        }
+        // Accepted by the provider, so bill what it consumed: input, and at least the output text it produced.
+        const p = e.partial ?? {};
+        settle(usageId, model, p.inputTokens ?? estIn, Math.max(p.outputTokens ?? 0, Math.ceil((p.text ?? '').length / 3.5)));
+        if (e.name !== 'AbortError') { // a client that left gets nothing more
+          if (!(e instanceof HttpError)) ctx.log?.('error', e);
+          sse({ type: 'error', status: e.status ?? 500, message: e instanceof HttpError ? e.message : 'Internal error' });
+        }
+        return res.end();
+      }
+      // Provider omitted usage: bill the worst case rather than nothing.
+      const inTok = out.inputTokens ?? estIn;
+      const outTok = out.outputTokens ?? maxTokens;
+      const cost = settle(usageId, model, inTok, outTok);
+      sse({ type: 'done', usage: { inputTokens: inTok, outputTokens: outTok }, costUsd: cost / MICRO, remainingUsd: capMicro === null ? null : (capMicro - spent(src.id, userId)) / MICRO });
+      res.end();
+    };
+
+    router.post('/api/ai/chat', async ({ res, body, user }) => {
       allow(user.id);
       const sourceId = str(body.sourceId, 'sourceId', { max: 64 });
       if (!Object.hasOwn(PRICES, body.model)) throw new HttpError(400, 'Unknown model');
@@ -221,6 +267,7 @@ export default {
       const usageId = newId('use_');
       db.prepare('INSERT INTO ai_usage (id, key_id, user_id, model, input_tokens, output_tokens, cost_microusd, at) VALUES (?,?,?,?,0,0,?,?)')
         .run(usageId, src.id, user.id, model, estCost, Date.now());
+      if (body.stream === true) return streamReply(res, { src, model, system, messages, maxTokens, usageId, estIn, capMicro, userId: user.id });
       let out;
       try {
         out = await complete({ provider: src.provider, key: box.open(src.enc_key), model, system, messages, maxTokens, fetch: ctx.fetch ?? globalThis.fetch });
@@ -231,9 +278,7 @@ export default {
       // Provider omitted usage: bill the worst case rather than nothing.
       const inTok = out.inputTokens ?? estIn;
       const outTok = out.outputTokens ?? maxTokens;
-      const rate = priceFor(model, inTok);
-      const cost = Math.round(inTok * rate.in + outTok * rate.out);
-      db.prepare('UPDATE ai_usage SET input_tokens = ?, output_tokens = ?, cost_microusd = ? WHERE id = ?').run(inTok, outTok, cost, usageId);
+      const cost = settle(usageId, model, inTok, outTok);
       return {
         text: out.text,
         usage: { inputTokens: inTok, outputTokens: outTok },
