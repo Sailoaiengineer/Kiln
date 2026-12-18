@@ -1013,7 +1013,7 @@ addEventListener('kiln:signed-out', () => { if (S.route !== 'signin') signOutLoc
 // ---------- Boot ----------
 async function boot() {
   const frag = auth.consumeAuthFragment?.();
-  if (frag?.error) toast(`Sign-in failed (${frag.error})`, 'triangle-alert');
+  if (frag?.error) toast(frag.error === 'email_in_use' ? 'An account with this email already exists. Sign in with your password.' : `Sign-in failed (${frag.error})`, 'triangle-alert');
   if (!getToken()) return route();
   try {
     rt.connect();
