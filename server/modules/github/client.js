@@ -40,7 +40,8 @@ const checkSha = (sha) => {
 const validPath = (p) => typeof p === 'string' && p.length > 0 && p.length <= 4096 && !p.includes('\0') &&
   !p.startsWith('/') && p.split('/').every((s) => s !== '' && s !== '.' && s !== '..');
 
-const validEntry = (e) => e && typeof e === 'object' && validPath(e.path) && (e.sha === null || isSha(e.sha));
+const validEntry = (e) => e && typeof e === 'object' && validPath(e.path) && (e.sha === null || isSha(e.sha))
+  && (e.mode === undefined || /^(100644|100755|120000)$/.test(e.mode));
 
 const toRepo = (d) => ({ owner: d.owner.login, name: d.name, private: d.private, defaultBranch: d.default_branch });
 
@@ -131,7 +132,7 @@ export function createGitHub({ token, fetch = globalThis.fetch, apiBase = 'https
     async getTree(owner, repo, sha) {
       const { data } = await request('GET', `${repoPath(owner, repo)}/git/trees/${checkSha(sha)}?recursive=1`);
       if (data.truncated) throw new HttpError(413, 'Repository is too large to import');
-      return data.tree.filter((e) => e.type === 'blob').map((e) => ({ path: e.path, sha: e.sha, size: e.size, type: 'blob' }));
+      return data.tree.filter((e) => e.type === 'blob').map((e) => ({ path: e.path, mode: e.mode, sha: e.sha, size: e.size, type: 'blob' }));
     },
 
     async getBlob(owner, repo, sha) {
@@ -153,12 +154,12 @@ export function createGitHub({ token, fetch = globalThis.fetch, apiBase = 'https
       return data.sha;
     },
 
-    // entries: [{ path, sha }]; sha null removes the path from baseTree.
+    // entries: [{ path, sha, mode? }]; sha null removes the path from baseTree. mode defaults to 100644 (keep exec bits and symlinks by passing the remote mode).
     async createTree(owner, repo, baseTree, entries) {
       const root = repoPath(owner, repo);
       checkSha(baseTree);
       if (!Array.isArray(entries) || !entries.every(validEntry)) throw bad('tree entries');
-      const tree = entries.map((e) => ({ path: e.path, mode: '100644', type: 'blob', sha: e.sha }));
+      const tree = entries.map((e) => ({ path: e.path, mode: e.mode ?? '100644', type: 'blob', sha: e.sha }));
       const { data } = await request('POST', `${root}/git/trees`, { base_tree: baseTree, tree });
       return data.sha;
     },

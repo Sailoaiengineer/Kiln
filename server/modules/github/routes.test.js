@@ -225,6 +225,45 @@ test('commit: an Editor commits as their own GitHub account; a Viewer cannot', a
   } finally { await t.close(); }
 });
 
+// Git mode of a path at the branch head, read from the fake's object store.
+function modeOf(gh, path) {
+  const repo = gh.repos.get('octocat/hello');
+  let tree = repo.objects.get(repo.refs.get('main')).tree;
+  const parts = path.split('/');
+  for (let i = 0; i < parts.length; i++) {
+    const e = repo.objects.get(tree).entries.find((x) => x.name === parts[i]);
+    if (!e) return null;
+    if (i === parts.length - 1) return e.mode;
+    tree = e.sha;
+  }
+  return null;
+}
+
+test('commit keeps the remote file mode, so an executable stays executable', async () => {
+  const { t, gh, pid, owner } = await setup();
+  try {
+    await connect(t, owner, OWNER_TOKEN);
+    // A teammate marks src/app.js executable on GitHub.
+    const git = (method, path, body) => gh.fetch(`https://api.github.com${path}`, {
+      method, headers: { authorization: 'Bearer ' + OWNER_TOKEN, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    }).then((r) => r.json());
+    const head = gh.head('octocat', 'hello', 'main');
+    const base = gh.repos.get('octocat/hello').objects.get(head).tree;
+    const blob = (await git('POST', '/repos/octocat/hello/git/blobs', { content: REPO_FILES['src/app.js'], encoding: 'utf-8' })).sha;
+    const tree = (await git('POST', '/repos/octocat/hello/git/trees', { base_tree: base, tree: [{ path: 'src/app.js', mode: '100755', type: 'blob', sha: blob }] })).sha;
+    const commit = (await git('POST', '/repos/octocat/hello/git/commits', { message: 'exec', tree, parents: [head] })).sha;
+    await git('PATCH', '/repos/octocat/hello/git/refs/heads/main', { sha: commit, force: false });
+    assert.equal(modeOf(gh, 'src/app.js'), '100755');
+
+    assert.equal((await t.api('PUT', `/api/projects/${pid}/github`, LINK, owner.token)).status, 200);
+    await t.ctx.services.sync.writeFile(pid, 'src/app.js', 'one\nTWO\nthree\n');
+    const out = await t.api('POST', `/api/projects/${pid}/github/commit`, { message: 'edit app' }, owner.token);
+    assert.equal(out.status, 200, JSON.stringify(out.data));
+    assert.equal(modeOf(gh, 'src/app.js'), '100755');
+    assert.equal(gh.files('octocat', 'hello', 'main').get('src/app.js'), 'one\nTWO\nthree\n');
+  } finally { await t.close(); }
+});
+
 test('teammate push: commit is refused until the project pulls; pull merges, then the commit lands', async () => {
   const { t, gh, pid, owner } = await setup();
   try {

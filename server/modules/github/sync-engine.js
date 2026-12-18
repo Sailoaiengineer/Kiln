@@ -132,14 +132,12 @@ export function createEngine({ db, sync, clientFor }) {
         const gh = clientFor(userId);
         if ((await gh.getBranchHead(owner, repo, branch)) !== link.base_sha) throw new HttpError(409, NOT_ON_BRANCH);
         const { tree } = await gh.getCommit(owner, repo, link.base_sha);
-        // A new file must not overwrite a remote file Kiln does not track (binary, oversized, or past the file limit).
-        if (picked.some((c) => c.status === 'added')) {
-          const onRemote = new Set((await gh.getTree(owner, repo, tree)).map((b) => b.path));
-          const clash = picked.find((c) => c.status === 'added' && onRemote.has(c.path));
-          if (clash) throw new HttpError(409, `${clash.path} already exists on GitHub and is not tracked here, so it was not overwritten`);
-        }
+        // Remote modes are kept so an executable or symlink stays one. A new file must not overwrite a remote file Kiln does not track (binary, oversized, or past the file limit).
+        const remote = new Map((await gh.getTree(owner, repo, tree)).map((b) => [b.path, b]));
+        const clash = picked.find((c) => c.status === 'added' && remote.has(c.path));
+        if (clash) throw new HttpError(409, `${clash.path} already exists on GitHub and is not tracked here, so it was not overwritten`);
         const blobShas = await mapLimit(picked, CONCURRENCY, (c) => (c.status === 'deleted' ? null : gh.createBlob(owner, repo, local.get(c.path))));
-        const newTree = await gh.createTree(owner, repo, tree, picked.map((c, i) => ({ path: c.path, sha: blobShas[i] })));
+        const newTree = await gh.createTree(owner, repo, tree, picked.map((c, i) => ({ path: c.path, mode: remote.get(c.path)?.mode, sha: blobShas[i] })));
         const sha = await gh.createCommit(owner, repo, { message: msg, tree: newTree, parents: [link.base_sha] });
         await gh.updateRef(owner, repo, branch, sha);
 
