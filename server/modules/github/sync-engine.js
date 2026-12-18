@@ -99,8 +99,9 @@ export function createEngine({ db, sync, clientFor }) {
         // Over the doc cap, every edit would be refused, so the whole import is refused instead.
         const incoming = new Set(imported.map((f) => f.path));
         const local = await sync.getProjectFiles(projectId);
-        let textSize = imported.reduce((n, f) => n + f.text.length, 0);
-        for (const [p, t] of local) if (!incoming.has(p)) textSize += t.length;
+        if (new Set([...local.keys(), ...incoming]).size > MAX_FILES) throw new HttpError(413, 'Import would exceed 2000 project files.');
+        let textSize = imported.reduce((n, f) => n + Buffer.byteLength(f.text), 0);
+        for (const [p, t] of local) if (!incoming.has(p)) textSize += Buffer.byteLength(t);
         if (textSize > MAX_IMPORT_TEXT) throw new HttpError(413, 'This repository has more than 40 MB of text, which is too large for a Kiln project. Nothing was imported.');
 
         // Files are written before the link is stored, so a link never points at files that are missing.
@@ -202,6 +203,7 @@ export function createEngine({ db, sync, clientFor }) {
         const baseText = new Map();
         await mapLimit(needBase, CONCURRENCY, async (p) => {
           const d = decode(await gh.getBlob(owner, repo, base.get(p)));
+          if (d.reason === 'Larger than 1 MB') return; // legacy base: preserve local text as a conflict
           if (d.text === undefined) throw new HttpError(502, `The base version of ${p} is not text`);
           baseText.set(p, d.text);
         });
@@ -237,6 +239,7 @@ export function createEngine({ db, sync, clientFor }) {
             conflicts.push(p);
             continue;
           }
+          if (baseSha !== undefined && !baseText.has(p)) { conflicts.push(p); next.set(p, remoteSha); continue; }
           const m = merge3(baseSha === undefined ? '' : baseText.get(p), ours, t);
           next.set(p, remoteSha);
           if (m.text !== ours) writes.set(p, m.text);
@@ -249,6 +252,11 @@ export function createEngine({ db, sync, clientFor }) {
         if ([...writes.keys(), ...removes].some((p) => now.get(p) !== local.get(p))) {
           throw new HttpError(409, 'Files changed while the pull was running, so nothing was pulled. Pull again.');
         }
+        const projected = new Map(now);
+        for (const p of removes) projected.delete(p);
+        for (const [p, text] of writes) projected.set(p, text);
+        if (projected.size > MAX_FILES || [...projected.values()].reduce((n, s) => n + Buffer.byteLength(s), 0) > MAX_IMPORT_TEXT)
+          throw new HttpError(413, 'Pull would exceed the project limits. Nothing was pulled.');
         for (const [p, text] of writes) await sync.writeFile(projectId, p, text);
         for (const p of removes) await sync.deleteFile(projectId, p);
         tx(db, () => {

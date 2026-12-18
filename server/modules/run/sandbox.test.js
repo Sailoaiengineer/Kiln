@@ -209,7 +209,7 @@ test('path validation throws before anything is started', async (t) => {
     assert.throws(() => sb.run({ files: { [bad]: 'x' }, steps }), /file path|segment/, bad);
   }
   assert.throws(() => sb.run({ files: { a: 'x', 'a/b': 'y' }, steps }), /both a file and a directory/);
-  assert.throws(() => sb.run({ files: new Map(Array.from({ length: 501 }, (_, i) => [`f${i}`, ''])), steps }), /too many files/);
+  assert.throws(() => sb.run({ files: new Map(Array.from({ length: 2001 }, (_, i) => [`f${i}`, ''])), steps }), /too many files/);
   const big = Array.from({ length: 6 }, (_, i) => [`f${i}`, 'x'.repeat(1024 * 1024)]);
   assert.throws(() => sb.run({ files: Object.fromEntries(big), steps }), /5 MB/);
   assert.throws(() => sb.run({ files: {}, steps: [] }), /non-empty array/);

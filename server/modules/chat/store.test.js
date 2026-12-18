@@ -2,7 +2,7 @@ import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb, migrate } from '../../lib/db.js';
 import { coreMigrations } from '../../lib/core-schema.js';
-import { makeUser, makeProject, addMember } from '../../test/helpers.js';
+import { makeUser, makeProject, addMember } from '../../test/fixtures.js';
 import { createChatStore, migrations } from './store.js';
 
 // Fresh in-memory DB per test. Date.now is frozen: messages posted without tick() share a timestamp,
@@ -345,7 +345,7 @@ test('channel names are unique per project and must be slugs', () => {
   } finally { t.close(); }
 });
 
-test('a taken name gets the same error whether the channel holding it is public or private', () => {
+test('private names do not affect public creation or renaming', () => {
   const t = setup();
   try {
     const { db, store } = t;
@@ -355,10 +355,11 @@ test('a taken name gets the same error whether the channel holding it is public 
     store.createChannel({ projectId: s.project, name: 'open', createdBy: s.editor.id });
     const failure = (fn) => { try { fn(); return null; } catch (e) { return [e.status, e.message]; } };
     const create = (name) => failure(() => store.createChannel({ projectId: s.project, name, createdBy: s.owner.id }));
-    assert.deepEqual(create('layoffs'), [400, '#layoffs is not available']);
+    assert.equal(create('layoffs'), null);
+    store.createChannel({ projectId: s.project, name: 'hidden', isPrivate: true, createdBy: s.editor.id });
     assert.deepEqual(create('open'), [400, '#open is not available']);
-    const rename = failure(() => store.updateChannel(store.createChannel({ projectId: s.project, name: 'mine', createdBy: s.owner.id }).id, s.owner.id, { name: 'layoffs' }));
-    assert.deepEqual(rename, [400, '#layoffs is not available']);
+    const rename = failure(() => store.updateChannel(store.createChannel({ projectId: s.project, name: 'mine', createdBy: s.owner.id }).id, s.owner.id, { name: 'hidden' }));
+    assert.equal(rename, null);
   } finally { t.close(); }
 });
 

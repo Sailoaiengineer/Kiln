@@ -93,6 +93,7 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
 
   async function refresh() {
     const pid = state.projectId;
+    const before = new Set(state.dms.map(c => c.id));
     const [channels, dms, unread] = await Promise.all([
       api.get(`/api/chat/projects/${pid}/channels`),
       api.get('/api/chat/dms'),
@@ -100,8 +101,9 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
     ]);
     if (state.projectId !== pid) return;
     state.channels = channels;
-    state.dms = dms;
-    const known = new Set([...channels, ...dms].map((c) => c.id));
+    const fetched = new Set(dms.map(c => c.id));
+    state.dms = [...dms, ...state.dms.filter(dm => !before.has(dm.id) && !fetched.has(dm.id))];
+    const known = new Set([...channels, ...state.dms].map((c) => c.id));
     state.unread.clear();
     for (const [channelId, n] of Object.entries(unread)) { // { [channelId]: count }
       if (n > 0 && known.has(channelId) && channelId !== state.activeId) state.unread.set(channelId, n);
@@ -154,7 +156,7 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
   // saved message, or null after marking the copy 'failed' (retry(clientId) sends it again).
   async function send(channelId, body, { kind = 'text', lang = null, parentId = null } = {}) {
     if (!body.trim()) return null;
-    const clientId = `tmp-${now().toString(36)}-${++seq}`;
+    const clientId = globalThis.crypto?.randomUUID?.() ?? `tmp-${now().toString(36)}-${++seq}`;
     const tmp = {
       id: clientId, clientId, channelId, parentId, userId: meId, body, kind, lang,
       createdAt: now(), editedAt: null, deleted: false,

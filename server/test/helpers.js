@@ -4,7 +4,7 @@ import { mkdtempSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
-import { createSession, newId } from '../lib/access.js';
+
 
 export async function boot(overrides = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'kiln-'));
@@ -22,23 +22,7 @@ export async function boot(overrides = {}) {
 }
 
 // Insert a user directly and return { user, token } (bypasses signup so non-auth tests stay independent).
-export function makeUser(db, name = 'Test User') {
-  const id = newId('u_');
-  const email = `${id}@test.dev`;
-  db.prepare('INSERT INTO users (id, email, name, created_at) VALUES (?,?,?,?)').run(id, email, name, Date.now());
-  return { user: { id, email, name }, token: createSession(db, id) };
-}
-
-export function makeProject(db, ownerId, name = 'demo') {
-  const id = newId('p_');
-  db.prepare('INSERT INTO projects (id, name, owner_id, created_at) VALUES (?,?,?,?)').run(id, name, ownerId, Date.now());
-  db.prepare('INSERT INTO members (project_id, user_id, role, added_at) VALUES (?,?,?,?)').run(id, ownerId, 'Owner', Date.now());
-  return id;
-}
-
-export function addMember(db, projectId, userId, role) {
-  db.prepare('INSERT INTO members (project_id, user_id, role, added_at) VALUES (?,?,?,?)').run(projectId, userId, role, Date.now());
-}
+export { makeUser, makeProject, addMember } from './fixtures.js';
 
 // JSON WebSocket client with a promise-based next(type) helper.
 export function wsClient(port, token) {

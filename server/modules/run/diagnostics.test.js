@@ -413,3 +413,17 @@ test('Scala: scala-cli [error] lines with colour codes; the message is the line 
 test('no parser for SQL: the sqlite CLI prints no file, so nothing is attributed', () => {
   assert.deepEqual(ws('sql', 'Parse error near line 2: near "SELEC": syntax error\n'), []);
 });
+
+test('runtime paths resolve after a long stdout prefix on Unix and Windows', () => {
+  const prefix = 'log\n'.repeat(70000);
+  for (const [lang, line, path] of [
+    ['javascript', 'file:///C:/team%20run/main.js:4\nthrow Error()\n^\nError: bad', 'main.js'],
+    ['typescript', 'C:\\team run\\main.ts:4\nthrow Error()\n^\nError: bad', 'main.ts'],
+    ['python', '  File "/work/main.py", line 4\nValueError: bad', 'main.py'],
+    ['ruby', "/work/main.rb:4:in 'run': bad", 'main.rb'],
+  ]) {
+    const [d] = parseDiagnostics(lang, prefix + line, line.includes('C:') ? 'C:\\team run' : '/work');
+    assert.equal(d?.file, path);
+    assert.equal(d.line, 4);
+  }
+});

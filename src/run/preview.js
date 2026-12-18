@@ -1,3 +1,4 @@
+import { filesMap } from '../sync/files.js';
 // Live preview panel: toolbar, a sandboxed iframe on a capability URL (/preview/<id>/), and a console fed by the server-injected hook.
 import { post } from '../api.js';
 import { icon } from '../icons.js';
@@ -61,7 +62,7 @@ export function mountPreview(host, { projectId, doc }) {
   let lines = 0;
   let disposed = false;
 
-  const hasHtml = () => [...files.keys()].some((p) => /\.html?$/i.test(p));
+  const hasHtml = () => [...filesMap(doc).keys()].some((p) => /\.html?$/i.test(p));
   const setView = (kind, msg = '') => {
     view = kind;
     frame.hidden = kind !== null;

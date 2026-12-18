@@ -1,3 +1,4 @@
+import { filesMap } from '../sync/files.js';
 // AI edit proposals in the project Y.Doc.
 //   Proposals: doc.getMap('aiEdits'), key = proposal id, value = plain object
 //              { id, msgId, path, blocks, status, by, decidedBy, at, reason? }
@@ -71,7 +72,7 @@ export function applyProposal(doc, id, userId) {
   const pathErr = editPathError(p.path);
   if (pathErr) return fail(pathErr);
 
-  const files = doc.getMap('files');
+  const files = filesMap(doc);
   const yText = files.get(p.path);
   if (!yText && clashes(files, p.path)) return fail('a file or folder already uses this path');
   const current = yText ? yText.toString() : '';

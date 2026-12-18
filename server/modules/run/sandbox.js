@@ -15,7 +15,7 @@ import { promisify } from 'node:util';
 
 const execFileP = promisify(execFile);
 const MB = 1024 * 1024;
-const MAX_FILES = 500;
+const MAX_FILES = 2000;
 const MAX_TOTAL_BYTES = 5 * MB;
 const MAX_PATH = 256;
 const SANDBOX_UID = 65534;

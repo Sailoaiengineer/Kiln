@@ -53,6 +53,8 @@ test('send: subscribers get the canonical chat.message, the sender gets .ok with
     await ben.request({ t: 'chat.subscribe', channelIds: [s.general] });
     const ack = await ann.request({ t: 'chat.send', channelId: s.general, body: 'hello', clientId: 'tmp-1' });
     assert.equal(ack.t, 'chat.send.ok');
+    const retry = await ann.request({ t: 'chat.send', channelId: s.general, body: 'hello', clientId: 'tmp-1' });
+    assert.equal(retry.message.id, ack.message.id);
     assert.equal(ack.clientId, 'tmp-1');
     assert.equal(ack.message.body, 'hello');
     const push = await ben.next('chat.message');

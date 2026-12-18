@@ -53,6 +53,14 @@ export const migrations = [{
   sql: `DELETE FROM channel_members WHERE (channel_id, user_id) IN (SELECT cm.channel_id, cm.user_id FROM channel_members cm
     JOIN channels c ON c.id = cm.channel_id WHERE c.kind = 'channel' AND c.is_private = 1
     AND NOT EXISTS (SELECT 1 FROM members m WHERE m.project_id = c.project_id AND m.user_id = cm.user_id))`,
+}, {
+  id: 'chat-003',
+  sql: 'ALTER TABLE messages ADD COLUMN client_id TEXT; CREATE UNIQUE INDEX message_request ON messages(user_id, channel_id, client_id) WHERE client_id IS NOT NULL;',
+}, {
+  // Private names must not reserve a public slug. Keep the existing unique key
+  // by giving each private channel an internal name outside the public syntax.
+  id: 'chat-004',
+  sql: "UPDATE channels SET name = id || '/' || name WHERE is_private = 1 AND kind = 'channel';",
 }];
 
 const SLUG = /^[a-z0-9][a-z0-9_-]{0,79}$/;
@@ -97,7 +105,7 @@ export function createChatStore(db) {
     channelRow: db.prepare('SELECT * FROM channels WHERE id = ?'),
     messageRow: db.prepare(`${MSG} WHERE m.id = ?`),
     canAccess: db.prepare(`SELECT 1 FROM channels c WHERE c.id = ? AND ${ACCESS}`),
-    insertMessage: db.prepare('INSERT INTO messages (id, channel_id, parent_id, user_id, body, kind, lang, created_at, mentions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    insertMessage: db.prepare('INSERT INTO messages (id, channel_id, parent_id, user_id, body, kind, lang, created_at, mentions, client_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     updateMessage: db.prepare('UPDATE messages SET body = ?, mentions = ?, edited_at = ? WHERE id = ?'),
     publicPeople: db.prepare('SELECT u.id, u.name FROM members pm JOIN users u ON u.id = pm.user_id WHERE pm.project_id = ?'),
     privatePeople: db.prepare('SELECT u.id, u.name FROM channel_members cm JOIN members pm ON pm.user_id = cm.user_id AND pm.project_id = ? JOIN users u ON u.id = cm.user_id WHERE cm.channel_id = ?'),
@@ -122,12 +130,12 @@ export function createChatStore(db) {
       (SELECT MAX(m.created_at) FROM messages m WHERE m.channel_id = c.id) AS last_message_at,
       (SELECT COUNT(*) FROM messages m WHERE m.channel_id = c.id AND m.user_id != ? AND m.deleted = 0
         AND m.created_at > COALESCE((SELECT r.last_read_at FROM reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0)) AS unread
-    FROM channels c WHERE ${where} ORDER BY c.created_at`).all(userId, userId, ...params).map((r) => toChannel(r, userId));
+    FROM channels c WHERE ${where} ORDER BY c.created_at, c.rowid`).all(userId, userId, ...params).map((r) => toChannel(r, userId));
   const channelView = (id, userId) => selectChannels('c.id = ?', [id], userId)[0];
 
   function toChannel(r, userId) {
     const memberIds = db.prepare('SELECT user_id FROM channel_members WHERE channel_id = ? ORDER BY joined_at, user_id').all(r.id).map((m) => m.user_id);
-    let name = r.name;
+    let name = r.is_private && r.kind === 'channel' ? r.name.slice(r.id.length + 1) : r.name;
     if (r.kind === 'dm') { // a DM has no name of its own: show the other participant (your own name for a self-DM)
       const other = memberIds.find((id) => id !== userId) ?? userId;
       name = db.prepare('SELECT name FROM users WHERE id = ?').get(other).name;
@@ -177,7 +185,7 @@ export function createChatStore(db) {
     const now = Date.now();
     tx(db, () => {
       db.prepare('INSERT INTO channels (id, project_id, kind, name, topic, is_private, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(id, projectId, kind, name, topic, isPrivate ? 1 : 0, createdBy, now);
+        .run(id, projectId, kind, isPrivate && kind === 'channel' ? id + '/' + name : name, topic, isPrivate ? 1 : 0, createdBy, now);
       for (const u of members) db.prepare('INSERT INTO channel_members (channel_id, user_id, joined_at) VALUES (?, ?, ?)').run(id, u, now);
     });
     return id;
@@ -187,8 +195,7 @@ export function createChatStore(db) {
     requireRole(db, projectId, createdBy, 'Editor');
     checkName(name);
     checkText(topic, 'topic', TOPIC_MAX);
-    // Same message whether the taken name is public or private, so the error does not reveal private channels.
-    if (db.prepare('SELECT 1 FROM channels WHERE project_id = ? AND name = ?').get(projectId, name)) throw new HttpError(400, `#${name} is not available`);
+    if (!isPrivate && db.prepare('SELECT 1 FROM channels WHERE project_id = ? AND name = ?').get(projectId, name)) throw new HttpError(400, `#${name} is not available`);
     let members = [];
     if (isPrivate) {
       if (!Array.isArray(memberIds) || memberIds.some((u) => typeof u !== 'string' || !roleIn(db, projectId, u))) throw new HttpError(400, 'memberIds must be members of this project');
@@ -202,7 +209,7 @@ export function createChatStore(db) {
     const c = requireChannel(id, userId);
     if (c.kind === 'dm') throw new HttpError(400, 'DMs cannot be edited');
     if (c.created_by !== userId && rank(roleIn(db, c.project_id, userId)) < rank('Admin')) throw new HttpError(403, 'Only the creator or a project Admin can edit a channel');
-    const nextName = name === undefined ? c.name : checkName(name);
+    const nextName = name === undefined ? c.name : (c.is_private ? id + '/' : '') + checkName(name);
     const nextTopic = topic === undefined ? c.topic : checkText(topic, 'topic', TOPIC_MAX);
     if (nextName !== c.name && db.prepare('SELECT 1 FROM channels WHERE project_id = ? AND name = ?').get(c.project_id, nextName)) throw new HttpError(400, `#${nextName} is not available`);
     db.prepare('UPDATE channels SET name = ?, topic = ? WHERE id = ?').run(nextName, nextTopic, id);
@@ -270,7 +277,7 @@ export function createChatStore(db) {
   const listDms = (userId) => selectChannels(`${ACCESS} AND c.kind = 'dm'`, access(userId), userId)
     .sort((a, b) => (b.lastMessageAt ?? b.createdAt) - (a.lastMessageAt ?? a.createdAt));
 
-  const addMessage = ({ channelId, userId, body, kind = 'text', lang, parentId = null }) => {
+  const addMessage = ({ channelId, userId, body, kind = 'text', lang, parentId = null, clientId = null }) => {
     if (!sends.take(userId)) throw new HttpError(429, 'You are sending messages too fast. Wait a few seconds.');
     const channel = requireChannel(channelId, userId);
     const text = checkBody(body);
@@ -283,7 +290,7 @@ export function createChatStore(db) {
       if (parent.deleted === 1) throw new HttpError(400, 'Cannot reply to a deleted message');
     }
     const id = newId('m_');
-    stmt.insertMessage.run(id, channelId, parentId, userId, text, kind, language, Date.now(), JSON.stringify(mentionsIn(channel, text)));
+    stmt.insertMessage.run(id, channelId, parentId, userId, text, kind, language, Date.now(), JSON.stringify(mentionsIn(channel, text)), clientId);
     return toMessage(messageRow(id));
   };
 

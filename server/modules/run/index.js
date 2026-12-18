@@ -15,7 +15,7 @@ import { initTerminal } from './terminal.js';
 
 const MAX_RUNS_PER_USER = 2;
 const MAX_RUNS_PER_PROJECT = 6;
-const PARSE_CAP = 256 * 1024; // chars of output kept for diagnostics; the live stream is not capped here
+const PARSE_CAP = 1024 * 1024; // chars of output kept for diagnostics; the live stream is not capped here
 const LIMITS = { outputBytes: 1024 * 1024, pids: 64, fileMb: 50 };
 export const SHELL_IDLE_MS = 15 * 60 * 1000; // a docker terminal with no keystrokes for this long is closed (container removed)
 const SHELL_MEM_MB = 512;

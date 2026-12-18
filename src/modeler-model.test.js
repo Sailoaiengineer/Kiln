@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  defaults, normalize, diff, presets, heldKeys, throttleWait,
+  defaults, normalize, diff, finalTransform, mayDelete, presets, heldKeys, throttleWait,
   copyName, selectionCentre, groundOffset, normalizeSnap, snapOn, effectiveSnap, SNAP_DEFAULTS, viewOffset, frameDistance,
 } from './modeler-model.js';
 
@@ -137,4 +137,16 @@ test('viewOffset: unit axes for front, right and top, perspective angle for pers
 test('frameDistance: grows with the radius and stays outside the sphere', () => {
   assert.ok(frameDistance(2, 50) > frameDistance(1, 50));
   assert.ok(frameDistance(1, 50) > 1);
+});
+
+test('returning to start commits the last live field but leaves untouched fields to peers', () => {
+  const start = { position: [0,0,0], scale: [1,1,1] };
+  assert.deepEqual(finalTransform(start, { position: [1,0,0] }, start), { position: [0,0,0] });
+  assert.deepEqual(finalTransform(start, undefined, start), {});
+});
+
+test('neither a local lock nor an active peer drag allows deletion', () => {
+  assert.equal(mayDelete({ locked: true }), false);
+  assert.equal(mayDelete({ lockedBy: 'peer' }), false);
+  assert.equal(mayDelete({}), true);
 });

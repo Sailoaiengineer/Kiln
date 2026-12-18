@@ -11,15 +11,20 @@ const severityOf = (word) => (word === 'warning' || word === 'Warning' || word =
 function projectPaths(workdir) {
   const roots = new Set();
   if (workdir) {
-    roots.add(resolve(workdir));
+    roots.add(workdir.replace(/\\/g, '/'));
+    roots.add(resolve(workdir).replace(/\\/g, '/'));
     try { roots.add(realpathSync(workdir)); } catch { /* workdir already removed: keep the plain path */ }
   }
   return (raw) => {
-    let f = String(raw).trim().replace(/^file:\/\//, '');
+    let f = String(raw).trim().replace(/^file:\/\//, '').replace(/\\/g, '/').replace(/^\/(?=[A-Za-z]:\/)/, '');
+    if (String(raw).trim().startsWith('file://')) {
+      try { f = decodeURIComponent(f); } catch { return null; }
+    }
+    if (f.startsWith('async node:')) return null;
     for (const r of roots) {
       if (f.startsWith(`${r}/`)) { f = f.slice(r.length + 1); break; }
     }
-    if (!f || f.startsWith('/') || f.startsWith('-') || f.startsWith('<') || f.startsWith('node:')) return null;
+    if (!f || /^[A-Za-z]:\//.test(f) || f.startsWith('/') || f.startsWith('-') || f.startsWith('<') || f.startsWith('node:')) return null;
     f = f.replace(/^(\.\/)+/, '');
     return f.split('/').includes('..') ? null : f;
   };
@@ -108,7 +113,7 @@ function python(lines, rel) {
       if (file) where = { file, line: +f[2] };
       continue;
     }
-    if (exc.test(lines[i])) return where ? [diag(where.file, where.line, 1, 'error', lines[i])] : [];
+    if (where && exc.test(lines[i])) return [diag(where.file, where.line, 1, 'error', lines[i])];
   }
   return [];
 }
@@ -116,7 +121,7 @@ function python(lines, rel) {
 // Node (JavaScript, TypeScript): `/abs/file.js:3` header with a caret (throw site or SyntaxError),
 // or the first project frame `at f (/abs/file.js:3:11)`. The message is the error line.
 function node(lines, rel) {
-  const header = /^((?:file:\/\/)?\/\S*):(\d+)$/;
+  const header = /^((?:file:\/\/\/|\/|[A-Za-z]:[\\/]).*):(\d+)$/;
   const frame = /^\s+at (?:.*? \()?(.+?):(\d+):(\d+)\)?$/;
   for (let i = 0; i < lines.length; i++) {
     const h = header.exec(lines[i]);

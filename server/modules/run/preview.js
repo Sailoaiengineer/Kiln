@@ -48,6 +48,7 @@ function reply(res, status, type, body) {
 
 export function initPreview(ctx) {
   const caps = new Map(); // capId -> { projectId, userId, sessionHash, expiresAt }; per app instance
+  const reads = createLimiter({ windowMs: 10000, max: 300 });
   const mints = createLimiter({ windowMs: MINT_WINDOW_MS, max: MINT_MAX });
   // The session behind a capability must still exist: logout and password changes revoke previews too.
   const sessionAlive = (hash) => !!ctx.db.prepare('SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at > ?').get(hash, Date.now());
@@ -66,6 +67,7 @@ export function initPreview(ctx) {
   const serve = async ({ params, res }) => {
     const cap = caps.get(params.capId);
     if (!cap || cap.expiresAt <= Date.now()) { caps.delete(params.capId); return reply(res, 404, HTML, inject(gone())); }
+    if (!reads.take(cap.userId)) return reply(res, 429, HTML, 'Preview rate limit exceeded');
     if (!roleIn(ctx.db, cap.projectId, cap.userId) || !sessionAlive(cap.sessionHash)) { caps.delete(params.capId); return reply(res, 404, HTML, inject(gone())); }
     if (params.path === undefined) { // '/preview/<id>' -> trailing slash so relative asset URLs resolve inside the capability
       res.writeHead(302, { ...SECURITY, location: `/preview/${encodeURIComponent(params.capId)}/` });
@@ -74,7 +76,8 @@ export function initPreview(ctx) {
     const rel = params.path.replace(/\/+/g, '/').replace(/^\//, '');
     if (rel.split(/[\\/]/).includes('..')) return reply(res, 400, HTML, inject(page('Bad path', '<h1>Bad path</h1><p>Paths may not contain ".." segments.</p>')));
     try {
-      const files = await ctx.services.sync.getProjectFiles(cap.projectId);
+      const sync = ctx.services.sync;
+      const files = sync.previewFiles ? await sync.previewFiles(cap.projectId) : await sync.getProjectFiles(cap.projectId);
       const name = rel === '' || rel.endsWith('/') ? rel + 'index.html' : rel;
       const body = files.get(name);
       if (body === undefined) {

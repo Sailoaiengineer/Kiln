@@ -117,3 +117,18 @@ test('file operations validate paths before touching the document', () => {
   assert.throws(() => deleteFile(doc, 'a/../b'), /Invalid path/);
   assert.equal(filesMap(doc).size, 0);
 });
+
+test('rename preserves concurrent typing, even when the previous name is reused', () => {
+  const a = new Y.Doc(), b = new Y.Doc();
+  createFile(a, 'a.js', 'one');
+  Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+  renameFile(a, 'a.js', 'b.js');
+  createFile(a, 'a.js', 'new');
+  filesMap(b).get('a.js').insert(3, ' two');
+  Y.applyUpdate(a, Y.encodeStateAsUpdate(b));
+  Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+  for (const doc of [a, b]) {
+    assert.equal(readFile(doc, 'b.js'), 'one two');
+    assert.equal(readFile(doc, 'a.js'), 'new');
+  }
+});

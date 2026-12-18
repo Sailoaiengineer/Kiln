@@ -406,3 +406,12 @@ test('subscribe returns an unsubscribe and dispose stops realtime updates', asyn
   rt.push('chat.message', { channelId: 'c2', message: msg('x3', { channelId: 'c2', userId: 'sam' }) });
   assert.equal(store.totalUnread(), 2, 'pushes are ignored after dispose');
 });
+
+test('a DM pushed while the initial snapshot is loading survives refresh', async () => {
+  const { store, rt } = setup();
+  const pending = store.loadProject(PROJECT);
+  rt.push('chat.channel', { channel: { id: 'd1', kind: 'dm', name: 'Alex', memberIds: [ME, 'alex'] } });
+  await pending;
+  assert.deepEqual(store.state.dms.map(d => d.id), ['d1']);
+  store.dispose();
+});

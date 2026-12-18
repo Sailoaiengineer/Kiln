@@ -33,7 +33,12 @@ export function registerRealtime(ctx, store) {
     },
     'chat.send': (client, msg) => {
       const clientId = idStr(msg.clientId, 'clientId', true);
-      const message = store.addMessage({
+      const channelId = idStr(msg.channelId, 'channelId');
+      if (clientId) {
+        const prior = db.prepare('SELECT id FROM messages WHERE user_id=? AND channel_id=? AND client_id=?').get(client.user.id, channelId, clientId);
+        if (prior) return { message: store.getMessage(prior.id, client.user.id), clientId };
+      }
+      const message = store.addMessage({ clientId,
         channelId: idStr(msg.channelId, 'channelId'), userId: client.user.id, body: msg.body,
         kind: msg.kind, lang: msg.lang, parentId: idStr(msg.parentId, 'parentId', true) ?? null,
       });

@@ -4,7 +4,8 @@ import * as Y from 'yjs';
 
 const MAX_PATH = 256;
 
-export const filesMap = (doc) => doc.getMap('files');
+import { projectFiles } from '../../server/lib/project-files.js';
+export const filesMap = projectFiles;
 
 // Same rules as the server (server/modules/sync). Throws on absolute paths, '..', empty or '.' segments, backslashes, NUL, > 256 chars.
 export function checkPath(path) {
@@ -65,8 +66,7 @@ export function renameFile(doc, from, to) {
   if (!old) throw new Error(`No such file: ${from}`);
   if (clashes(m, to, from)) throw new Error(`File exists: ${to}`);
   doc.transact(() => {
-    m.set(to, new Y.Text(old.toString()));
-    m.delete(from);
+    old.setAttribute('kilnPath', to);
   });
 }
 
@@ -81,8 +81,17 @@ export function deleteFile(doc, path) {
 
 // fn() runs when files are added, removed or replaced. Text edits inside a file do not fire it.
 export function observeFiles(doc, fn) {
-  const m = filesMap(doc);
-  const handler = () => fn();
-  m.observe(handler);
-  return () => m.unobserve(handler);
+  const m = doc.getMap('files');
+  let previous = filesMap(doc);
+  const handler = events => {
+    if (!events.some(e => e.target === m || e.keysChanged?.has('kilnPath'))) return;
+    const current = filesMap(doc);
+    const byText = new Map([...current].map(([path, text]) => [text, path]));
+    const moves = new Map();
+    for (const [path, text] of previous) if (byText.has(text) && byText.get(text) !== path) moves.set(path, byText.get(text));
+    previous = current;
+    fn(moves);
+  };
+  m.observeDeep(handler);
+  return () => m.unobserveDeep(handler);
 }

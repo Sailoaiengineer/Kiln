@@ -290,9 +290,12 @@ export default {
       requireRole(db, params.id, user.id, 'Admin');
       const now = Date.now();
       return db.prepare(`SELECT i.id, i.role, i.email, i.max_uses AS maxUses, i.uses, i.expires_at AS expiresAt, i.revoked_at AS revokedAt,
-        i.created_at AS createdAt, u.name AS createdBy FROM invites i JOIN users u ON u.id = i.created_by
+        i.created_at AS createdAt, i.created_by AS creator, u.name AS createdBy FROM invites i JOIN users u ON u.id = i.created_by
         WHERE i.project_id = ? ORDER BY i.created_at DESC`).all(params.id)
-        .map(({ revokedAt, ...i }) => ({ ...i, status: inviteStatus({ revokedAt, uses: i.uses, maxUses: i.maxUses, expiresAt: i.expiresAt }, now) }));
+        .flatMap(({ revokedAt, creator, ...i }) => {
+          const role = inviteRole({ projectId: params.id, createdBy: creator, role: i.role });
+          if (!role) return [];
+          return [{ ...i, role, status: inviteStatus({ revokedAt, uses: i.uses, maxUses: i.maxUses, expiresAt: i.expiresAt }, now) }]; });
     });
 
     r.delete('/api/projects/:id/invites/:inviteId', ({ params, user }) => {
@@ -377,7 +380,7 @@ export default {
         const marks = authors.map(() => '?').join(',');
         for (const u of db.prepare(`SELECT id, name, title, '' AS email, color FROM users WHERE id IN (${marks})`).all(...authors)) show(u); // former members: name only
       }
-      const projects = myProjects(user.id).map(({ role, description, ...p }) => ({ ...p, desc: description }));
+      const projects = myProjects(user.id).map(({ description, ...p }) => ({ ...p, desc: description }));
       const notifications = db.prepare('SELECT id, type, icon, text, at, read_at FROM notifications WHERE user_id = ? ORDER BY at DESC, rowid DESC LIMIT 20').all(user.id).map(notifView);
       return { me: user.id, users, projects, activity, teams: [], notifications };
     });

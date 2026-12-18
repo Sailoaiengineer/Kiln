@@ -4,7 +4,7 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
-  defaults, normalize, diff, presets, heldKeys, throttleWait, copyName, selectionCentre, groundOffset,
+  defaults, normalize, diff, finalTransform, mayDelete, presets, heldKeys, throttleWait, copyName, selectionCentre, groundOffset,
   normalizeSnap, snapOn, effectiveSnap, SNAP_DEFAULTS, viewOffset, frameDistance, TRANSFORM, MATERIAL,
 } from './modeler-model.js';
 import { KEYMAP, actionFor, isMacPlatform } from './modeler-keys.js';
@@ -275,13 +275,13 @@ export function createModeler(host, {
     if (!canEdit()) return false;
     if (obj === undefined) return removeMany(getSelection()).length > 0;
     const m = resolve(obj);
-    if (!m) return false;
+    if (!m || !mayDelete(m.userData)) return false;
     const id = removeMesh(m);
     onLocalRemove?.(id); onChange?.();
     return true;
   }
   function removeMany(ids) {
-    const removed = ids.map((id) => byId.get(id)).filter(Boolean).map(removeMesh);
+    const removed = ids.map((id) => byId.get(id)).filter((m) => m && mayDelete(m.userData)).map(removeMesh);
     for (const id of removed) onLocalRemove?.(id);
     if (removed.length) onChange?.();
     return removed;
@@ -328,7 +328,11 @@ export function createModeler(host, {
   }
   function sendLive() {
     liveTimer = 0; liveAt = performance.now();
-    if (drag) for (const d of drag.items) emit(d.m, diff(d.start, transformOf(d.m)), 'live');
+    if (drag) for (const d of drag.items) {
+      const patch = diff(d.start, transformOf(d.m));
+      d.sent = { ...d.sent, ...patch };
+      emit(d.m, patch, 'live');
+    }
   }
   function live() {
     const wait = throttleWait(liveAt, performance.now(), LIVE_MS);
@@ -339,7 +343,7 @@ export function createModeler(host, {
     const d = drag; drag = null;
     if (!d) return;
     if (snapInv) { snapInv = false; applySnap(); }
-    const done = d.items.map((it) => ({ it, changed: diff(it.start, transformOf(it.m)) }));
+    const done = d.items.map((it) => ({ it, changed: finalTransform(it.start, it.sent, transformOf(it.m)) }));
     emitBatch(done.map(({ it, changed }) => ({ m: it.m, patch: changed })));
     // remote transform kept back during the drag, applied now for the keys the local user did not move
     for (const { it, changed } of done) apply(it.m, heldKeys(it.buffered ?? {}, changed));
@@ -673,6 +677,7 @@ export function createModeler(host, {
   }
 
   return {
+    dispose() { clearTimeout(liveTimer); renderer.setAnimationLoop(null); ro.disconnect(); orbit.dispose(); gizmo.dispose(); disposeTree(scene); disposeTree(axScene); renderer.dispose(); },
     add, select, remove, exportGlb, thumbnail, serialize: getObjects, restore, commit,
     addObject, updateObject, removeObject, getObject, getObjects, setRemoteSelections, setLockedBy, projectToScreen, setAssetLoader, addFrameListener,
     getSelection, selectMany, duplicate, dropToGround, refreshEditable,

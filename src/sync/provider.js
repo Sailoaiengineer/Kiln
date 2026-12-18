@@ -54,6 +54,8 @@ function connect(e) {
   ws.onclose = (ev) => {
     if (e.socket === ws) e.socket = null;
     if (e.closed) return;
+    if ([NO_ACCESS, 1003, 1009, 4408].includes(ev.code)) e.resolveSynced(false);
+    if ([1003, 1009, 4408].includes(ev.code)) return setStatus(e, 'rejected');
     if (ev.code === NO_ACCESS) return setStatus(e, 'denied'); // not a member: do not retry
     setStatus(e, 'offline');
     e.timer = setTimeout(() => connect(e), e.backoff);
@@ -90,6 +92,7 @@ function handle(e) {
       released = true;
       if (--e.refs > 0) return;
       e.closed = true;
+      e.resolveSynced(false);
       clearTimeout(e.timer);
       e.awareness.setLocalState(null); // tell peers we left while the socket is still open
       e.socket?.close(1000);
@@ -102,7 +105,7 @@ function handle(e) {
 }
 
 // Returns { doc, awareness, whenSynced, status(), onStatus(fn) -> unsub, release() }.
-// Status is 'connecting' | 'connected' | 'offline' | 'denied'. Same name, same doc.
+// Status is 'connecting' | 'connected' | 'offline' | 'denied' | 'rejected'. Same name, same doc.
 export function openDoc(docName) {
   const e = docs.get(docName) ?? open(docName);
   e.refs++;

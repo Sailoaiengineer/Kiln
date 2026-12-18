@@ -1,5 +1,6 @@
 // Module: sync. y-websocket compatible Yjs server on /yjs/<docName> plus in-process doc services for other modules.
 // Doc names: project:<id> (files map of Y.Text) and scene:<id>. One in-memory Y.Doc per name, persisted to yjs_docs.
+import { projectFiles } from '../../lib/project-files.js';
 import * as Y from 'yjs';
 import * as syncProtocol from 'y-protocols/sync';
 import * as awarenessProtocol from 'y-protocols/awareness';
@@ -36,7 +37,7 @@ const validPath = (p) => { try { checkPath(p); return true; } catch { return fal
 // Keys of `files` that an update adds. Only an item with no origin carries its key on the wire, and a key is
 // first added with no origin, so checking these covers every new key (overwrites reuse a key checked when added).
 const addsBadFileKey = (update) => Y.decodeUpdate(update).structs.some((s) => s.parent === 'files' && s.parentSub != null && !validPath(s.parentSub));
-const docText = (doc) => { let n = 0; for (const v of doc.getMap('files').values()) if (v instanceof Y.Text) n += v.length; return n; };
+const MAX_FILES = 2000; // same as GitHub import and Run
 // Legacy project docs can hold keys the sandbox refuses. Rebuild from the valid files only: the deleted items are gone,
 // so no later update can point at them to re-add a bad key.
 function rebuildWithoutBadKeys(doc) {
@@ -44,7 +45,7 @@ function rebuildWithoutBadKeys(doc) {
   if (![...files.keys()].some((p) => !validPath(p))) return null;
   const fresh = new Y.Doc();
   const out = fresh.getMap('files');
-  for (const [p, v] of files) if (validPath(p) && v instanceof Y.Text) out.set(p, new Y.Text(v.toString()));
+  for (const [p, v] of projectFiles(doc)) if (validPath(p) && v instanceof Y.Text) out.set(p, new Y.Text(v.toString()));
   return fresh;
 }
 
@@ -76,7 +77,9 @@ export default {
       clearTimeout(room.saveTimer); room.saveTimer = null;
       if (room.dirtySince === null) return true;
       try {
-        db.prepare(UPSERT).run(room.name, Y.encodeStateAsUpdate(room.doc), Date.now());
+        const state = Y.encodeStateAsUpdate(room.doc);
+        db.prepare(UPSERT).run(room.name, state, Date.now());
+        room.bytes = state.byteLength;
         room.dirtySince = null;
         return true;
       } catch (e) { ctx.log('error', e); return false; }
@@ -87,7 +90,10 @@ export default {
       room.dirtySince ??= now;
       clearTimeout(room.saveTimer);
       const wait = Math.min(SAVE_DEBOUNCE_MS, room.dirtySince + SAVE_MAX_WAIT_MS - now);
-      room.saveTimer = setTimeout(() => persist(room), Math.max(0, wait));
+      function save() {
+        if (!persist(room) && rooms.get(room.name) === room) room.saveTimer = setTimeout(save, RETRY_MS);
+      }
+      room.saveTimer = setTimeout(save, Math.max(0, wait));
     }
 
     // Echoing a client its own state is harmless: y-protocols ignores a state whose clock it already has.
@@ -124,7 +130,7 @@ export default {
           if (repaired) doc = repaired;
           const awareness = new awarenessProtocol.Awareness(doc);
           awareness.setLocalState(null); // the server holds no presence of its own
-          const room = { name, doc, awareness, conns: new Set(), dirtySince: null, saveTimer: null, unloadTimer: null, holdUntil: 0, awarePending: new Set(), awareTimer: null };
+          const room = { name, doc, bytes: Y.encodeStateAsUpdate(doc).byteLength, awareness, conns: new Set(), dirtySince: null, saveTimer: null, unloadTimer: null, holdUntil: 0, awarePending: new Set(), awareTimer: null };
           // Relay awareness changes; a connection that changed a client's state owns it until it closes.
           awareness.on('update', ({ added, updated, removed }, origin) => {
             if (origin?.controlled) {
@@ -135,6 +141,7 @@ export default {
             room.awareTimer ??= setTimeout(() => flushAwareness(room), AWARENESS_FLUSH_MS);
           });
           doc.on('update', (update, origin) => {
+            room.bytes += update.byteLength;
             const msg = frame(MSG_SYNC, (e) => syncProtocol.writeUpdate(e, update));
             for (const c of room.conns) if (c !== origin) send(c, msg);
             markDirty(room);
@@ -174,7 +181,21 @@ export default {
     // Editors' updates are checked before they are applied, so a refused update is never stored or relayed.
     function applyEdit(room, conn, update) {
       if (conn.refused) return;
-      if (docText(room.doc) + update.byteLength > lim.maxDocText) { conn.refused = true; return conn.ws.close(1009, 'Project is over its size limit'); }
+      // The last snapshot plus subsequent updates bounds all roots, including scenes.
+      // Near a limit, evaluate on a disposable copy so deletes can still shrink a full doc.
+      const files = room.name.startsWith('project:') ? room.doc.getMap('files') : null;
+      if (room.bytes + update.byteLength > lim.maxDocText ||
+          (files && files.size + Y.decodeUpdate(update).structs.length > MAX_FILES)) {
+        const trial = new Y.Doc();
+        try {
+          Y.applyUpdate(trial, Y.encodeStateAsUpdate(room.doc));
+          Y.applyUpdate(trial, update);
+          if ((files && trial.getMap('files').size > MAX_FILES) || Y.encodeStateAsUpdate(trial).byteLength > lim.maxDocText) {
+            conn.refused = true;
+            return conn.ws.close(1009, 'Document size or file count exceeded');
+          }
+        } finally { trial.destroy(); }
+      }
       if (addsBadFileKey(update)) { conn.refused = true; return conn.ws.close(1003, 'Invalid file path'); }
       Y.applyUpdate(room.doc, update, conn);
     }
@@ -192,6 +213,7 @@ export default {
           if (step > 2) throw new Error('unknown sync step');
           if (role !== 'Viewer') applyEdit(room, conn, decoding.readVarUint8Array(dec));
         } else if (type === MSG_AWARENESS) {
+          if (data.byteLength > 8192) return conn.ws.close(1009, 'Presence too large');
           awarenessProtocol.applyAwarenessUpdate(room.awareness, decoding.readVarUint8Array(dec), conn);
         }
       } catch { conn.ws.close(1003, 'Malformed message'); }
@@ -204,6 +226,7 @@ export default {
       if (!NAME_RE.test(name)) return ws.close(4400, 'Bad document name');
       const projectId = name.slice(name.indexOf(':') + 1);
       if (!roleOf(projectId, user.id)) return ws.close(4403, 'Not a project member');
+      if ([...conns].filter(c => c.user.id === user.id).length >= 20) return ws.close(4408, 'Too many live connections');
       const conn = { ws, user, projectId, room: null, closed: false, controlled: new Set(), id: ++seq };
       conns.add(conn);
       heartbeat.track(ws);
@@ -224,10 +247,17 @@ export default {
     ctx.services.sync = {
       getDoc,
       loadedDocs: () => [...rooms.keys()],
+      async previewFiles(projectId) {
+        const files = projectFiles(await getDoc(`project:${projectId}`));
+        return { keys: () => files.keys(), get: path => {
+          const t = files.get(path);
+          return t instanceof Y.Text ? t.toString() : undefined;
+        } };
+      },
       async getProjectFiles(projectId) {
         const doc = await getDoc(`project:${projectId}`);
         const files = new Map();
-        for (const [path, t] of doc.getMap('files')) if (t instanceof Y.Text) files.set(path, t.toString());
+        for (const [path, t] of projectFiles(doc)) if (t instanceof Y.Text) files.set(path, t.toString());
         return files;
       },
       async writeFile(projectId, path, content) {
@@ -235,7 +265,7 @@ export default {
         if (typeof content !== 'string') throw new HttpError(400, 'content must be a string');
         const doc = await getDoc(`project:${projectId}`);
         doc.transact(() => {
-          const files = doc.getMap('files');
+          const files = projectFiles(doc);
           const t = files.get(path);
           if (!(t instanceof Y.Text)) files.set(path, new Y.Text(content));
           else if (t.toString() !== content) { t.delete(0, t.length); t.insert(0, content); }
@@ -244,7 +274,7 @@ export default {
       async deleteFile(projectId, path) {
         checkPath(path);
         const doc = await getDoc(`project:${projectId}`);
-        doc.transact(() => doc.getMap('files').delete(path), 'server');
+        doc.transact(() => projectFiles(doc).delete(path), 'server');
       },
       onDocUpdate(name, fn) {
         if (!listeners.has(name)) listeners.set(name, new Set());

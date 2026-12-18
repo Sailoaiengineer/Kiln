@@ -64,6 +64,12 @@ export function normalize(o) {
 }
 
 // Keys of b whose value differs from a (numbers and arrays within 1e-4). Values are taken from b.
+// A field sent live must be committed even when snapping returned it to its start.
+export function finalTransform(start, sent, end) {
+  return { ...sent, ...diff({ ...start, ...sent }, end) };
+}
+export const mayDelete = data => !data.locked && !data.lockedBy;
+
 export function diff(a, b) {
   const out = {};
   for (const k of Object.keys(b)) if (!same(a[k], b[k])) out[k] = b[k];

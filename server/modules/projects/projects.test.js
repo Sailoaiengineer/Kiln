@@ -6,7 +6,7 @@ import { sha256 } from '../../lib/access.js';
 // Key sets of the v1 prototype's fake data (src/data.js, now removed): the UI still reads these shapes.
 const SHAPE = {
   user: ['color', 'email', 'id', 'name', 'online', 'role', 'title'],
-  project: ['desc', 'icon', 'id', 'members', 'name', 'online'],
+  project: ['desc', 'icon', 'id', 'members', 'name', 'online', 'role'],
   activity: ['who', 'time', 'text', 'sub'],
   notification: ['id', 'type', 'icon', 'text', 'time'],
 };
@@ -331,6 +331,7 @@ test('bootstrap: v1 UI shapes, roles scoped to the project, activity authors who
 
     assert.deepEqual(Object.keys(b.projects[0]).sort(), SHAPE.project);
     assert.equal(b.projects[0].desc, '');
+    assert.equal(b.projects[0].role, 'Owner');
     assert.deepEqual(b.projects[0].members.sort(), [f.id('Owner'), f.id('Admin'), f.id('Editor'), f.id('Viewer')].sort());
 
     assert.deepEqual(Object.keys(b.activity[0]).sort(), ['at', 'sub', 'text', 'time', 'who']);

@@ -69,13 +69,15 @@ const OAUTH_FLOW_MS = 10 * 60e3;
 
 function isOAuthProviderUrl(url) {
   const parsed = parseUrl(url);
-  return !!parsed && parsed.protocol === 'https:' && OAUTH_HOSTS.has(parsed.hostname) && !hasCredentials(parsed);
+  return !!parsed && parsed.protocol === 'https:' && !parsed.port && OAUTH_HOSTS.has(parsed.hostname) && !hasCredentials(parsed);
 }
 
 // The provider authorize URL for a sign-in the app started: its redirect_uri points back at the app.
 function isOAuthAuthorize(app, url) {
   if (!isOAuthProviderUrl(url)) return false;
-  return appOriginOf(parseUrl(url).searchParams.get('redirect_uri')) === app;
+  const { hostname, pathname, searchParams } = parseUrl(url);
+  const expected = hostname === 'github.com' ? '/login/oauth/authorize' : '/o/oauth2/v2/auth';
+  return pathname === expected && appOriginOf(searchParams.get('redirect_uri')) === app;
 }
 
 export function hardenWebContents(contents, { appOrigin, shell, log = () => {} }) {

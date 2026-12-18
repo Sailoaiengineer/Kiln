@@ -120,6 +120,7 @@ export default {
     const reload = (id) => toAsset(db.prepare(`${ASSET_SQL} WHERE a.id = ?`).get(id));
 
     router.post('/api/projects/:id/assets', async ({ params, query, body, user }) => {
+      requireRole(db, params.id, user.id, 'Editor');
       if (!isGlb(body)) throw new HttpError(400, 'Not a binary glTF 2.0 (.glb) file');
       const name = cleanName(query.name) || 'model.glb';
       if (name.length > 80) throw new HttpError(400, 'name must be 1-80 characters');

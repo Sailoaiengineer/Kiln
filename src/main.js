@@ -192,7 +192,9 @@ async function openFile(path) {
   if (location.hash !== '#code' && location.hash !== '#modeler') location.hash = 'code';
   renderTabs(); renderTree();
   $('#ed-empty')?.remove();
-  (await ensureEditor()).openInEditor(path);
+  const owner = P, editor = await ensureEditor();
+  if (P !== owner || S.active !== path) return;
+  editor.openInEditor(path);
   runPanel?.refresh();
 }
 function closeTab(p) {
@@ -274,6 +276,11 @@ function modelerHtml() {
 }
 
 let M = null, mP = null, sceneBind = null, scenePres = null, assetClient = null;
+function refreshHistory() {
+  if (!sceneBind) return;
+  $('#m-undo').disabled = !canEdit() || !sceneBind.canUndo();
+  $('#m-redo').disabled = !canEdit() || !sceneBind.canRedo();
+}
 function ensureModeler() { return (mP ??= loadModeler()); }
 async function loadModeler() {
   const [{ createModeler }, { bindScene }, { bindScenePresence }, { createAssetClient }] = await Promise.all([
@@ -297,13 +304,20 @@ async function loadModeler() {
     if (!P) return;
     sceneBind?.destroy(); scenePres?.dispose();
     for (const o of M.getObjects()) M.removeObject(o.id);
-    P.scene ??= openDoc('scene:' + P.id);
-    await P.scene.whenSynced;
+    if (!P.scene) {
+      P.scene = openDoc('scene:' + P.id);
+      P.offs.push(P.scene.onStatus(status => {
+        if (status === 'rejected') toast('Scene sync stopped. Check document and connection limits.', 'triangle-alert');
+      }));
+    }
+    const owner = P;
+    if (await owner.scene.whenSynced === false) return;
+    if (P !== owner) return;
     assetClient = createAssetClient({ api, projectId: P.id, tokenFn: getToken });
     M.setAssetLoader(assetClient.loader);
     sceneBind = bindScene(P.scene.doc, M);
     Object.assign(h, sceneBind);
-    sceneBind.onStackChange?.(() => { $('#m-undo').disabled = !sceneBind.canUndo(); $('#m-redo').disabled = !sceneBind.canRedo(); });
+    sceneBind.onStackChange?.(refreshHistory);
     scenePres = bindScenePresence({ awareness: P.scene.awareness, modeler: M, host: $('#viewport'), me: { id: D.me, name: ME().name, color: ME().color }, nameOf: (id) => M.getObject(id)?.name ?? 'an object' });
     h.pres = scenePres;
     M.select(null);
@@ -588,11 +602,11 @@ function membersBody() {
     ${myRole === 'Owner' ? `<div class="set-sec"><h2 class="title">Danger zone</h2><div><button class="btn danger" data-act="delete-project">${icon('trash-2', 14)} Delete ${esc(project().name)}</button></div></div>` : ''}`;
 }
 async function loadSettingsData() {
-  const t = S.settingsTab;
+  const t = S.settingsTab, gen = connectGen;
   try {
     S.hasPassword = (await auth.me()).hasPassword;
-    if (t === 'ai') { [S.keys, S.grants] = await Promise.all([get('/api/ai/keys'), get('/api/ai/grants')]); if (S.project) S.members = await get(`/api/projects/${S.project}/members`); }
-    if (t === 'members' && S.project) { S.members = await get(`/api/projects/${S.project}/members`); S.invites = isAdmin() ? await get(`/api/projects/${S.project}/invites`) : []; }
+    if (t === 'ai') { [S.keys, S.grants] = await Promise.all([get('/api/ai/keys'), get('/api/ai/grants')]); if (S.project && gen === connectGen) { const members = await get(`/api/projects/${S.project}/members`); if (gen === connectGen) S.members = members; } }
+    if (t === 'members' && S.project && gen === connectGen) { const members = await get(`/api/projects/${S.project}/members`); if (gen !== connectGen) return; const invites = isAdmin() ? await get(`/api/projects/${S.project}/invites`) : []; if (gen !== connectGen) return; S.members = members; S.invites = invites; }
   } catch (e) { toast(e.message, 'triangle-alert'); }
   if (S.route === 'prefs' && S.settingsTab === t) $('#set-in') && ($('#set-in').innerHTML = settingsBody());
 }
@@ -656,6 +670,7 @@ async function loadBootstrap(projectId) {
   return true;
 }
 function disconnectProject() {
+  ++connectGen;
   disposeAi(); disposeScm();
   if (!P) return;
   for (const off of P.offs) off();
@@ -669,8 +684,8 @@ function disconnectProject() {
 }
 async function connectProject(id) {
   if (P?.id === id) return;
-  const gen = ++connectGen;
   disconnectProject();
+  const gen = connectGen;
   S.project = id; localStorage.setItem('kiln.project', id);
   S.openTabs = []; S.active = null; S.openDirs = new Set(['src']);
   S.members = []; S.invites = []; S.lastInvite = null; // per-project settings; the old project's invite link must not show here
@@ -678,18 +693,26 @@ async function connectProject(id) {
   const proj = openDoc('project:' + id);
   const chat = createChatStore({ api: { get, post, patch, del }, rt, meId: D.me });
   P = { id, proj, scene: null, chat, offs: [] };
-  P.offs.push(observeFiles(proj.doc, () => { renderTree(); for (const p of [...S.openTabs]) if (!filesMap(proj.doc).has(p)) closeTab(p); }));
+  P.offs.push(observeFiles(proj.doc, moves => {
+    if (P?.proj !== proj) return;
+    const next = moves.get(S.active);
+    S.openTabs = S.openTabs.map(path => moves.get(path) ?? path);
+    if (next) openFile(next);
+    const files = filesMap(proj.doc);
+    for (const path of [...S.openTabs]) if (!files.has(path)) closeTab(path);
+    renderTree(); renderTabs();
+  }));
   const onAware = () => renderCrumbs();
   proj.awareness.on('change', onAware); P.offs.push(() => proj.awareness.off('change', onAware));
-  P.offs.push(proj.onStatus((st) => { if (st === 'denied') toast('You no longer have access to this project', 'triangle-alert'); }));
+  P.offs.push(proj.onStatus((st) => { if (st === 'rejected') toast('Sync stopped. Copy unsaved edits before reloading.', 'triangle-alert'); if (st === 'denied') toast('You no longer have access to this project', 'triangle-alert'); }));
   P.offs.push(chat.subscribe(() => { renderChatBadge(); if (S.sideOpen && S.side === 'chat' && isWork()) syncSideChatPicker(); }));
   rt.send({ t: 'presence.join', projectId: id });
   ed?.attachProject(proj.doc, proj.awareness, id);
   ed?.setReadOnly(!canEdit());
   if (M) M.reattach();
-  chat.loadProject(id).then(() => { const c = chat.state.channels.find((x) => x.name === 'general') ?? chat.state.channels[0]; if (c && !chat.state.activeId) chat.select(c.id); if (S.route === 'messages') renderMessages(); if (isWork()) renderSide(); }).catch((e) => toast(e.message, 'triangle-alert'));
+  chat.loadProject(id).then(() => { if (gen !== connectGen) return; const c = chat.state.channels.find((x) => x.name === 'general') ?? chat.state.channels[0]; if (c && !chat.state.activeId) chat.select(c.id); if (S.route === 'messages') renderMessages(); if (isWork()) renderSide(); }).catch((e) => toast(e.message, 'triangle-alert'));
   loadAi().then(refreshAi);
-  await proj.whenSynced;
+  if (await proj.whenSynced === false) return;
   if (gen !== connectGen) return;
   renderTree();
   const firstFile = ['main.py', 'README.md', 'index.html'].find((p) => filesMap(proj.doc).has(p)) ?? [...filesMap(proj.doc).keys()][0];
@@ -718,7 +741,7 @@ function route() {
   if (location.hash.slice(1) !== r && !(r === 'prefs' && location.hash === '#members')) history.replaceState(null, '', '#' + r);
   S.route = r;
   const app = $('#app');
-  if (r === 'signin') { disconnectProject(); app.innerHTML = signinHtml(); initSigninArt(); loadProviders(); return; }
+  if (r === 'signin') { disconnectProject(); runPanel?.dispose(); runPanel = null; M?.dispose(); M = mP = assetClient = null; app.innerHTML = signinHtml(); initSigninArt(); loadProviders(); return; }
   if (!$('.shell')) { app.innerHTML = shellHtml(); initDivider(); renderNotifs(); renderOnline(); }
   closeLayer();
   disposeChat('page');
@@ -813,7 +836,7 @@ const A = {
     promptDialog('New file', 'Path', dir, 'Create', (p) => { checkPath(p); if (filesMap(P.proj.doc).has(p)) throw new Error('That file already exists'); createFile(P.proj.doc, p, ''); openFile(p); });
   },
   'file-menu': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="file-rename" data-path="${esc(b.dataset.path)}">${icon('pencil', 15)} Rename</button><button role="menuitem" data-act="file-delete" data-path="${esc(b.dataset.path)}">${icon('trash-2', 15)} Delete</button></div>`),
-  'file-rename': (b) => { const from = b.dataset.path; closeLayer(); promptDialog('Rename file', 'New path', from, 'Rename', (to) => { if (to === from) return; checkPath(to); if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists'); renameFile(P.proj.doc, from, to); if (S.openTabs.includes(from)) { closeTab(from); openFile(to); } }); },
+  'file-rename': (b) => { const from = b.dataset.path; closeLayer(); promptDialog('Rename file', 'New path', from, 'Rename', (to) => { if (to === from) return; checkPath(to); if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists'); renameFile(P.proj.doc, from, to); }); },
   'file-delete': (b) => { const p = b.dataset.path; closeLayer(); confirmDialog(`Delete ${p.split('/').pop()}?`, 'It is removed for everyone in the project.', 'Delete', () => { deleteFile(P.proj.doc, p); toast(`${p} deleted`); }); },
   file: (b) => openFile(b.dataset.path),
   goto: async (b) => { await openFile(b.dataset.path); ed?.reveal(+b.dataset.line); },
@@ -828,8 +851,8 @@ const A = {
   tmode: (b) => { $$('#tmode button').forEach((x) => x.classList.toggle('on', x === b)); M?.setMode(b.dataset.v === 'select' ? 'translate' : b.dataset.v); },
   snap: (b) => { const on = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', on); b.classList.toggle('on', on); M?.setSnap(on); },
   space: (b) => { b.parentNode.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); M?.setSpace(b.dataset.v); },
-  'm-undo': () => { sceneBind?.undo(); renderProps(); },
-  'm-redo': () => { sceneBind?.redo(); renderProps(); },
+  'm-undo': () => { if (!canEdit()) return; sceneBind?.undo(); renderProps(); },
+  'm-redo': () => { if (!canEdit()) return; sceneBind?.redo(); renderProps(); },
   osel: (b) => M.select(byId(b.dataset.id)),
   ovis: (b, e) => { e.stopPropagation(); const o = byId(b.dataset.id); M.setVisible(o, !o.visible); renderOutliner(); },
   olock: (b, e) => { e.stopPropagation(); const o = byId(b.dataset.id); M.setLocked(o, !o.userData.locked); renderOutliner(); },
@@ -879,7 +902,7 @@ const A = {
   'key-remove': (b) => confirmDialog('Remove API key?', 'Everyone you granted access through this key loses it immediately.', 'Remove key', async () => { try { await del(`/api/ai/keys/${b.dataset.id}`); toast('Key removed and grants revoked'); await loadAi(); loadSettingsData(); } catch (e) { toast(e.message, 'triangle-alert'); } }),
   'grant-revoke': (b) => confirmDialog('Revoke access?', `${b.dataset.name} will no longer be able to use your key.`, 'Revoke', async () => { try { await del(`/api/ai/grants/${b.dataset.id}`); toast('Access revoked'); loadSettingsData(); } catch (e) { toast(e.message, 'triangle-alert'); } }),
   'grant-accept': async (b) => { try { await post(`/api/ai/grants/${b.dataset.id}/accept`); await loadAi(); toast('Access accepted. Pick it in the AI panel.'); loadSettingsData(); } catch (e) { toast(e.message, 'triangle-alert'); } },
-  'make-link': async () => { try { S.lastInvite = await post(`/api/projects/${S.project}/invites`, { role: S.linkRole }); loadSettingsData(); } catch (e) { toast(e.message, 'triangle-alert'); } },
+  'make-link': async () => { try { const gen = connectGen; const invite = await post(`/api/projects/${S.project}/invites`, { role: S.linkRole }); if (gen !== connectGen) return; S.lastInvite = invite; loadSettingsData(); } catch (e) { toast(e.message, 'triangle-alert'); } },
   'copy-link': async () => { try { await navigator.clipboard.writeText(S.lastInvite.url); toast(`Invite link copied · joins as ${S.lastInvite.role}`); } catch { $('#inv-link')?.select(); toast('Copy is blocked here, the link is selected', 'info'); } },
   'transfer-owner': (b) => confirmDialog(`Make ${b.dataset.name} the Owner?`, 'You become an Admin. Only the Owner can delete the project or transfer it again.', 'Transfer', async () => { try { await post(`/api/projects/${S.project}/transfer`, { userId: b.dataset.id }); toast(`${b.dataset.name} is now the Owner`); loadSettingsData(); } catch (e) { toast(e.message, 'triangle-alert'); } }),
   'remove-member': (b) => confirmDialog(`Remove ${b.dataset.name}?`, 'They lose access to this project right away. Their messages stay.', 'Remove', async () => { try { await del(`/api/projects/${S.project}/members/${b.dataset.id}`); toast(`${b.dataset.name} removed`); loadSettingsData(); } catch (e) { toast(e.message, 'triangle-alert'); } }),
@@ -1016,7 +1039,7 @@ rt.on('notification', (n) => { S.notifs.unshift(n); renderNotifs(); toast(n.text
 rt.on('project.member', async (m) => {
   if (m.projectId !== S.project) return;
   if (m.userId === D.me && !m.role) { if (S.leaving !== m.projectId) toast('You were removed from this project', 'triangle-alert'); return afterProjectGone(); }
-  await loadBootstrap(S.project); ed?.setReadOnly(!canEdit()); M?.refreshEditable?.(); refreshAi(); renderOnline();
+  await loadBootstrap(S.project); ed?.setReadOnly(!canEdit()); M?.refreshEditable?.(); refreshHistory(); refreshAi(); renderOnline();
   if (S.route === 'prefs') loadSettingsData();
 });
 rt.onReconnect(() => { if (S.project) rt.send({ t: 'presence.join', projectId: S.project }); });
