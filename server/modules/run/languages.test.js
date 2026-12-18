@@ -33,6 +33,47 @@ describe('detectLanguage', () => {
     assert.equal(detectLanguage('Makefile'), null);
   });
 
+  test('maps the added languages, lowercasing the extension (so .R and .P are .r and .p)', () => {
+    assert.equal(detectLanguage('Program.cs'), 'csharp');
+    assert.equal(detectLanguage('script.fsx'), 'fsharp');
+    assert.equal(detectLanguage('App.kt'), 'kotlin');
+    assert.equal(detectLanguage('build.kts'), 'kotlin');
+    assert.equal(detectLanguage('main.swift'), 'swift');
+    assert.equal(detectLanguage('main.dart'), 'dart');
+    assert.equal(detectLanguage('x.lua'), 'lua');
+    assert.equal(detectLanguage('x.pl'), 'perl');
+    assert.equal(detectLanguage('analysis.R'), 'r');
+    assert.equal(detectLanguage('Main.hs'), 'haskell');
+    assert.equal(detectLanguage('x.exs'), 'elixir');
+    assert.equal(detectLanguage('x.ex'), 'elixir');
+    assert.equal(detectLanguage('x.erl'), 'erlang');
+    assert.equal(detectLanguage('x.jl'), 'julia');
+    assert.equal(detectLanguage('x.zig'), 'zig');
+    assert.equal(detectLanguage('schema.sql'), 'sql');
+    assert.equal(detectLanguage('x.clj'), 'clojure');
+    assert.equal(detectLanguage('x.groovy'), 'groovy');
+    assert.equal(detectLanguage('x.ml'), 'ocaml');
+    assert.equal(detectLanguage('x.nim'), 'nim');
+    assert.equal(detectLanguage('x.cr'), 'crystal');
+    assert.equal(detectLanguage('x.f90'), 'fortran');
+    assert.equal(detectLanguage('x.FOR'), 'fortran');
+    assert.equal(detectLanguage('x.ps1'), 'powershell');
+    assert.equal(detectLanguage('x.rkt'), 'racket');
+    assert.equal(detectLanguage('x.prolog'), 'prolog');
+    assert.equal(detectLanguage('x.P'), 'prolog');
+  });
+
+  test('no extension belongs to two languages', () => {
+    const seen = new Map();
+    for (const l of LANGUAGES) {
+      for (const e of l.extensions) {
+        assert.equal(e, e.toLowerCase(), `${l.id}: ${e} must be lowercase (ext() lowercases the file name)`);
+        assert.ok(!seen.has(e), `${e} is in ${l.id} and ${seen.get(e)}`);
+        seen.set(e, l.id);
+      }
+    }
+  });
+
   test('a header is C++ only when the project has C++ sources', () => {
     assert.equal(detectLanguage('util.h'), 'c');
     assert.equal(detectLanguage('util.h', ['main.cpp']), 'cpp');
@@ -42,9 +83,9 @@ describe('detectLanguage', () => {
 
 describe('planRun', () => {
   test('every language has a plan, an image and a probe', () => {
-    assert.equal(LANGUAGES.length, 11);
+    assert.equal(LANGUAGES.length, 34);
     for (const l of LANGUAGES) {
-      assert.match(l.image, /^[\w.-]+:[\w.-]+$/, l.id);
+      assert.match(l.image, /^[\w./-]+:[\w.-]+$/, l.id);
       const plan = planRun(l.id, `main${l.extensions[0]}`, [`main${l.extensions[0]}`]);
       assert.ok(plan.steps.length >= 1 && plan.steps.at(-1).label === 'run', l.id);
       assert.equal(plan.image, l.image);
@@ -122,6 +163,50 @@ describe('planRun', () => {
   test('bash, php and node run the entry with args after it', () => {
     assert.deepEqual(cmds(planRun('bash', 'run.sh', [], ['x y'])), [['bash', 'run.sh', 'x y']]);
     assert.deepEqual(cmds(planRun('php', 'index.php', [])), [['php', 'index.php']]);
+  });
+
+  test('dotnet builds one file offline (no apphost, AOT or NuGet source) and runs it with --no-build', () => {
+    const [build, run] = planRun('csharp', 'Program.cs', ['Program.cs'], ['a', 'b']).steps;
+    assert.deepEqual(build.cmd.slice(0, 2), ['dotnet', 'build']);
+    assert.ok(build.cmd.includes('-p:RestoreSources=/usr/share/dotnet/packs') && build.cmd.includes('-p:UseAppHost=false'));
+    assert.equal(build.timeoutMs, 60_000);
+    assert.deepEqual(run.cmd.slice(0, 3), ['dotnet', 'run', '--no-build']);
+    assert.deepEqual(run.cmd.slice(-3), ['Program.cs', 'a', 'b']);
+  });
+
+  test('fsharp runs a .fsx script with fsi and the arguments after it', () => {
+    assert.deepEqual(cmds(planRun('fsharp', 'x.fsx', [], ['a'])), [['dotnet', 'fsi', '--nologo', 'x.fsx', 'a']]);
+  });
+
+  test('kotlin compiles every .kt file into main.jar and runs it; a .kts script runs in one step', () => {
+    const jar = planRun('kotlin', 'App.kt', ['App.kt', 'Util.kt', 'notes.txt']);
+    assert.deepEqual(jar.steps[0].cmd, ['kotlinc', 'App.kt', 'Util.kt', '-include-runtime', '-d', 'main.jar']);
+    assert.deepEqual(jar.steps[1].cmd.slice(-2), ['-jar', 'main.jar']);
+    assert.deepEqual(jar.env, { JAVA_OPTS: '-Djansi.tmpdir=/work/.tmp' });
+    assert.deepEqual(cmds(planRun('kotlin', 'build.kts', [])), [['kotlinc', '-script', 'build.kts']]);
+  });
+
+  test('swift, zig, nim, crystal, haskell and fortran compile the entry to ./main and run it', () => {
+    for (const [id, entry] of [['swift', 'main.swift'], ['zig', 'main.zig'], ['nim', 'main.nim'], ['crystal', 'main.cr'], ['haskell', 'Main.hs'], ['fortran', 'main.f90']]) {
+      const plan = planRun(id, entry, [entry], ['x']);
+      assert.equal(plan.steps.length, 2, id);
+      assert.deepEqual(plan.steps[1].cmd, ['./main', 'x'], id);
+      assert.ok(plan.steps[0].cmd.some((a) => a === 'main' || a === '-femit-bin=main' || a === '-o:main'), id);
+    }
+  });
+
+  test('erlang runs through escript, sql through python3 and sqlite on the entry file, ocaml with OPAMROOT set', () => {
+    assert.deepEqual(cmds(planRun('erlang', 'main.erl', [], ['a'])), [['escript', 'main.erl', 'a']]);
+    const sql = planRun('sql', 'q.sql', []);
+    assert.deepEqual(sql.steps[0].cmd.slice(0, 2), ['python3', '-c']);
+    assert.match(sql.steps[0].cmd[2], /sqlite3\.complete_statement/);
+    assert.deepEqual(sql.steps[0].cmd.slice(3), ['q.sql']);
+    assert.deepEqual(planRun('ocaml', 'main.ml', []).env, { OPAMROOT: '/home/opam/.opam' });
+  });
+
+  test('a Prolog program is run as a script and so is a babashka (Clojure) file', () => {
+    assert.deepEqual(cmds(planRun('prolog', 'main.prolog', [])), [['swipl', '-q', 'main.prolog']]);
+    assert.deepEqual(cmds(planRun('clojure', 'core.clj', [])), [['bb', 'core.clj']]);
   });
 
   test('a Map of files is accepted and only project paths reach the command line', () => {
@@ -228,7 +313,7 @@ function spawnStep(step, cwd, env, stdin) {
 }
 
 describe('matrix: every installed toolchain', () => {
-  for (const lang of LANGUAGES) {
+  for (const lang of LANGUAGES.filter((l) => CASES[l.id])) {
     const c = CASES[lang.id];
     test(`${lang.name}`, { skip: !available[lang.id] && `${lang.name} toolchain not installed` }, async () => {
       const file = { [c.entry]: c.hello };

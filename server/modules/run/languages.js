@@ -20,6 +20,29 @@ const sourcesFor = (entry, files, exts) => [...new Set([entry, ...files.filter((
 // Ruby: $stdout unbuffered so prompts show; $0 is set so `if __FILE__ == $0` guards still hold.
 const RUBY_BOOT = '$stdout.sync = true; $0 = f = File.expand_path(ARGV.shift); load f';
 
+// Toolchain helpers. Every image runs as uid 65534 with HOME = the workdir, so caches and build output go there.
+const DOTNET_IMAGE = 'mcr.microsoft.com/dotnet/sdk:10.0';
+const DOTNET_ENV = { DOTNET_NOLOGO: '1', DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1', MSBUILDDISABLENODEREUSE: '1' };
+// Offline: no apphost or AOT packs, and a restore source with no packages, so NuGet never reaches the network.
+const DOTNET_OFFLINE = ['-p:UseAppHost=false', '-p:PublishAot=false', '-p:NuGetAudit=false', '-p:RestoreSources=/usr/share/dotnet/packs', '-p:UseSharedCompilation=false'];
+const KOTLIN_ENV = { JAVA_OPTS: '-Djansi.tmpdir=/work/.tmp' }; // kotlinc loads a native lib from java.io.tmpdir, a noexec tmpfs in docker
+// SQLite via python3: statements are split at each ';' that completes one, and every statement that returns columns prints a
+// header line and then one tab-separated line per row. Runs from argv, so the entry path is never shell-parsed.
+const SQL_RUN = [
+  'import sqlite3, sys',
+  'db = sqlite3.connect(":memory:")',
+  'buf = ""',
+  'for ch in open(sys.argv[1]).read():',
+  '    buf += ch',
+  '    if ch == ";" and sqlite3.complete_statement(buf):',
+  '        cur = db.execute(buf)',
+  '        buf = ""',
+  '        if cur.description:',
+  '            print("\\t".join(d[0] for d in cur.description))',
+  '            for row in cur: print("\\t".join("NULL" if v is None else str(v) for v in row))',
+  'if buf.strip(): db.execute(buf)',
+].join('\n');
+
 export const LANGUAGES = [
   {
     id: 'python', name: 'Python', extensions: ['.py'], image: 'python:3.12-slim', probe: ['python3', '--version'],
@@ -109,6 +132,161 @@ export const LANGUAGES = [
   {
     id: 'bash', name: 'Bash', extensions: ['.sh', '.bash'], image: 'bash:5', probe: ['bash', '--version'],
     plan: (entry, _files, args) => ({ steps: [step('run', ['bash', entry, ...args], RUN_MS, RUN_MB)], env: {} }),
+  },
+  {
+    id: 'csharp', name: 'C#', extensions: ['.cs'], image: DOTNET_IMAGE, probe: ['dotnet', '--version'],
+    // One file, no project: `dotnet build` and `dotnet run --no-build` treat it as a file-based app.
+    plan: (entry, _files, args) => ({
+      steps: [
+        step('compile', ['dotnet', 'build', ...DOTNET_OFFLINE, entry], SLOW_COMPILE_MS),
+        step('run', ['dotnet', 'run', '--no-build', ...DOTNET_OFFLINE, entry, ...args], RUN_MS, RUN_MB),
+      ],
+      env: DOTNET_ENV,
+    }),
+  },
+  {
+    id: 'fsharp', name: 'F#', extensions: ['.fsx'], image: DOTNET_IMAGE, probe: ['dotnet', '--version'],
+    // Scripts only: fsi runs a .fsx top to bottom. A compiled .fs needs fsc with explicit references, which is not offline-friendly.
+    plan: (entry, _files, args) => ({ steps: [step('run', ['dotnet', 'fsi', '--nologo', entry, ...args], RUN_MS, RUN_MB)], env: DOTNET_ENV }),
+  },
+  {
+    id: 'kotlin', name: 'Kotlin', extensions: ['.kt', '.kts'], image: 'danysk/kotlin:2.3.0-jdk22', probe: ['kotlinc', '-version'],
+    plan: (entry, files, args) => (ext(entry) === '.kts'
+      // A script compiles and runs in one step, so it gets the compile limit.
+      ? { steps: [step('run', ['kotlinc', '-script', entry, ...args], SLOW_COMPILE_MS)], env: KOTLIN_ENV }
+      : {
+        steps: [
+          step('compile', ['kotlinc', ...sourcesFor(entry, files, ['.kt']), '-include-runtime', '-d', 'main.jar'], SLOW_COMPILE_MS),
+          step('run', ['java', '-Xmx256m', '-XX:+UseSerialGC', '-jar', 'main.jar', ...args], RUN_MS),
+        ],
+        env: KOTLIN_ENV,
+      }),
+  },
+  {
+    id: 'swift', name: 'Swift', extensions: ['.swift'], image: 'swift:6.0', probe: ['swiftc', '--version'],
+    plan: (entry, files, args) => ({
+      steps: [
+        step('compile', ['swiftc', '-O', ...sourcesFor(entry, files, ['.swift']), '-o', 'main'], SLOW_COMPILE_MS),
+        step('run', ['./main', ...args], RUN_MS, RUN_MB),
+      ],
+      env: {},
+    }),
+  },
+  {
+    id: 'dart', name: 'Dart', extensions: ['.dart'], image: 'dart:3.9', probe: ['dart', '--version'],
+    plan: (entry, _files, args) => ({ steps: [step('run', ['dart', 'run', entry, ...args], RUN_MS, RUN_MB)], env: { DART_SUPPRESS_ANALYTICS: 'true' } }),
+  },
+  {
+    id: 'lua', name: 'Lua', extensions: ['.lua'], image: 'nickblah/lua:5.4.9-alpine3.23', probe: ['lua', '-v'],
+    plan: (entry, _files, args) => ({ steps: [step('run', ['lua', entry, ...args], RUN_MS, RUN_MB)], env: {} }),
+  },
+  {
+    id: 'perl', name: 'Perl', extensions: ['.pl'], image: 'perl:5-slim', probe: ['perl', '--version'],
+    plan: (entry, _files, args) => ({ steps: [step('run', ['perl', entry, ...args], RUN_MS, RUN_MB)], env: {} }),
+  },
+  {
+    // ext() lowercases, so R's '.R' is the same extension as '.r'.
+    id: 'r', name: 'R', extensions: ['.r'], image: 'r-base:4.5.2', probe: ['Rscript', '--version'],
+    plan: (entry, _files, args) => ({ steps: [step('run', ['Rscript', entry, ...args], RUN_MS, RUN_MB)], env: {} }),
+  },
+  {
+    id: 'haskell', name: 'Haskell', extensions: ['.hs'], image: 'haskell:9.12-slim-bookworm', probe: ['ghc', '--version'],
+    plan: (entry, _files, args) => ({
+      steps: [
+        step('compile', ['ghc', '-O0', '-outputdir', 'build', '-o', 'main', entry], COMPILE_MS),
+        step('run', ['./main', ...args], RUN_MS, RUN_MB),
+      ],
+      env: {},
+    }),
+  },
+  {
+    id: 'elixir', name: 'Elixir', extensions: ['.ex', '.exs'], image: 'elixir:1.19-slim', probe: ['elixir', '--version'],
+    plan: (entry, _files, args) => ({ steps: [step('run', ['elixir', entry, ...args], RUN_MS, RUN_MB)], env: {} }),
+  },
+  {
+    // escript compiles the file in memory and calls main/1 with the arguments as a list of strings.
+    id: 'erlang', name: 'Erlang', extensions: ['.erl'], image: 'erlang:28-slim',
+    probe: ['erl', '-noshell', '-eval', 'io:format("OTP ~s~n", [erlang:system_info(otp_release)]), halt().'],
+    plan: (entry, _files, args) => ({ steps: [step('run', ['escript', entry, ...args], RUN_MS, RUN_MB)], env: {} }),
+  },
+  {
+    id: 'julia', name: 'Julia', extensions: ['.jl'], image: 'julia:1.11', probe: ['julia', '--version'],
+    plan: (entry, _files, args) => ({ steps: [step('run', ['julia', '--startup-file=no', entry, ...args], RUN_MS, RUN_MB)], env: {} }),
+  },
+  {
+    id: 'zig', name: 'Zig', extensions: ['.zig'], image: 'kassany/alpine-ziglang:0.16.0', probe: ['zig', 'version'],
+    plan: (entry, _files, args) => ({
+      steps: [
+        step('compile', ['zig', 'build-exe', entry, '-femit-bin=main'], COMPILE_MS, 1024),
+        step('run', ['./main', ...args], RUN_MS, RUN_MB),
+      ],
+      env: {},
+    }),
+  },
+  {
+    id: 'sql', name: 'SQL (SQLite)', extensions: ['.sql'], image: 'python:3.12-slim',
+    probe: ['python3', '-c', 'import sqlite3; print(sqlite3.sqlite_version)'],
+    plan: (entry, _files, args) => ({ steps: [step('run', ['python3', '-c', SQL_RUN, entry, ...args], RUN_MS, RUN_MB)], env: {} }),
+  },
+  {
+    // babashka is a native Clojure interpreter. The official clojure image keeps its JVM jars under /root, which the sandbox
+    // user cannot enter, so the JVM tools cannot run offline there.
+    id: 'clojure', name: 'Clojure (babashka)', extensions: ['.clj'], image: 'babashka/babashka:1.13.232', probe: ['bb', '--version'],
+    plan: (entry, _files, args) => ({ steps: [step('run', ['bb', entry, ...args], RUN_MS, RUN_MB)], env: {} }),
+  },
+  {
+    id: 'groovy', name: 'Groovy', extensions: ['.groovy'], image: 'groovy:4-jdk21', probe: ['groovy', '--version'],
+    plan: (entry, _files, args) => ({ steps: [step('run', ['groovy', entry, ...args], RUN_MS, RUN_MB)], env: {} }),
+  },
+  {
+    // The image entrypoint is `opam exec --`, which needs an opam root. The image's root is read-only under the sandbox HOME.
+    id: 'ocaml', name: 'OCaml', extensions: ['.ml'], image: 'ocaml/opam:debian-12-ocaml-5.2', probe: ['ocaml', '-version'],
+    plan: (entry, _files, args) => ({ steps: [step('run', ['ocaml', entry, ...args], RUN_MS, RUN_MB)], env: { OPAMROOT: '/home/opam/.opam' } }),
+  },
+  {
+    id: 'nim', name: 'Nim', extensions: ['.nim'], image: 'nimlang/nim:2.2.6', probe: ['nim', '--version'],
+    plan: (entry, _files, args) => ({
+      steps: [
+        step('compile', ['nim', 'c', '--hints:off', '--nimcache:build', '-o:main', entry], COMPILE_MS, 1024),
+        step('run', ['./main', ...args], RUN_MS, RUN_MB),
+      ],
+      env: {},
+    }),
+  },
+  {
+    id: 'crystal', name: 'Crystal', extensions: ['.cr'], image: 'crystallang/crystal:1.13', probe: ['crystal', 'version'],
+    plan: (entry, _files, args) => ({
+      steps: [
+        step('compile', ['crystal', 'build', entry, '-o', 'main'], SLOW_COMPILE_MS, 1024),
+        step('run', ['./main', ...args], RUN_MS, RUN_MB),
+      ],
+      env: {},
+    }),
+  },
+  {
+    // One file per program: gfortran needs modules compiled before their users, so other files are not built.
+    id: 'fortran', name: 'Fortran', extensions: ['.f90', '.f95', '.f03', '.f08', '.f', '.for'], image: 'gcc:14', probe: ['gfortran', '--version'],
+    plan: (entry, _files, args) => ({
+      steps: [
+        step('compile', ['gfortran', '-O1', '-Wall', '-o', 'main', entry], COMPILE_MS, 1024),
+        step('run', ['./main', ...args], RUN_MS, RUN_MB),
+      ],
+      env: {},
+    }),
+  },
+  {
+    id: 'powershell', name: 'PowerShell', extensions: ['.ps1'], image: 'mcr.microsoft.com/powershell:lts-7.4-debian-12', probe: ['pwsh', '--version'],
+    plan: (entry, _files, args) => ({ steps: [step('run', ['pwsh', '-NoProfile', '-NonInteractive', '-File', entry, ...args], RUN_MS, RUN_MB)], env: {} }),
+  },
+  {
+    id: 'racket', name: 'Racket', extensions: ['.rkt'], image: 'racket/racket:8.14-full', probe: ['racket', '--version'],
+    plan: (entry, _files, args) => ({ steps: [step('run', ['racket', entry, ...args], RUN_MS, RUN_MB)], env: {} }),
+  },
+  {
+    // A program ends with `:- initialization(main, main).`, so swipl runs main/0 and exits instead of waiting at a toplevel.
+    // '.P' is listed as '.p' because ext() lowercases.
+    id: 'prolog', name: 'Prolog', extensions: ['.prolog', '.p'], image: 'swipl:10.0.0', probe: ['swipl', '--version'],
+    plan: (entry, _files, args) => ({ steps: [step('run', ['swipl', '-q', entry, ...args], RUN_MS, RUN_MB)], env: {} }),
   },
 ];
 

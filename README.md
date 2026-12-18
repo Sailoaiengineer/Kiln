@@ -1,6 +1,6 @@
 # Kiln
 
-Kiln is a collaborative workspace for small game and 3D teams. You code together with live cursors, run code in 11 languages, chat in channels and threads, share one AI assistant that everyone can see, and build 3D scenes together, all in one project.
+Kiln is a collaborative workspace for small game and 3D teams. You code together with live cursors, run code in 34 languages, chat in channels and threads, share one AI assistant that everyone can see, and build 3D scenes together, all in one project.
 
 **This is v3:** GitHub sync, a desktop app for Mac, Windows and Linux, teams of up to 50 per project, a shared AI that can propose file edits, and a more capable 3D modeler, on top of the v2 server with accounts, a database and realtime sync.
 
@@ -16,7 +16,7 @@ Kiln is a collaborative workspace for small game and 3D teams. You code together
 - **Accounts:** email and password sign-up. GitHub and Google sign-in turn on when you set their OAuth keys.
 - **Projects and roles:** Owner, Admin, Editor and Viewer. Invite links carry a role. Viewers can read but not edit.
 - **Live co-editing:** files sync through Yjs, so everyone sees each other's cursors and edits as they type.
-- **Run code:** Python, JavaScript, TypeScript, Rust, C, C++, Go, Java, Ruby, PHP and Bash. Press Ctrl+Enter (Cmd+Enter on Mac) or click Run. Compiler errors show up as red squiggles and in the Problems tab.
+- **Run code:** Python, JavaScript, TypeScript, Rust, C, C++, Go, Java, Ruby, PHP, Bash, C#, F#, Kotlin, Swift, Dart, Lua, Perl, R, Haskell, Elixir, Erlang, Julia, Zig, SQL, Clojure, Groovy, OCaml, Nim, Crystal, Fortran, PowerShell, Racket and Prolog. Press Ctrl+Enter (Cmd+Enter on Mac) or click Run. Compiler errors show up as red squiggles and in the Problems tab for the first eleven; the other languages show their output. The language list and each entry-file rule are in [docs/DEPLOY.md](docs/DEPLOY.md#languages-and-entry-files).
 - **Terminal:** a restricted Kiln shell in dev mode, or a real shell inside the container in docker mode.
 - **Live preview:** `index.html` and everything it loads, served from a sandboxed origin with the page console forwarded to Kiln.
 - **Chat:** channels, threads, DMs, @mentions, edits, unread badges.
@@ -28,7 +28,7 @@ Kiln is a collaborative workspace for small game and 3D teams. You code together
 - **GitHub sync:** connect GitHub with a fine-grained personal access token (or OAuth when `GITHUB_CLIENT_ID` is set), import a repo as a new project or link an existing one, see changed files with a side-by-side diff, commit and push, and pull with a three-way merge. Conflicts are written with `<<<<<<< Kiln` / `>>>>>>> GitHub` markers. Text files only; binaries and files over 1 MB are skipped and listed.
 - **Desktop app** (`desktop/`, Electron): runs Kiln locally with the server built in (your data stays on your computer), or connects to a team server. Opens `kiln://invite/...` links. See [docs/DESKTOP.md](docs/DESKTOP.md).
 - **Teams of 50:** member cap (`KILN_MAX_MEMBERS`), per-user and per-IP rate limits, login lockout, WebSocket heartbeats, backpressure and frame limits, batched cursor updates. The load test (`cd server && npm run test:load`) runs 50 members typing, chatting, dragging 3D objects and moving cursors at once; results in [docs/LOAD-TEST.md](docs/LOAD-TEST.md).
-- **Production:** the Docker sandbox is now tested end to end in all 11 languages, with a real terminal inside a container. `Dockerfile` and `docker-compose.yml` deploy the server; read [docs/DEPLOY.md](docs/DEPLOY.md) first. A security review and its fixes are in [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md).
+- **Production:** the Docker sandbox is tested end to end in all 34 languages, with a real terminal inside a container. `Dockerfile` and `docker-compose.yml` deploy the server; read [docs/DEPLOY.md](docs/DEPLOY.md) first. A security review and its fixes are in [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md).
 - **Shared AI:** answers stream in as they're written, you can attach up to 5 files as context, and the AI can propose file edits that show up as diff cards any Editor can apply or reject. Billing stays exact even when someone presses Stop.
 - **3D modeler:** multi-select (Shift-click), duplicate (Ctrl+D), grid and angle snapping, keyboard shortcuts, front/right/top and orthographic views, drop to ground, import OBJ/STL/glTF into the asset library, export the scene as GLB, OBJ or STL.
 
@@ -72,7 +72,7 @@ Desktop app in dev: `npm run build && (cd desktop && npm install) && npm run des
 
 ## How code runs (read before deploying)
 
-- **`docker` (production):** every run gets its own container with no network, a read-only root filesystem, and memory, CPU, process and file-size limits. Pull the images first: `python:3.12-slim node:22-slim rust:1-slim gcc:14 golang:1.24 eclipse-temurin:21 ruby:3.3-slim php:8.3-cli bash:5`.
+- **`docker` (production):** every run gets its own container with no network, a read-only root filesystem, and memory, CPU, process and file-size limits. Pull the images first with `scripts/pull-images.sh` (about 32 GB on disk; the list is in the script).
 - **`process` (dev only):** runs the host's toolchains with resource limits, and as the `nobody` user when the server runs as root. It does **not** isolate the filesystem or network, so only use it on your own machine. The server listens on localhost by default for this reason, and warns if you expose it.
 - When the server runs as root in process mode, the `nobody` user must be able to enter every folder above `KILN_DATA`. If it can't, the server prints a warning at startup naming the folder.
 
