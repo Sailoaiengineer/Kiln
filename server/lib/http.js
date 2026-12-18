@@ -37,6 +37,7 @@ export function createRouter() {
     writes: createLimiter({ windowMs: MINUTE, max: config.rateLimit.writesPerMin }),
   });
   // opts.limit: { windowMs, max, key: 'ip' | 'user' } adds a per-route limiter. A number is the body size limit for that route.
+  // opts.check({ params, user }) runs before the body is read, so a request it throws for never buffers its body.
   const add = (method) => (path, handler, opts = {}) => {
     const keys = [];
     const re = new RegExp('^' + path.replace(/\/:(\w+)(\*)?/g, (_, k, star) => { keys.push(k); return star ? '/(.*)' : '/([^/]+)'; }) + '/?$');
@@ -70,6 +71,7 @@ export function createRouter() {
       if (!user && !route.opts.public) throw new HttpError(401, 'Sign in required');
       if (user && WRITE.has(req.method)) takeOrThrow(res, limitsOf(ctx.config).writes, user.id);
       if (route.rate) takeOrThrow(res, route.rate.limiter, route.rate.key === 'user' && user ? user.id : clientIp(req, ctx.config));
+      if (route.opts.check) route.opts.check({ params, user }); // throws before the body is read (e.g. a 20 MB upload by a non-member)
       const limit = typeof route.opts.limit === 'number' ? route.opts.limit : MAX_BODY;
       const body = route.opts.raw ? await readRaw(req, limit) : await readJson(req, limit);
       const out = await route.handler({ req, res, params, query: Object.fromEntries(url.searchParams), body, user, ctx });

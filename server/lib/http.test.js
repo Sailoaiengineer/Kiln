@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createRouter, clientIp, send } from './http.js';
+import { createRouter, clientIp, send, HttpError } from './http.js';
 import { loadConfig } from './config.js';
 
 // A bare router on a real socket: routes below are registered per test, `x-user` header stands in for auth.
@@ -73,6 +73,22 @@ test('__proto__ keys in a JSON body are dropped, so nothing merged later can pol
     assert.equal(out.proto, true);
     assert.equal({}.polluted, undefined);
     assert.equal(Object.hasOwn(out.body, '__proto__'), false);
+  } finally { await s.close(); }
+});
+
+test('opts.check refuses before the body is read: the answer arrives while the body is still unsent', { timeout: 5000 }, async () => {
+  let handled = false;
+  const s = await serve({}, (r) => r.post('/api/up', () => { handled = true; return { ok: true }; },
+    { raw: true, limit: 20 * 1024 * 1024, check: () => { throw new HttpError(404, 'Project not found'); } }));
+  try {
+    const status = await new Promise((resolve, reject) => {
+      const req = request(`${s.base}/api/up`, { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'content-length': 20 * 1024 * 1024, 'x-user': 'u1' } });
+      req.on('error', reject);
+      req.on('response', (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+      req.write(Buffer.alloc(1024)); // 20 MB promised, 1 KB sent and never finished
+    });
+    assert.equal(status, 404);
+    assert.equal(handled, false);
   } finally { await s.close(); }
 });
 
