@@ -343,3 +343,17 @@ test('a grant stops working once grantee and key owner no longer share a project
     assert.equal(s.t.ctx.services.ai.sourcesFor(s.owner.user.id).length, 1, 'the owner keeps their own key');
   } finally { await s.close(); }
 });
+
+test('a non-stream call that times out stays charged at its worst case; a provider refusal is not charged', async () => {
+  const s = await setup();
+  try {
+    const key = await s.addKey();
+    const body = { sourceId: key.id, model: 'claude-opus-5-5', messages: [{ role: 'user', content: 'hi' }], maxTokens: 4096 };
+    s.t.ctx.fetch = async () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); };
+    assert.equal((await s.chat(s.owner.token, body)).status, 502);
+    assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM ai_usage WHERE cost_microusd > 0').get().n, 1, 'the provider may have run it, so the reservation stays');
+    s.t.ctx.fetch = fakeFetch(() => ({ status: 400, body: { error: { message: 'bad request' } } })).f;
+    assert.equal((await s.chat(s.owner.token, body)).status, 502);
+    assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM ai_usage').get().n, 1, 'a refused request is not billed');
+  } finally { await s.close(); }
+});

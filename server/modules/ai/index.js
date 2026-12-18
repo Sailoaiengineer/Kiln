@@ -275,7 +275,8 @@ export default {
       try {
         out = await complete({ provider: src.provider, key: box.open(src.enc_key), model, system, messages, maxTokens, fetch: ctx.fetch ?? globalThis.fetch });
       } catch (e) {
-        db.prepare('DELETE FROM ai_usage WHERE id = ?').run(usageId);
+        // Only a provider refusal (4xx) is free. A timeout or dropped connection may still have run the call, so the reservation stays.
+        if (e.notBilled) db.prepare('DELETE FROM ai_usage WHERE id = ?').run(usageId);
         throw e;
       }
       // Provider omitted usage: bill the worst case rather than nothing.

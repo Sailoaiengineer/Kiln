@@ -165,8 +165,11 @@ export function sseParser() {
 }
 
 // Never echoes the provider's body or the key. 401 is 502 to our client so it isn't mistaken for a Kiln sign-in failure.
+// notBilled: a 4xx means the provider refused the request, so nothing was run or charged.
 function failure(name, status) {
-  if (status === 401) return new HttpError(502, `The key was rejected by ${name}. Check it in AI settings.`);
-  if (status === 429) return new HttpError(429, `${name} is rate limiting this key. Try again in a minute.`);
-  return new HttpError(502, `${name} returned HTTP ${status}`);
+  const e = status === 401 ? new HttpError(502, `The key was rejected by ${name}. Check it in AI settings.`)
+    : status === 429 ? new HttpError(429, `${name} is rate limiting this key. Try again in a minute.`)
+      : new HttpError(502, `${name} returned HTTP ${status}`);
+  e.notBilled = status >= 400 && status < 500;
+  return e;
 }
