@@ -2,7 +2,7 @@
 
 Kiln is a collaborative workspace for small game and 3D teams. You code together with live cursors, run code in 11 languages, chat in channels and threads, share one AI assistant that everyone can see, and build 3D scenes together, all in one project.
 
-**This is v2:** a real Node server with accounts, a database and realtime sync. The v1 clickable prototype lives on in the UI.
+**This is v3:** GitHub sync, a desktop app for Mac, Windows and Linux, teams of up to 50 per project, a shared AI that can propose file edits, and a more capable 3D modeler, on top of the v2 server with accounts, a database and realtime sync.
 
 ![Code, run output and the chat panel](docs/run.png)
 ![3D modeler beside the code, synced live between two browsers](docs/modeler.png)
@@ -21,6 +21,15 @@ Kiln is a collaborative workspace for small game and 3D teams. You code together
 - **Shared AI:** members connect their own provider **API key** and grant teammates access with a monthly cap. Kiln refuses a request before it reaches the provider if the cap would be exceeded. Keys are encrypted at rest and never sent back to any browser.
 - **3D co-editing:** primitives, move/rotate/scale, materials, undo, a GLB asset library, and live selection locks so two people don't drag the same object.
 
+## New in v3
+
+- **GitHub sync:** connect GitHub with a fine-grained personal access token (or OAuth when `GITHUB_CLIENT_ID` is set), import a repo as a new project or link an existing one, see changed files with a side-by-side diff, commit and push, and pull with a three-way merge. Conflicts are written with `<<<<<<< Kiln` / `>>>>>>> GitHub` markers. Text files only; binaries and files over 1 MB are skipped and listed.
+- **Desktop app** (`desktop/`, Electron): runs Kiln locally with the server built in (your data stays on your computer), or connects to a team server. Opens `kiln://invite/...` links. See [docs/DESKTOP.md](docs/DESKTOP.md).
+- **Teams of 50:** member cap (`KILN_MAX_MEMBERS`), per-user and per-IP rate limits, login lockout, WebSocket heartbeats, backpressure and frame limits, batched cursor updates. The load test (`cd server && npm run test:load`) runs 50 members typing, chatting, dragging 3D objects and moving cursors at once; results in [docs/LOAD-TEST.md](docs/LOAD-TEST.md).
+- **Production:** the Docker sandbox is now tested end to end in all 11 languages, with a real terminal inside a container. `Dockerfile` and `docker-compose.yml` deploy the server; read [docs/DEPLOY.md](docs/DEPLOY.md) first. A security review and its fixes are in [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md).
+- **Shared AI:** answers stream in as they're written, you can attach up to 5 files as context, and the AI can propose file edits that show up as diff cards any Editor can apply or reject. Billing stays exact even when someone presses Stop.
+- **3D modeler:** multi-select (Shift-click), duplicate (Ctrl+D), grid and angle snapping, keyboard shortcuts, front/right/top and orthographic views, drop to ground, import OBJ/STL/glTF into the asset library, export the scene as GLB, OBJ or STL.
+
 ## Shared AI and provider terms
 
 Teams share AI through **API keys**, never through someone's personal subscription. Consumer plans such as Claude Pro or ChatGPT Plus are licensed to one person, so Kiln has no way to connect one.
@@ -37,7 +46,9 @@ npm run server       # http://localhost:8787 serves the app, API and realtime sy
 
 For UI work with hot reload, run `npm run server` in one terminal and `npm run dev` (http://localhost:5173) in another. Vite forwards API and WebSocket traffic to the server.
 
-Tests: `npm test` (client) and `cd server && npm test` (server, about 5 minutes because it compiles and runs real programs in every language).
+Tests: `npm test` (client), `cd server && npm test` (server, several minutes because it compiles and runs real programs in every language), `npm run test:desktop` (desktop app) and `cd server && npm run test:load` (load test, not part of `npm test`).
+
+Desktop app in dev: `npm run build && (cd desktop && npm install) && npm run desktop`.
 
 ## Configuration
 
@@ -51,7 +62,10 @@ Tests: `npm test` (client) and `cd server && npm test` (server, about 5 minutes 
 | `KILN_PUBLIC_URL` | `http://localhost:5173` | Public URL, used in invite links and OAuth redirects |
 | `KILN_SECRET_KEY` | generated in dev | 64 hex characters (32 bytes) that encrypt saved API keys. **Required in production.** Generate one with `openssl rand -hex 32` |
 | `KILN_SANDBOX` | `process` (dev), `docker` (production) | How user code runs, see below |
-| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | | Turns on GitHub sign-in |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | | Turns on GitHub sign-in and "Connect with GitHub" for repo sync |
+| `KILN_MAX_MEMBERS` | `50` | Members allowed per project |
+| `KILN_TRUST_PROXY` | off | Set to `1` behind a reverse proxy so rate limits use the real client IP |
+| `KILN_DOCKER_RUNTIME` | | Optional container runtime for code runs, such as `runsc` (gVisor) |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | | Turns on Google sign-in |
 
 ## How code runs (read before deploying)
@@ -64,20 +78,24 @@ Tests: `npm test` (client) and `cd server && npm test` (server, about 5 minutes 
 
 | Path | What it does |
 | --- | --- |
-| `server/` | Node server: `lib/` (config, db, HTTP, WebSocket hub), `modules/` (auth, projects, sync, chat, ai, run, scene) |
+| `server/` | Node server: `lib/` (config, db, HTTP, WebSocket hub), `modules/` (auth, projects, sync, chat, ai, run, scene, github), `test/load/` (50-user load test) |
 | `src/main.js` | App shell, routing and every screen |
 | `src/editor.js` | Monaco setup and the Kiln theme |
 | `src/sync/` | Yjs client and the Monaco binding |
 | `src/run/` | Run panel, terminal, problems and live preview |
 | `src/chat/` | Chat store, channel list, messages, threads, composer |
 | `src/scene/` | 3D scene sync, presence and locks, asset library |
-| `src/modeler.js` | Three.js viewport, primitives, gizmos, materials, GLB export |
-| `docs/V2-ARCHITECTURE.md` | Server and realtime contracts |
+| `src/modeler.js` | Three.js viewport, primitives, gizmos, multi-select, snapping, views, shortcuts |
+| `src/scm/` | Source control page and GitHub import dialog |
+| `src/ai/` | Shared AI panel, streaming, markdown, file edit proposals |
+| `desktop/` | Electron desktop app and installer config |
+| `docs/V2-ARCHITECTURE.md`, `docs/V3-PLAN.md` | Server, realtime and v3 contracts |
 
 ## Roadmap
 
-- **v2 (this):** real backend, live code and 3D co-editing, run code, chat, shared AI gateway.
-- **Next:** GitHub sync, voice calls, desktop app, teams up to 50.
+- **v2:** real backend, live code and 3D co-editing, run code, chat, shared AI gateway.
+- **v3 (this):** GitHub sync, desktop app, teams up to 50, production hardening, AI file edits, 3D modeler tools.
+- **Next:** voice calls, two-way terminal sync, more AI providers, signed installers.
 
 ## License
 
