@@ -43,11 +43,13 @@ export function onReconnect(fn) { onOpen.add(fn); if (connected()) fn(); return 
 export function send(msg) { const d = JSON.stringify(msg); connected() ? ws.send(d) : queue.push(d); }
 
 // request({ t: 'chat.send', ... }) -> Promise of the '.ok' reply; rejects on '.error' or after 15 s.
+// A timed-out frame still waiting in the offline queue is dropped, so it is not sent later behind a Retry.
 export function request(msg, ms = 15000) {
   const id = String(++seq);
+  const frame = JSON.stringify({ ...msg, id });
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error('Timed out')); }, ms);
+    const timer = setTimeout(() => { pending.delete(id); queue = queue.filter((d) => d !== frame); reject(new Error('Timed out')); }, ms);
     pending.set(id, { resolve, reject, timer });
-    send({ ...msg, id });
+    connected() ? ws.send(frame) : queue.push(frame);
   });
 }
