@@ -29,12 +29,15 @@ cgroup v2, rootless Docker and gVisor are **not** tested yet (see [Known limits]
    ```sh
    export DOCKER_GID=$(getent group docker | cut -d: -f3)
    ```
-4. **Language images** (about 7 GB on disk in total; gcc, golang and rust are the largest). Kiln never pulls at run time, so a
-   language whose image is missing shows as unavailable:
+4. **Language images** (about 32 GB on disk in total, uncompressed; haskell, swift, ocaml, gcc and julia are the largest).
+   Kiln never pulls at run time, so a language whose image is missing shows as unavailable:
    ```sh
    scripts/pull-images.sh
    ```
    The list lives in the script and `docker.test.js` checks it against `server/modules/run/languages.js`.
+   Most images are Docker Official Images (`library/*`) or published by the language project or Microsoft. Four are
+   community images, pinned to a tag: `danysk/kotlin` (Kotlin), `nickblah/lua` (Lua), `kassany/alpine-ziglang` (Zig) and
+   `babashka/babashka` (Clojure, run by babashka rather than the JVM; see the table below).
 
 ### The Docker socket is root on the host
 
@@ -177,13 +180,58 @@ backups work.
 Kiln ships no down-migrations. To roll back, restore the backup taken before the upgrade and start the previous image
 (keep its tag: `docker tag kiln-server:local kiln-server:previous` before you build).
 
+## Languages and entry files
+
+The entry file is the file the user runs (Run button). Each language's image is in `server/modules/run/languages.js`.
+
+| Language | Image | Entry file |
+|---|---|---|
+| Python | `python:3.12-slim` | `.py`, run with `python3 -u` |
+| JavaScript | `node:22-slim` | `.js`, `.mjs`, `.cjs` |
+| TypeScript | `node:22-slim` | `.ts`, `.mts`, run with Node's type stripping |
+| Rust | `rust:1-slim` | `.rs`, built with `rustc` |
+| C | `gcc:14` | `.c`; every `.c` file in the project is compiled together |
+| C++ | `gcc:14` | `.cpp`, `.cc`, `.cxx`; every such file compiled together (C++20) |
+| Go | `golang:1.24` | `.go`; with `go.mod` the entry's package is built, without it the folder's `.go` files |
+| Java | `eclipse-temurin:21` | `.java`; the class name is the path under `src/` (or `src/main/java/`) without `.java`, so the package must match the folder |
+| Ruby | `ruby:3.3-slim` | `.rb` |
+| PHP | `php:8.3-cli` | `.php` |
+| Bash | `bash:5` | `.sh`, `.bash` |
+| C# | `mcr.microsoft.com/dotnet/sdk:10.0` | one `.cs` file with top-level statements; built offline with `dotnet build`, no NuGet packages |
+| F# | `mcr.microsoft.com/dotnet/sdk:10.0` | one `.fsx` script run by `dotnet fsi`. A `.fs` file is not run: fsi does not execute it |
+| Kotlin | `danysk/kotlin:2.3.0-jdk22` (community) | `.kt`: every `.kt` file compiled into `main.jar`, then `java -jar`; `.kts`: a script run by `kotlinc -script` |
+| Swift | `swift:6.0` | every `.swift` file compiled together with `swiftc`; top-level code in `main.swift` |
+| Dart | `dart:3.9` | a file with `main()`, run with `dart run`; no pub packages |
+| Lua | `nickblah/lua:5.4.9-alpine3.23` (community) | `.lua`, run with `lua` |
+| Perl | `perl:5-slim` | `.pl` |
+| R | `r-base:4.5.2` | `.r` (and `.R`), run with `Rscript` |
+| Haskell | `haskell:9.12-slim-bookworm` | `.hs` with `main`, compiled with `ghc` |
+| Elixir | `elixir:1.19-slim` | `.exs` or `.ex`, run as a script |
+| Erlang | `erlang:28-slim` | `.erl` run with `escript`: the file exports `main/1`, which receives the arguments as strings |
+| Julia | `julia:1.11` | `.jl` |
+| Zig | `kassany/alpine-ziglang:0.16.0` (community) | `.zig` with `pub fn main`, built with `zig build-exe` |
+| SQL | `python:3.12-slim` | `.sql`, run by Python's sqlite3 in memory: each statement that returns columns prints a header and tab-separated rows. No stdin |
+| Clojure | `babashka/babashka:1.13.232` (community) | `.clj`, run by babashka (`bb`), a native Clojure interpreter. The JVM Clojure tools cannot run offline in the official image, so JVM-only libraries are not available |
+| Groovy | `groovy:4-jdk21` | `.groovy` script |
+| OCaml | `ocaml/opam:debian-12-ocaml-5.2` | `.ml`, run by the OCaml toplevel (`let () = ...` for top-level effects) |
+| Nim | `nimlang/nim:2.2.6` | `.nim`, built with `nim c` |
+| Crystal | `crystallang/crystal:1.13` | `.cr`, built with `crystal build` |
+| Fortran | `gcc:14` | `.f90`, `.f95`, `.f03`, `.f08`, `.f`, `.for`; one file, built with `gfortran` |
+| PowerShell | `mcr.microsoft.com/powershell:lts-7.4-debian-12` | `.ps1`, run with `pwsh -File` |
+| Racket | `racket/racket:8.14-full` | `.rkt`, run with `racket` |
+| Prolog | `swipl:10.0.0` | `.prolog` or `.p` (`.P` too); ends with `:- initialization(main, main).` so it exits after `main/0` |
+
+The Problems tab only gets parsed diagnostics for Python, JavaScript, TypeScript, Rust, C, C++, Go, Java, Ruby, PHP and Bash.
+The other languages show their compiler and runtime output as it is.
+
 ## Limits
 
 Per run (defaults in `server/modules/run/index.js` and `languages.js`):
 
-- CPU: 1 CPU. Memory: 512 MB for the run step of Python, Ruby, PHP, Bash, C, C++ and Rust; 1 GB for Node, TypeScript,
-  Java and Go, and for every compile step. No swap.
-- Time: 10 s per run step; 30 s for C and C++ compiles and 60 s for Go and Rust builds.
+- CPU: 1 CPU. Memory: 512 MB for the run step of most languages; 1 GB for Node, TypeScript, Java, Go and Kotlin, and for
+  every compile step. No swap.
+- Time: 10 s per run step; 30 s for the C, C++, Haskell, Zig, Nim and Fortran compiles and 60 s for the Go, Rust, Swift,
+  C#, Crystal and Kotlin compiles (a Kotlin script compiles and runs in one step, so it has the 60 s too).
 - Output: 1 MB per run (the run is stopped after that).
 - Files written: 50 MB per file. Processes: 64. Open files: 1024.
 - Network: none. Root filesystem: read-only. `/tmp` is a 64 MB non-executable tmpfs. Linux capabilities: none.

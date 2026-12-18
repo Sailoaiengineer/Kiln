@@ -745,7 +745,7 @@ function signinHtml() {
   const up = signMode === 'up';
   return `<div class="signin">
     <div class="art"><canvas id="embers"></canvas><div class="copy"><div class="brand" style="margin-bottom:20px"><span class="logo" style="width:32px;height:32px;border-radius:8px">${icon('flame', 18)}</span><span class="title">Kiln</span></div>
-      <h1>Code, chat and model together.</h1><p>One workspace for small game and 3D teams: live multi-cursor editing, run code in 11 languages, team chat with channels and threads, a shared AI everyone can see, and a 3D modeler you edit together.</p></div></div>
+      <h1>Code, chat and model together.</h1><p>One workspace for small game and 3D teams: live multi-cursor editing, run code in 34 languages, team chat with channels and threads, a shared AI everyone can see, and a 3D modeler you edit together.</p></div></div>
     <div class="form"><form class="box" data-form="${up ? 'signup' : 'signin'}">
       <h2>${up ? 'Create your Kiln account' : 'Sign in to Kiln'}</h2>
       ${localStorage.getItem('kiln.invite') ? `<p class="muted" style="margin:0">You’ll join the invited project after you ${up ? 'sign up' : 'sign in'}.</p>` : ''}

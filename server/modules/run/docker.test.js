@@ -259,33 +259,76 @@ describe('docker sandbox: runs', { skip: SKIP }, () => {
   });
 });
 
-// Every language whose image is pulled: hello world through the planner, the same plan the server runs.
+// Every language whose image is pulled. Each program prints "hello kiln", then reads one stdin line and prints it back.
+// The sandbox sends stdin to the step that is running, and compile steps ignore it: feedRun waits for the run step's
+// container (the one whose command is the run argv) and writes the line there. The program blocks until then, so it cannot be missed.
+async function feedRun(dataDir, cmd, write, finished) {
+  const want = JSON.stringify(cmd);
+  const label = `kiln.instance=${instanceOf(dataDir)}`;
+  while (!finished()) {
+    for (const id of docker('ps', '-q', '--filter', `label=${label}`).split('\n').filter(Boolean)) {
+      // A container can exit between ps and inspect: that one is not the run step.
+      const cmd = (() => { try { return execFileSync('docker', ['inspect', '--format', '{{json .Config.Cmd}}', id], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; } })();
+      if (cmd === want) return write('ping\n');
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
 describe('docker sandbox: every language', { skip: SKIP }, () => {
-  const HELLO = {
-    python: ['main.py', 'print("hello kiln")\n'],
-    javascript: ['main.js', 'console.log("hello kiln")\n'],
-    typescript: ['main.ts', 'const greeting: string = "hello kiln";\nconsole.log(greeting);\n'],
-    rust: ['main.rs', 'fn main() { println!("hello kiln"); }\n'],
-    c: ['main.c', '#include <stdio.h>\nint main(void) { puts("hello kiln"); return 0; }\n'],
-    cpp: ['main.cpp', '#include <iostream>\nint main() { std::cout << "hello kiln" << std::endl; }\n'],
-    go: ['main.go', 'package main\n\nimport "fmt"\n\nfunc main() { fmt.Println("hello kiln") }\n'],
-    java: ['Main.java', 'public class Main { public static void main(String[] a) { System.out.println("hello kiln"); } }\n'],
-    ruby: ['main.rb', 'puts "hello kiln"\n'],
-    php: ['main.php', '<?php echo "hello kiln\\n";\n'],
-    bash: ['main.sh', 'echo "hello kiln"\n'],
+  const PROGRAMS = {
+    python: ['main.py', 'print("hello kiln")\nprint("echo: " + input())\n'],
+    javascript: ['main.js', 'console.log("hello kiln");\nprocess.stdin.once("data", (d) => { console.log("echo: " + d.toString().trim()); process.stdin.destroy(); });\n'],
+    typescript: ['main.ts', 'const greeting: string = "hello kiln";\nconsole.log(greeting);\nprocess.stdin.once("data", (d: Buffer) => { console.log("echo: " + d.toString().trim()); process.stdin.destroy(); });\n'],
+    rust: ['main.rs', 'use std::io;\nfn main() {\n    println!("hello kiln");\n    let mut line = String::new();\n    io::stdin().read_line(&mut line).unwrap();\n    println!("echo: {}", line.trim());\n}\n'],
+    c: ['main.c', '#include <stdio.h>\nint main(void) {\n  char b[256] = "";\n  puts("hello kiln");\n  if (fgets(b, sizeof b, stdin)) printf("echo: %s", b);\n  return 0;\n}\n'],
+    cpp: ['main.cpp', '#include <iostream>\n#include <string>\nint main() {\n  std::cout << "hello kiln" << std::endl;\n  std::string s;\n  std::getline(std::cin, s);\n  std::cout << "echo: " << s << std::endl;\n}\n'],
+    go: ['main.go', 'package main\n\nimport (\n\t"bufio"\n\t"fmt"\n\t"os"\n)\n\nfunc main() {\n\tfmt.Println("hello kiln")\n\tline, _ := bufio.NewReader(os.Stdin).ReadString(\'\\n\')\n\tfmt.Print("echo: " + line)\n}\n'],
+    java: ['Main.java', 'import java.io.*;\npublic class Main {\n  public static void main(String[] a) throws IOException {\n    System.out.println("hello kiln");\n    System.out.println("echo: " + new BufferedReader(new InputStreamReader(System.in)).readLine());\n  }\n}\n'],
+    ruby: ['main.rb', 'puts "hello kiln"\nputs "echo: #{gets.chomp}"\n'],
+    php: ['main.php', '<?php echo "hello kiln\\n"; echo "echo: " . trim(fgets(STDIN)) . "\\n";\n'],
+    bash: ['main.sh', 'echo "hello kiln"\nread line\necho "echo: $line"\n'],
+    csharp: ['main.cs', 'using System;\nConsole.WriteLine("hello kiln");\nConsole.WriteLine("echo: " + Console.ReadLine());\n'],
+    fsharp: ['main.fsx', 'printfn "hello kiln"\nprintfn "echo: %s" (System.Console.ReadLine())\n'],
+    kotlin: ['Main.kt', 'fun main() {\n    println("hello kiln")\n    println("echo: " + readLine())\n}\n'],
+    swift: ['main.swift', 'print("hello kiln")\nprint("echo: \\(readLine() ?? "")")\n'],
+    dart: ['main.dart', 'import "dart:io";\nvoid main() {\n  print("hello kiln");\n  print("echo: ${stdin.readLineSync()}");\n}\n'],
+    lua: ['main.lua', 'print("hello kiln")\nprint("echo: " .. io.read("l"))\n'],
+    perl: ['main.pl', 'print "hello kiln\\n";\nmy $l = <STDIN>;\nprint "echo: $l";\n'],
+    r: ['main.r', 'cat("hello kiln\\n")\ncat(paste0("echo: ", readLines("stdin", n = 1), "\\n"))\n'],
+    haskell: ['main.hs', 'main :: IO ()\nmain = do\n  putStrLn "hello kiln"\n  l <- getLine\n  putStrLn ("echo: " ++ l)\n'],
+    elixir: ['main.exs', 'IO.puts("hello kiln")\nIO.puts("echo: " <> String.trim(IO.gets("")))\n'],
+    erlang: ['main.erl', '-module(main).\n-export([main/1]).\nmain(_) ->\n    io:format("hello kiln~n"),\n    io:format("echo: ~s", [io:get_line("")]).\n'],
+    julia: ['main.jl', 'println("hello kiln")\nprintln("echo: ", readline())\n'],
+    zig: ['main.zig', 'const std = @import("std");\npub fn main() !void {\n    _ = std.os.linux.write(1, "hello kiln\\n", 11);\n    var buf: [256]u8 = undefined;\n    const n = try std.posix.read(std.posix.STDIN_FILENO, &buf);\n    _ = std.os.linux.write(1, "echo: ", 6);\n    _ = std.os.linux.write(1, &buf, n);\n}\n'],
+    sql: ['main.sql', "SELECT 'hello kiln' AS greeting;\n"],
+    clojure: ['main.clj', '(println "hello kiln")\n(println "echo:" (read-line))\n'],
+    groovy: ['main.groovy', 'println "hello kiln"\nprintln "echo: " + System.in.newReader().readLine()\n'],
+    ocaml: ['main.ml', 'let () = print_endline "hello kiln"\nlet () = print_endline ("echo: " ^ input_line stdin)\n'],
+    nim: ['main.nim', 'echo "hello kiln"\necho "echo: ", stdin.readLine()\n'],
+    crystal: ['main.cr', 'puts "hello kiln"\nputs "echo: #{gets}"\n'],
+    fortran: ['main.f90', "program main\n  character(len=100) :: s\n  write(*,'(A)') 'hello kiln'\n  read(*,'(A)') s\n  write(*,'(A,A)') 'echo: ', trim(s)\nend program main\n"],
+    powershell: ['main.ps1', 'Write-Output "hello kiln"\n$line = [Console]::In.ReadLine()\nWrite-Output "echo: $line"\n'],
+    racket: ['main.rkt', '#lang racket\n(displayln "hello kiln")\n(displayln (string-append "echo: " (read-line)))\n'],
+    prolog: ['main.prolog', ':- initialization(main, main).\nmain :- writeln("hello kiln"), read_line_to_string(user_input, L), format("echo: ~s~n", [L]).\n'],
   };
   for (const lang of LANGUAGES) {
-    const [entry, source] = HELLO[lang.id];
-    test(`${lang.id}: hello world in ${lang.image}`, { skip: imagePresent(lang.image) ? false : `image ${lang.image} not pulled`, timeout: 300000 }, async (t) => {
-      const { sb } = await setup(t);
-      const files = { [entry]: source };
-      const plan = planRun(lang.id, entry, Object.keys(files));
+    const [entry, source] = PROGRAMS[lang.id];
+    const hasStdin = lang.id !== 'sql'; // SQL has no stdin: the script is the whole program
+    test(`${lang.id}: hello world and a stdin line in ${lang.image}`, { skip: imagePresent(lang.image) ? false : `image ${lang.image} not pulled`, timeout: 300000 }, async (t) => {
+      const { dataDir, sb } = await setup(t);
+      const plan = planRun(lang.id, entry, [entry]);
       const out = [];
-      const h = sb.run({ files, steps: plan.steps, image: plan.image, env: plan.env, limits: { outputBytes: 1024 * 1024 }, onOutput: (s, x) => out.push([s, x]) });
+      let finished = false;
+      const h = sb.run({ files: { [entry]: source }, steps: plan.steps, image: plan.image, env: plan.env, limits: { outputBytes: 1024 * 1024 }, onOutput: (s, x) => out.push([s, x]) });
+      const feeding = hasStdin ? feedRun(dataDir, plan.steps.at(-1).cmd, (d) => h.write(d), () => finished) : null;
       const r = await h.done;
+      finished = true;
+      await feeding;
       const stdout = out.filter(([s]) => s === 'stdout').map(([, x]) => x).join('');
       assert.equal(r.code, 0, out.map(([s, x]) => `${s}: ${x}`).join(''));
-      assert.equal(stdout.trim(), 'hello kiln');
+      // Compile steps may print before the program does, so the program's lines are the end of stdout.
+      assert.ok(stdout.trimEnd().endsWith(hasStdin ? 'hello kiln\necho: ping' : 'greeting\nhello kiln'), stdout);
     });
   }
 });
