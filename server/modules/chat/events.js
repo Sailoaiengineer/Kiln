@@ -32,7 +32,7 @@ export function createChatEvents(ctx, store) {
     // A DM's name is relative to the viewer, so each member gets their own view. leftUserId gets the channel once more after leaving.
     channelChanged(channel, leftUserId) {
       if (channel.kind === 'dm' || channel.isPrivate) {
-        for (const userId of channel.memberIds) hub.toUser(userId, { t: 'chat.channel', channel: publicChannel(store.getChannel(channel.id, userId)) });
+        for (const userId of channel.memberIds) if (store.canAccess(channel.id, userId)) hub.toUser(userId, { t: 'chat.channel', channel: publicChannel(store.getChannel(channel.id, userId)) });
         if (leftUserId) hub.toUser(leftUserId, { t: 'chat.channel', channel: publicChannel(channel) });
       } else {
         // Public channels: the open channel view and every project member's sidebar (creation or rename).

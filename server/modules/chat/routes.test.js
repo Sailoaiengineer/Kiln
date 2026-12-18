@@ -104,6 +104,20 @@ run('private channels: only members can read; adding and leaving members', async
   assert.equal((await api('GET', messages, undefined, people.editor2.token)).status, 404);
 });
 
+run('removing a member drops their private-channel access for good; re-adding them does not restore it', async ({ api, ctx, people, projectId, createChannel }) => {
+  const secret = await createChannel('admin', { name: 'secret', isPrivate: true, memberIds: [people.editor.user.id] });
+  const removed = await api('DELETE', `/api/projects/${projectId}/members/${people.editor.user.id}`, undefined, people.owner.token);
+  assert.equal(removed.status, 200);
+  assert.equal(ctx.db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(secret.id, people.editor.user.id), undefined);
+  // A rename by an Admin still works after the removal (the channel's push goes to the remaining members only).
+  const renamed = await api('PATCH', `/api/chat/channels/${secret.id}`, { topic: 'after removal' }, people.admin.token);
+  assert.equal(renamed.status, 200, JSON.stringify(renamed.data));
+  assert.equal(renamed.data.memberIds.includes(people.editor.user.id), false);
+  addMember(ctx.db, projectId, people.editor.user.id, 'Editor');
+  assert.equal((await api('GET', `/api/chat/projects/${projectId}/channels`, undefined, people.editor.token)).data.some((c) => c.name === 'secret'), false);
+  assert.equal((await api('GET', `/api/chat/channels/${secret.id}/messages`, undefined, people.editor.token)).status, 404);
+});
+
 run('posting and listing: author from the session, paging, field validation', async ({ api, people, createChannel, post }) => {
   const channel = await createChannel('owner', { name: 'random' });
   const path = `/api/chat/channels/${channel.id}/messages`;

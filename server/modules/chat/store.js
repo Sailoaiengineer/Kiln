@@ -47,6 +47,12 @@ export const migrations = [{
     last_read_at INTEGER NOT NULL,
     PRIMARY KEY (channel_id, user_id)
   );`,
+}, {
+  // Private-channel rows of people no longer in the project (removal used to leave them behind).
+  id: 'chat-002',
+  sql: `DELETE FROM channel_members WHERE (channel_id, user_id) IN (SELECT cm.channel_id, cm.user_id FROM channel_members cm
+    JOIN channels c ON c.id = cm.channel_id WHERE c.kind = 'channel' AND c.is_private = 1
+    AND NOT EXISTS (SELECT 1 FROM members m WHERE m.project_id = c.project_id AND m.user_id = cm.user_id))`,
 }];
 
 const SLUG = /^[a-z0-9][a-z0-9_-]{0,79}$/;
