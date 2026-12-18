@@ -6,6 +6,7 @@ import CssWorker from 'monaco-editor/languages/features/css/css.worker?worker';
 import { filesMap } from './sync/files.js';
 import { bindEditor } from './sync/monaco-binding.js';
 import { toMonacoMarkers } from './run/diagnostics.js';
+import { languageForPath, registerLanguages } from './languages/registry.js';
 
 self.MonacoEnvironment = {
   getWorker(_, label) {
@@ -56,8 +57,8 @@ monaco.editor.defineTheme('kiln-dark', {
   },
 });
 
-const EXT = { js: 'javascript', mjs: 'javascript', jsx: 'javascript', ts: 'typescript', tsx: 'typescript', py: 'python', rs: 'rust', c: 'c', h: 'c', cpp: 'cpp', cc: 'cpp', hpp: 'cpp', go: 'go', java: 'java', rb: 'ruby', php: 'php', sh: 'shell', html: 'html', css: 'css', json: 'json', md: 'markdown', yml: 'yaml', yaml: 'yaml', toml: 'ini', sql: 'sql' };
-export const langOf = (p) => EXT[p.split('.').pop().toLowerCase()] ?? 'plaintext';
+registerLanguages(monaco);
+export const langOf = (p) => languageForPath(p).id;
 
 // One Monaco model per path while a project is open; contents come from the project's Y.Doc through y-monaco.
 const models = new Map();

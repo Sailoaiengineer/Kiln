@@ -73,7 +73,7 @@ test('summarize: counts per status and the total', () => {
 test('langOf: language from extension, case-insensitive, plaintext for anything unknown', () => {
   assert.equal(langOf('src/App.TSX'), 'typescript');
   assert.equal(langOf('main.py'), 'python');
-  assert.equal(langOf('Makefile'), 'plaintext');
+  assert.equal(langOf('Makefile'), 'makefile');
   assert.equal(langOf('notes.xyz'), 'plaintext');
   assert.equal(langOf('weird.constructor'), 'plaintext');
 });

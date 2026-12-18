@@ -123,6 +123,8 @@ select.input { appearance: none; padding-right: 28px; background-image: url("dat
 .row .new { font-size: 11px; color: var(--online); font-weight: 600; }
 .fi { color: var(--text-2); }
 .fi.ts { color: #60A5FA; } .fi.rs { color: #FB923C; } .fi.py { color: #FACC15; } .fi.css { color: #38BDF8; } .fi.json { color: #FBBF24; } .fi.md { color: #94A3B8; } .fi.glb { color: #F472B6; } .fi.dir { color: #94A3B8; }
+.fi.go { color: #22D3EE; } .fi.c { color: #818CF8; } .fi.jvm { color: #F87171; } .fi.dotnet { color: #A78BFA; } .fi.rb { color: #F43F5E; } .fi.php { color: #A5B4FC; }
+.fi.sh { color: #4ADE80; } .fi.sql { color: #2DD4BF; } .fi.html { color: #FB7185; } .fi.tpl { color: #E879F9; } .fi.cfg { color: #C4B5FD; } .fi.build { color: #A3E635; } .fi.fp { color: #C084FC; }
 
 .editor-col { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--bg-app); container-type: inline-size; }
 @container (max-width: 640px) { .tab-tools .lbl { display: none; } .tab-tools .btn { padding: 0 8px; } }

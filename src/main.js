@@ -1,5 +1,6 @@
 import './style.css';
 import { icon } from './icons.js';
+import { languageForPath } from './languages/registry.js';
 import { api, get, post, patch, put, del, getToken, setToken } from './api.js';
 import * as rt from './realtime.js';
 import * as auth from './auth.js';
@@ -128,10 +129,8 @@ function workspaceHtml() {
 }
 
 const fileIcon = (n) => {
-  const ext = n.split('.').pop();
-  const map = { tsx: ['file-code', 'ts'], ts: ['file-code', 'ts'], js: ['file-code', 'ts'], rs: ['file-code', 'rs'], py: ['file-code', 'py'], css: ['file-code', 'css'], html: ['file-code', 'css'], json: ['braces', 'json'], md: ['file-text', 'md'] };
-  const [ic, c] = map[ext] || ['file', ''];
-  return icon(ic, 15, `fi ${c}`);
+  const l = languageForPath(n);
+  return icon(l.icon, 15, `fi ${l.color}`);
 };
 const tree = () => (P ? listTree(P.proj.doc) : []);
 function renderTree() {

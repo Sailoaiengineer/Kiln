@@ -1,5 +1,6 @@
 // Pure helpers for the Source control UI. No DOM and no Monaco, so node:test can run them.
 // Server contract: docs/V3-PLAN.md, Group 1.
+import { languageForPath } from '../languages/registry.js';
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -24,9 +25,7 @@ export function summarize(changes) {
   return { ...out, total: changes.length };
 }
 
-// Same extension map as src/editor.js. That module imports Monaco, so the tests cannot import it.
-const LANG = new Map(Object.entries({ js: 'javascript', mjs: 'javascript', jsx: 'javascript', ts: 'typescript', tsx: 'typescript', py: 'python', rs: 'rust', c: 'c', h: 'c', cpp: 'cpp', cc: 'cpp', hpp: 'cpp', go: 'go', java: 'java', rb: 'ruby', php: 'php', sh: 'shell', html: 'html', css: 'css', json: 'json', md: 'markdown', yml: 'yaml', yaml: 'yaml', toml: 'ini', sql: 'sql' }));
-export const langOf = (path) => LANG.get(String(path).split('.').pop().toLowerCase()) ?? 'plaintext';
+export const langOf = (path) => languageForPath(path).id;
 
 // '' when valid, otherwise the message to show under the field.
 export function commitMessageError(msg) {
