@@ -393,7 +393,8 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx
     }
   })();
 
-  return { write, closeStdin, kill, done };
+  // workdir: the path the program's output uses (the container's /work, or the host folder for the process driver).
+  return { write, closeStdin, kill, done, workdir: isDocker ? '/work' : workdir };
 }
 
 // ---- Docker terminals ----

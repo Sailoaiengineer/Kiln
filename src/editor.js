@@ -7,6 +7,7 @@ import { filesMap } from './sync/files.js';
 import { bindEditor } from './sync/monaco-binding.js';
 import { toMonacoMarkers } from './run/diagnostics.js';
 import { languageForPath, registerLanguages } from './languages/registry.js';
+import { registerFormatters } from './run/format.js';
 
 self.MonacoEnvironment = {
   getWorker(_, label) {
@@ -21,6 +22,9 @@ self.MonacoEnvironment = {
 const tsd = monaco.typescript?.typescriptDefaults ?? monaco.languages.typescript?.typescriptDefaults;
 tsd?.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: true });
 tsd?.setCompilerOptions({ jsx: 2 });
+
+let projectId = null; // set by attachProject; Format Document posts to this project
+registerFormatters(monaco, () => projectId);
 
 monaco.editor.defineTheme('kiln-dark', {
   base: 'vs-dark', inherit: true,
@@ -84,13 +88,13 @@ export function mountEditor(el) {
 }
 
 // Switch to another project's Y.Doc: drop every binding and model of the old one.
-export function attachProject(d, aw) {
+export function attachProject(d, aw, pid) {
   binding?.destroy(); binding = null;
   editor?.setModel(null);
   for (const m of models.values()) m.dispose();
   models.clear();
   for (const k of Object.keys(viewStates)) delete viewStates[k];
-  doc = d; awareness = aw; current = null;
+  doc = d; awareness = aw; projectId = pid; current = null;
 }
 
 // Returns false when the file no longer exists in the project.
