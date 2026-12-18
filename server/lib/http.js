@@ -47,7 +47,9 @@ export function createRouter() {
 
   // auth(req) -> user|null is supplied by the app. opts.public skips the 401.
   router.handle = async (req, res, ctx, auth) => {
-    const url = new URL(req.url, 'http://x');
+    let url;
+    try { url = new URL(req.url, 'http://x'); }
+    catch { send(res, 400, { error: 'Malformed URL' }); return true; } // e.g. "GET //[" made new URL throw outside any try and killed the process
     const isApi = url.pathname.startsWith('/api/');
     if (isApi) for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
     let match;

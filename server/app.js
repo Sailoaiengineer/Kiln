@@ -34,7 +34,7 @@ export async function createApp(overrides = {}) {
   const tokenOf = (req) => {
     const h = req.headers.authorization;
     if (h?.startsWith('Bearer ')) return h.slice(7);
-    return new URL(req.url, 'http://x').searchParams.get('token');
+    try { return new URL(req.url, 'http://x').searchParams.get('token'); } catch { return null; }
   };
   const auth = (req) => userForToken(db, tokenOf(req));
   ctx.auth = auth;
@@ -66,7 +66,9 @@ export async function createApp(overrides = {}) {
   });
 
   server.on('upgrade', (req, socket, head) => {
-    const url = new URL(req.url, 'http://x');
+    let url;
+    try { url = new URL(req.url, 'http://x'); }
+    catch { socket.write('HTTP/1.1 400 Bad Request\r\n\r\n'); return socket.destroy(); }
     const user = auth(req);
     if (!user) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
     const conn = { socket, tokenHash: sha256(tokenOf(req) ?? '') };
