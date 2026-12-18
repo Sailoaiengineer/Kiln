@@ -101,6 +101,13 @@ test('desktop app signs up, creates a project and keeps the page sandboxed', { s
     await new Promise((resolve) => setTimeout(resolve, 1500));
     assert.equal(await countWindows(), before, 'window.open to https://example.com creates no BrowserWindow');
     assert.ok(page.url().startsWith('http://127.0.0.1:'), 'the app window stayed on the app origin');
+
+    // A kiln:// link while the app is open reaches the page and opens the project (src/main.js registers onDeepLink).
+    const projectId = projects.find((p) => p.name === projectName).id;
+    await page.evaluate(() => { location.hash = 'hub'; });
+    await page.waitForFunction(() => location.hash === '#hub', null, { timeout: TIMEOUT });
+    await app.evaluate(({ BrowserWindow }, route) => BrowserWindow.getAllWindows()[0].webContents.send('kiln:deeplink', route), `#open=${projectId}`);
+    await page.waitForFunction(() => location.hash === '#code', null, { timeout: TIMEOUT });
   } finally {
     await app.close();
   }
