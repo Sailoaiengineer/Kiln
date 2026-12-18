@@ -1,13 +1,15 @@
 {
   "name": "kiln",
-  "version": "0.2.0",
-  "description": "Kiln v1 clickable prototype: code, chat, shared AI and 3D modeling for small teams",
+  "version": "0.3.0",
+  "description": "Kiln: code, chat, shared AI and 3D modeling for small teams",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
     "test": "node --test \"src/**/*.test.js\"",
-    "server": "cd server && npm start"
+    "server": "cd server && npm start",
+    "desktop": "npm --prefix desktop start",
+    "test:desktop": "npm --prefix desktop test"
   },
   "license": "MIT",
   "devDependencies": {
