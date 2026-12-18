@@ -4,6 +4,15 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const env = process.env;
+// Whole-number env value in [min, max]; an invalid value stops the server at boot instead of silently using a default.
+const intEnv = (name, def, min, max) => {
+  const raw = env[name];
+  if (raw === undefined || raw === '') return def;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${name} must be a whole number from ${min} to ${max}, got "${raw}"`);
+  return n;
+};
+
 export function loadConfig(overrides = {}) {
   return {
     port: Number(env.PORT ?? 8787),
@@ -15,9 +24,24 @@ export function loadConfig(overrides = {}) {
     // 32-byte key (hex) for encrypting provider API keys at rest. Required in production.
     secretKey: env.KILN_SECRET_KEY ?? (env.NODE_ENV === 'production' ? null : devSecret(overrides.dataDir ?? env.KILN_DATA ?? 'data')),
     // 'process' has no filesystem/network isolation: dev and tests only, so production defaults to docker.
+    // Optional OCI runtime for code containers, e.g. runsc (gVisor) or sysbox-runc. Passed as docker --runtime.
+    dockerRuntime: env.KILN_DOCKER_RUNTIME || undefined,
     sandbox: env.KILN_SANDBOX ?? (env.NODE_ENV === 'production' ? 'docker' : 'process'),
     github: { clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET },
     google: { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET },
+    // Members per project, Owner included. Accepting an invite or adding a member past this cap is refused with 409. Integer 2..500.
+    maxMembers: intEnv('KILN_MAX_MEMBERS', 50, 2, 500),
+    // Set KILN_TRUST_PROXY=1 only when exactly one reverse proxy that appends to X-Forwarded-For sits in front of Kiln.
+    // Otherwise clients can send their own X-Forwarded-For and dodge the per-IP limits.
+    trustProxy: env.KILN_TRUST_PROXY === '1' || env.KILN_TRUST_PROXY === 'true',
+    rateLimit: {
+      // Requests per minute per client IP on /api, for requests without a valid session.
+      ipPerMin: intEnv('KILN_RATE_IP_PER_MIN', 600, 10, 1_000_000),
+      // Requests per minute per signed-in user on /api. Keyed by user, so a shared NAT does not share this budget.
+      userPerMin: intEnv('KILN_RATE_USER_PER_MIN', 600, 10, 1_000_000),
+      // Mutating requests (POST, PUT, PATCH, DELETE) per minute per signed-in user.
+      writesPerMin: intEnv('KILN_RATE_WRITES_PER_MIN', 240, 10, 1_000_000),
+    },
     ...overrides,
   };
 }

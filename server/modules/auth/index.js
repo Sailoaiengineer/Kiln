@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { HttpError, str } from '../../lib/http.js';
 import { createSession, newId, revokeSession, sha256 } from '../../lib/access.js';
 import { tx } from '../../lib/db.js';
+import { createLimiter } from '../../lib/ratelimit.js';
 import { mountOAuth, providerConfigured } from './oauth.js';
 
 const scryptAsync = promisify(scrypt);
@@ -12,11 +13,15 @@ const SCRYPT = { N: 16384, r: 8, p: 1 };
 const KEY_LEN = 64;
 const PALETTE = ['#F97316', '#A78BFA', '#34D399', '#F472B6', '#60A5FA', '#FBBF24', '#22D3EE', '#F87171'];
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const MAX_FAILURES = 5;
-const WINDOW_MS = 15 * 60e3;
+const MINUTE = 60e3;
 const USER_COLS = 'id, email, name, title, color';
 const INVALID = 'Invalid email or password';
-const RATE_MSG = 'Too many failed attempts. Try again later.';
+// Per-IP limits go through the router's route option, so they honour trustProxy like every other route.
+const LOGIN_IP = { windowMs: 10 * MINUTE, max: 20, key: 'ip' };
+const SIGNUP_IP = { windowMs: 60 * MINUTE, max: 5, key: 'ip' };
+// Failed attempts per account. Only failures count; a successful login clears the email's count.
+const EMAIL_FAILURES = { windowMs: 15 * MINUTE, max: 10 };
+const PASSWORD_FAILURES = { windowMs: 15 * MINUTE, max: 5 };
 
 export async function hashPassword(password) {
   const salt = randomBytes(16);
@@ -40,29 +45,36 @@ const lower = (v) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
 const publicUser = (u) => ({ id: u.id, email: u.email, name: u.name, title: u.title, color: u.color });
 const bearer = (req) => (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : null);
 
+// Refuses with 429 while the key has too many recent failures.
+function gate(res, failures, key) {
+  const ms = failures.retryAfter(key);
+  if (!ms) return;
+  res.setHeader('retry-after', Math.max(1, Math.ceil(ms / 1000)));
+  throw new HttpError(429, `Too many failed attempts. Try again in ${Math.ceil(ms / MINUTE)} minutes.`);
+}
+
 export default {
   name: 'auth',
-  migrations: [],
+  migrations: [{
+    id: 'auth-001',
+    sql: `CREATE TABLE oauth_identities (
+      provider TEXT NOT NULL,
+      subject TEXT NOT NULL,          -- the provider's stable account id (GitHub user id, Google sub)
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (provider, subject)
+    );`,
+  }],
   init(ctx) {
     const { db, router, config } = ctx;
-    ctx.services.auth = { hashPassword, verifyPassword };
-
-    // shortcut: failure counters live in memory per process, so limits reset on restart and are not shared across instances. Move to a shared store before scaling out.
-    const failures = new Map(); // key -> { n, reset }
-    const retryAfter = (key) => {
-      const f = failures.get(key);
-      return f && f.n >= MAX_FAILURES && f.reset > Date.now() ? Math.ceil((f.reset - Date.now()) / 1000) : 0;
+    const emailFailures = createLimiter(EMAIL_FAILURES);
+    const passwordFailures = createLimiter(PASSWORD_FAILURES);
+    // Handlers call through this object, so a test can wrap verifyPassword and see every check.
+    const services = {
+      hashPassword, verifyPassword,
+      close: () => { emailFailures.close(); passwordFailures.close(); },
     };
-    const gate = (res, key) => {
-      const secs = retryAfter(key);
-      if (secs) { res.setHeader('retry-after', secs); throw new HttpError(429, RATE_MSG); }
-    };
-    const recordFailure = (key) => {
-      const now = Date.now();
-      if (failures.size > 1000) for (const [k, f] of failures) if (f.reset <= now) failures.delete(k);
-      const f = failures.get(key);
-      if (f && f.reset > now) f.n++; else failures.set(key, { n: 1, reset: now + WINDOW_MS });
-    };
+    ctx.services.auth = services;
 
     const insertUser = ({ email, name, passwordHash }) => {
       const user = { id: newId('u_'), email, name, title: '', color: PALETTE[randomInt(PALETTE.length)] };
@@ -75,9 +87,19 @@ export default {
       }
       return user;
     };
-    // Used by OAuth: a verified email links to the existing account with that email.
-    const findOrCreateUser = ({ email, name }) =>
-      db.prepare(`SELECT ${USER_COLS} FROM users WHERE email = ?`).get(email) ?? insertUser({ email, name, passwordHash: null });
+    // OAuth sign-in. A stored identity (provider + the provider's account id) always resolves to its account.
+    // A new verified email links only to an OAuth-only account. Signup never verifies email, so a password account with
+    // that address may belong to someone else: it is never linked, and null is returned (the caller refuses the sign-in).
+    const findOrCreateUser = ({ provider, subject, email, name }) => tx(db, () => {
+      const linked = db.prepare(`SELECT ${USER_COLS} FROM oauth_identities i JOIN users u ON u.id = i.user_id
+        WHERE i.provider = ? AND i.subject = ?`).get(provider, subject);
+      if (linked) return linked;
+      const row = db.prepare(`SELECT ${USER_COLS}, password_hash FROM users WHERE email = ?`).get(email);
+      if (row?.password_hash) return null;
+      const user = row ?? insertUser({ email, name, passwordHash: null });
+      db.prepare('INSERT INTO oauth_identities (provider, subject, user_id, created_at) VALUES (?,?,?,?)').run(provider, subject, user.id, Date.now());
+      return user;
+    });
 
     router.post('/api/auth/signup', async ({ body }) => {
       const email = str(trim(body.email), 'email', { max: 254 }).toLowerCase();
@@ -86,20 +108,19 @@ export default {
       const password = str(body.password, 'password', { min: 10, max: 200 });
       const user = insertUser({ email, name, passwordHash: await hashPassword(password) });
       return { token: createSession(db, user.id), user };
-    }, { public: true });
+    }, { public: true, limit: SIGNUP_IP });
 
-    router.post('/api/auth/login', async ({ req, res, body }) => {
+    router.post('/api/auth/login', async ({ res, body }) => {
       const email = lower(body.email);
       // Over-long input is treated as a wrong password, so the scrypt cost stays bounded.
       const password = typeof body.password === 'string' && body.password.length <= 200 ? body.password : '';
-      const key = `${req.socket.remoteAddress}|${email}`;
-      gate(res, key);
+      gate(res, emailFailures, email);
       const row = db.prepare(`SELECT ${USER_COLS}, password_hash FROM users WHERE email = ?`).get(email);
-      const ok = (await verifyPassword(password, row?.password_hash || DUMMY_HASH)) && Boolean(row?.password_hash);
-      if (!ok) { recordFailure(key); throw new HttpError(401, INVALID); }
-      failures.delete(key);
+      const ok = (await services.verifyPassword(password, row?.password_hash || DUMMY_HASH)) && Boolean(row?.password_hash);
+      if (!ok) { emailFailures.take(email); throw new HttpError(401, INVALID); }
+      emailFailures.reset(email);
       return { token: createSession(db, row.id), user: publicUser(row) };
-    }, { public: true });
+    }, { public: true, limit: LOGIN_IP });
 
     router.post('/api/auth/logout', ({ req }) => {
       const t = bearer(req);
@@ -125,11 +146,10 @@ export default {
     router.post('/api/auth/password', async ({ req, res, body, user }) => {
       const current = str(body.current, 'current', { max: 200 });
       const next = str(body.next, 'next', { min: 10, max: 200 });
-      const key = `pw|${user.id}`;
-      gate(res, key);
+      gate(res, passwordFailures, user.id);
       const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id);
-      if (!(await verifyPassword(current, row?.password_hash))) { recordFailure(key); throw new HttpError(403, 'Current password is incorrect'); }
-      failures.delete(key);
+      if (!(await services.verifyPassword(current, row?.password_hash))) { passwordFailures.take(user.id); throw new HttpError(403, 'Current password is incorrect'); }
+      passwordFailures.reset(user.id);
       const hash = await hashPassword(next);
       const t = bearer(req);
       const keep = t ? sha256(t) : ''; // the session making the change stays signed in; every other session is revoked
@@ -148,4 +168,5 @@ export default {
 
     mountOAuth(ctx, { findOrCreateUser });
   },
+  close(ctx) { ctx.services.auth?.close?.(); },
 };

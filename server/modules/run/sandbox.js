@@ -2,9 +2,12 @@
 // 'process' (dev/test): prlimit wrapper, own process group, uid 65534 when root.
 //   shortcut: no filesystem or network isolation (a step can reach any path its uid can), dev/test only, use docker in production.
 // 'docker' (production): one container per step, no network, cgroup limits, read-only root fs, workdir bind-mounted at /work.
+//   Terminals (openShell): one container per shell with the same flags. Attach, start, resize and wait go through the
+//   Engine API on the socket, because only that can resize the container's pty.
 import { spawn, spawnSync, execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { chmod, chown, mkdir, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import http from 'node:http';
+import { chown, mkdir, rm, writeFile } from 'node:fs/promises';
 import { statSync } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -17,8 +20,12 @@ const MAX_TOTAL_BYTES = 5 * MB;
 const MAX_PATH = 256;
 const SANDBOX_UID = 65534;
 const ROOT = process.getuid?.() === 0;
+// Docker runs code as 65534 when the server is root, else as the server's own uid, so the server owns the workdirs it deletes.
+const DOCKER_UID = ROOT ? SANDBOX_UID : (process.getuid?.() ?? SANDBOX_UID);
 const DEFAULT_PATH = '/usr/local/bin:/usr/bin:/bin';
 const DOCKER_DEFAULT_MEM_MB = 1024; // cgroup cap for a step with memMb null (JVM and Go reserve address space, not RAM)
+const DOCKER_NOFILE = 1024;
+const DOCKER_SOCKET = '/var/run/docker.sock';
 const STDIO_GRACE_MS = 1000; // after exit, wait this long for pipes to close (escaped grandchildren may hold them)
 const IMAGE_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/; // a leading '-' would be read by docker as an option
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -34,21 +41,38 @@ export function blockedAncestor(dir) {
   }
 }
 
-export function dockerArgs({ name, workdir, image, cmd, env = {}, memMb = null, pids = 64, fileMb = 50, cpuSec = null }) {
+// Hardening shared by runs and terminals. Every flag here is part of the isolation contract (see docker.test.js).
+export function dockerFlags({ name, workdir, env = {}, memMb = null, pids = 64, fileMb = 50, cpuSec = null, user = `${SANDBOX_UID}:${SANDBOX_UID}`, runtime = null, labels = [] }) {
   const bytes = fileMb * MB;
+  const mem = memMb ?? DOCKER_DEFAULT_MEM_MB;
   const vars = { HOME: '/work', TMPDIR: '/tmp', LANG: 'C.UTF-8', ...env };
   return [
-    'run', '--rm', '-i', '--name', name,
+    '--name', name,
+    ...labels.flatMap((l) => ['--label', l]),
+    '--pull', 'never', // a missing image fails fast; the server never pulls at run time
     '--network', 'none',
-    '--memory', `${memMb ?? DOCKER_DEFAULT_MEM_MB}m`, '--cpus', '1', '--pids-limit', String(pids),
-    '--read-only', '--tmpfs', '/tmp:rw,size=64m',
-    '--user', `${SANDBOX_UID}:${SANDBOX_UID}`, '--security-opt', 'no-new-privileges', '--cap-drop', 'ALL',
-    '--ulimit', `fsize=${bytes}:${bytes}`,
+    '--memory', `${mem}m`, '--memory-swap', `${mem}m`, // equal to --memory: no swap
+    '--cpus', '1', '--pids-limit', String(pids),
+    '--read-only', '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m',
+    '--user', user, '--security-opt', 'no-new-privileges', '--cap-drop', 'ALL',
+    '--ulimit', `fsize=${bytes}:${bytes}`, '--ulimit', `nofile=${DOCKER_NOFILE}:${DOCKER_NOFILE}`,
     ...(cpuSec ? ['--ulimit', `cpu=${cpuSec}:${cpuSec}`] : []),
+    ...(runtime ? ['--runtime', runtime] : []),
     ...Object.entries(vars).flatMap(([k, v]) => ['-e', `${k}=${v}`]),
     '-v', `${workdir}:/work`, '-w', '/work',
-    image, ...cmd,
   ];
+}
+
+export function dockerArgs(opts) {
+  return ['run', '--rm', '-i', ...dockerFlags(opts), opts.image, ...opts.cmd];
+}
+
+// Unix socket of the docker daemon. The Engine API is only spoken over a unix socket (the CLI reads the same DOCKER_HOST).
+function dockerSocket() {
+  const host = process.env.DOCKER_HOST;
+  if (!host) return DOCKER_SOCKET;
+  if (!host.startsWith('unix://')) throw new Error(`KILN_SANDBOX=docker needs DOCKER_HOST to be a unix socket, got ${host}`);
+  return host.slice('unix://'.length);
 }
 
 export function createSandbox(config) {
@@ -56,7 +80,35 @@ export function createSandbox(config) {
   if (driver !== 'process' && driver !== 'docker') throw new Error(`sandbox driver must be 'process' or 'docker', got '${driver}'`);
   const dataDir = path.resolve(config.dataDir);
   const prlimit = driver === 'process' && spawnSync('prlimit', ['--version'], { stdio: 'ignore' }).status === 0;
-  return { driver, run: (opts) => startRun(opts, { driver, dataDir, prlimit }) };
+  const ctx = { driver, dataDir, prlimit, runtime: null, labels: [] };
+  if (driver === 'docker') {
+    if (dataDir.includes(':')) throw new Error(`KILN_DATA must not contain ':' with the docker sandbox (got ${dataDir})`);
+    ctx.socket = dockerSocket();
+    ctx.runtime = config.dockerRuntime || process.env.KILN_DOCKER_RUNTIME || null; // e.g. runsc (gVisor) or sysbox-runc
+    // Labels tie containers to this data dir, so the startup sweep only removes this installation's leftovers.
+    const instance = createHash('sha256').update(dataDir).digest('hex').slice(0, 16);
+    ctx.labels = [`kiln.instance=${instance}`];
+    const sb = { driver, run: (opts) => startRun(opts, ctx) };
+    let seen = null; // { at, daemonError, present }: short cache, so /api/run/languages does not spawn docker per request
+    sb.imageStatus = async () => {
+      if (seen && Date.now() - seen.at < 5000) return seen;
+      const r = await execFileP('docker', ['image', 'ls', '--format', '{{.Repository}}:{{.Tag}}'], { timeout: 10000 }).then(
+        (o) => ({ daemonError: null, present: new Set(o.stdout.split('\n').map((s) => s.trim()).filter(Boolean)) }),
+        (e) => ({ daemonError: (e.stderr || e.message || '').trim().split('\n')[0], present: new Set() }),
+      );
+      seen = { at: Date.now(), ...r };
+      return seen;
+    };
+    sb.sweep = async () => {
+      const { stdout } = await execFileP('docker', ['ps', '-aq', '--filter', `label=${ctx.labels[0]}`], { timeout: 10000 });
+      const ids = stdout.split('\n').filter(Boolean);
+      if (ids.length) await execFileP('docker', ['rm', '-f', ...ids], { timeout: 30000 });
+      return ids.length;
+    };
+    sb.open = (opts) => openShell(opts, ctx);
+    return sb;
+  }
+  return { driver, run: (opts) => startRun(opts, ctx) };
 }
 
 function checkPath(p) {
@@ -97,6 +149,26 @@ function checkSteps(steps) {
   });
 }
 
+function checkEnv(env = {}) {
+  for (const [k, v] of Object.entries(env)) {
+    if (!ENV_KEY_RE.test(k) || typeof v !== 'string' || v.includes('\0')) throw new Error(`invalid env entry: ${k}`);
+  }
+  return env;
+}
+
+function limitsOf(limits) {
+  const lim = {
+    outputBytes: limits?.outputBytes ?? MB,
+    pids: limits?.pids ?? 64,
+    fileMb: limits?.fileMb ?? 50,
+    cpuSec: limits?.cpuSec ?? null,
+  };
+  if (!isPosInt(lim.outputBytes) || !isPosInt(lim.pids) || !isPosInt(lim.fileMb) || (lim.cpuSec !== null && !isPosInt(lim.cpuSec))) {
+    throw new Error('limits must be positive integers');
+  }
+  return lim;
+}
+
 // shortcut: RLIMIT_NPROC counts every process of the uid, so it is set only when steps run as the sandbox uid (root case); as a normal user the pids cap is not enforced.
 function prlimitArgs(lim, memMb) {
   return [
@@ -112,64 +184,80 @@ function killGroup(pid) {
   try { process.kill(-pid, 'SIGKILL'); } catch { /* group already gone */ }
 }
 
+// The uid that owns a fresh workdir: the uid the code runs as (process root case, or docker).
+const ownerFor = (driver) => (driver === 'docker' ? DOCKER_UID : SANDBOX_UID);
+
+// Creates the workdir and writes the project files into it, owned by the uid that runs the code.
+async function writeWorkspace(workdir, entries, owner) {
+  const own = (p) => (ROOT ? chown(p, owner, owner) : undefined);
+  const mkdirOwned = async (dir) => {
+    await mkdir(dir).catch((e) => { if (e.code !== 'EEXIST') throw e; });
+    await own(dir);
+  };
+  await mkdir(workdir, { mode: 0o700 });
+  await own(workdir);
+  await mkdirOwned(path.join(workdir, '.tmp'));
+  for (const [rel, content] of entries) {
+    const segs = rel.split('/');
+    let dir = workdir;
+    for (const seg of segs.slice(0, -1)) {
+      dir = path.join(dir, seg);
+      await mkdirOwned(dir);
+    }
+    const file = path.join(dir, segs.at(-1));
+    await writeFile(file, content, { flag: 'wx' });
+    await own(file);
+  }
+}
+
+// Writes one file into a host staging tree (never into a workdir a container can reach). Owned by the code's uid.
+async function stageFile(stage, rel, content, owner) {
+  const own = (p) => (ROOT ? chown(p, owner, owner) : undefined);
+  await mkdir(stage, { recursive: true });
+  await own(stage);
+  const segs = rel.split('/');
+  let dir = stage;
+  for (const seg of segs.slice(0, -1)) {
+    dir = path.join(dir, seg);
+    await mkdir(dir).catch((e) => { if (e.code !== 'EEXIST') throw e; });
+    await own(dir);
+  }
+  const file = path.join(dir, segs.at(-1));
+  await writeFile(file, content);
+  await own(file);
+}
+
 function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx) {
   const entries = checkFiles(files);
   checkSteps(steps);
-  const lim = {
-    outputBytes: limits?.outputBytes ?? MB,
-    pids: limits?.pids ?? 64,
-    fileMb: limits?.fileMb ?? 50,
-    cpuSec: limits?.cpuSec ?? null,
-  };
-  if (!isPosInt(lim.outputBytes) || !isPosInt(lim.pids) || !isPosInt(lim.fileMb) || (lim.cpuSec !== null && !isPosInt(lim.cpuSec))) {
-    throw new Error('limits must be positive integers');
-  }
-  const userEnv = env ?? {};
-  for (const [k, v] of Object.entries(userEnv)) {
-    if (!ENV_KEY_RE.test(k) || typeof v !== 'string' || v.includes('\0')) throw new Error(`invalid env entry: ${k}`);
-  }
-  if (ctx.driver === 'docker' && !IMAGE_RE.test(image ?? '')) throw new Error('docker sandbox needs a valid image name');
+  const lim = limitsOf(limits);
+  const userEnv = checkEnv(env);
+  const isDocker = ctx.driver === 'docker';
+  if (isDocker && !IMAGE_RE.test(image ?? '')) throw new Error('docker sandbox needs a valid image name');
 
   const started = Date.now();
   const containerName = `kiln-run-${randomUUID()}`;
   const workdir = path.join(ctx.dataDir, 'runs', randomUUID());
+  const owner = ownerFor(ctx.driver);
   const st = { child: null, stop: null, pending: [], stdinEnded: false, killed: false, truncated: false, outBytes: 0, finished: false };
   const notice = (text) => onOutput('system', text);
-
-  // Chown only matters when root: the process driver then runs steps as 65534, and docker runs them as 65534 too.
-  const own = (p) => (ROOT ? chown(p, SANDBOX_UID, SANDBOX_UID) : undefined);
-  async function mkdirOwned(dir) {
-    await mkdir(dir).catch((e) => { if (e.code !== 'EEXIST') throw e; });
-    await own(dir);
-  }
 
   async function prepare() {
     // Parent must stay traversable (0755) for the unprivileged sandbox uid; only the run dir itself is private.
     await mkdir(path.dirname(workdir), { recursive: true, mode: 0o755 });
-    await mkdir(workdir, { mode: 0o700 });
-    await own(workdir);
-    if (ctx.driver === 'docker' && !ROOT) await chmod(workdir, 0o777);
-    await mkdirOwned(path.join(workdir, '.tmp'));
-    for (const [rel, content] of entries) {
-      const segs = rel.split('/');
-      let dir = workdir;
-      for (const seg of segs.slice(0, -1)) {
-        dir = path.join(dir, seg);
-        await mkdirOwned(dir);
-      }
-      const file = path.join(dir, segs.at(-1));
-      await writeFile(file, content, { flag: 'wx' });
-      await own(file);
-    }
+    await writeWorkspace(workdir, entries, owner);
   }
 
   function runStep(i) {
     const step = steps[i];
     const label = step.label ?? step.cmd[0];
-    const isDocker = ctx.driver === 'docker';
     // The docker client keeps the host env (it needs its own config); the container gets only dockerArgs' -e list.
     const argv = isDocker
-      ? ['docker', ...dockerArgs({ name: containerName, workdir, image, cmd: step.cmd, env: userEnv, memMb: step.memMb ?? null, pids: lim.pids, fileMb: lim.fileMb, cpuSec: lim.cpuSec })]
+      ? ['docker', ...dockerArgs({
+        name: containerName, workdir, image, cmd: step.cmd, env: userEnv, memMb: step.memMb ?? null,
+        pids: lim.pids, fileMb: lim.fileMb, cpuSec: lim.cpuSec, user: `${owner}:${owner}`, runtime: ctx.runtime,
+        labels: [...ctx.labels, 'kiln.sandbox=run'],
+      })]
       : (ctx.prlimit ? ['prlimit', ...prlimitArgs(lim, step.memMb ?? null), '--', ...step.cmd] : step.cmd);
     const [file, ...args] = argv;
     const childEnv = isDocker
@@ -242,6 +330,8 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx
         st.stop = null;
         // A killed docker client leaves its container running; remove it before the workdir is deleted.
         if (stopped && isDocker) await execFileP('docker', ['rm', '-f', containerName]).catch(() => {});
+        // Docker reports a SIGKILLed container as 137: that is the memory cap (or the kernel OOM killer) in practice.
+        if (isDocker && !stopped && exitInfo?.code === 137) notice(`${label} was killed by the sandbox (137: most likely out of memory)`);
         resolve({ code: exitInfo?.code ?? null, signal: exitInfo?.signal ?? null, timedOut });
       };
       child.on('exit', (code, signal) => {
@@ -293,6 +383,9 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx
     try {
       await prepare();
       return await runSteps();
+    } catch (e) {
+      notice(`could not prepare the run: ${e.message}`);
+      return { code: null, signal: null, timedOut: false, killed: st.killed, outputTruncated: false, durationMs: Date.now() - started, failedStep: 0 };
     } finally {
       st.finished = true;
       st.stop?.();
@@ -301,4 +394,203 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx
   })();
 
   return { write, closeStdin, kill, done };
+}
+
+// ---- Docker terminals ----
+
+// One Engine API request over the unix socket. Resolves { status, data } (data is parsed JSON when it can be).
+function engine(socket, method, urlPath) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ socketPath: socket, method, path: urlPath }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let data = text;
+        try { data = text ? JSON.parse(text) : null; } catch { /* plain text error */ }
+        resolve({ status: res.statusCode, data });
+      });
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+// Attaches to a created container before it starts (so no first byte is lost). The 101 upgrade hands back the raw
+// tty stream; `head` holds bytes that arrived with the upgrade response.
+function attachHijack(socket, name) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      socketPath: socket, method: 'POST', path: `/containers/${name}/attach?stream=1&stdin=1&stdout=1&stderr=1`,
+      headers: { Connection: 'Upgrade', Upgrade: 'tcp' },
+    });
+    req.on('upgrade', (res, sock, head) => resolve({ socket: sock, head }));
+    req.on('response', (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => reject(new Error(`docker attach failed (${res.statusCode}): ${Buffer.concat(chunks).toString('utf8').trim()}`)));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+// A shell in its own container, same flags as a run, with a pty. Resolves to a handle right away; the container is
+// created in the background. handle.done resolves when the shell ends (exit, kill, idle timeout, output cap, error).
+async function openShell(o, ctx) {
+  const entries = checkFiles(o.files);
+  if (!IMAGE_RE.test(o.image ?? '')) throw new Error('docker sandbox needs a valid image name');
+  if (!Array.isArray(o.cmd) || o.cmd.length === 0 || o.cmd.some((a) => typeof a !== 'string' || a.includes('\0'))) {
+    throw new Error('shell cmd must be a non-empty array of strings');
+  }
+  const lim = limitsOf(o.limits);
+  const userEnv = checkEnv(o.env ?? {});
+  const owner = ownerFor('docker');
+  const name = `kiln-sh-${randomUUID()}`;
+  const workdir = path.join(ctx.dataDir, 'runs', randomUUID());
+  const onOutput = o.onOutput ?? (() => {});
+  const started = Date.now();
+  const decoder = new StringDecoder('utf8');
+  let end;
+  const ended = new Promise((resolve) => { end = resolve; });
+  let killed = false;
+  let idle = false;
+  let truncated = false;
+  let outBytes = 0;
+  let socket = null;
+  let pendingInput = []; // typed before the container is attached: sent on attach, nothing is dropped
+  let idleTimer = null;
+  let size = { cols: o.cols, rows: o.rows };
+  let running = false;
+  let code = null;
+
+  const resizeNow = () => (running && size
+    ? engine(ctx.socket, 'POST', `/containers/${name}/resize?h=${size.rows}&w=${size.cols}`).catch(() => {})
+    : Promise.resolve());
+  const touch = () => {
+    if (!o.idleMs) return;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      idle = true;
+      onOutput('stdout', `\r\n[closed: no input for ${Math.round(o.idleMs / 1000)} s]\r\n`);
+      end();
+    }, o.idleMs);
+  };
+  const onData = (buf) => {
+    if (truncated) return;
+    const room = Math.max((o.outputBytes ?? 16 * MB) - outBytes, 0);
+    const part = buf.length > room ? buf.subarray(0, room) : buf;
+    outBytes += part.length;
+    const text = decoder.write(part);
+    if (text) onOutput('stdout', text);
+    if (part.length < buf.length) {
+      truncated = true;
+      onOutput('stdout', `\r\n[closed: output limit of ${o.outputBytes ?? 16 * MB} bytes reached]\r\n`);
+      end();
+    }
+  };
+
+  // Project -> terminal sync. Changed files are staged on the host and copied in with `docker cp`, which resolves paths
+  // inside the container: the server never writes through /work, where a shell user could plant a symlink to a host path.
+  // Files the project deleted are removed as the shell user. A project change overwrites the same file in the terminal.
+  let mirror = new Map(entries); // the project files /work holds now
+  let desired = new Map(entries);
+  let syncing = Promise.resolve();
+  const applySync = async () => {
+    if (!running || killed) return;
+    let want;
+    try { want = new Map(checkFiles(desired)); } catch (e) { onOutput('stdout', `\r\n[sync stopped: ${e.message}]\r\n`); return; }
+    const writes = [...want].filter(([p, c]) => mirror.get(p) !== c);
+    if (writes.length) {
+      const stage = `${workdir}.sync-${randomUUID()}`;
+      try {
+        for (const [p, c] of writes) await stageFile(stage, p, c, owner);
+        await execFileP('docker', ['cp', `${stage}/.`, `${name}:/work/`], { timeout: 30000 });
+        for (const [p, c] of writes) mirror.set(p, c);
+      } catch (e) {
+        onOutput('stdout', `\r\n[sync failed: ${(e.stderr || e.message || '').trim().split('\n')[0]}]\r\n`);
+      } finally {
+        await rm(stage, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+    for (const p of [...mirror.keys()].filter((k) => !want.has(k))) {
+      await execFileP('docker', ['exec', '-u', `${owner}:${owner}`, name, 'rm', '-rf', '--', `/work/${p}`], { timeout: 30000 })
+        .then(() => mirror.delete(p), () => {});
+    }
+  };
+  const sync = (files) => {
+    desired = new Map(files);
+    syncing = syncing.then(applySync, applySync);
+    return syncing;
+  };
+
+  const done = (async () => {
+    try {
+      await mkdir(path.dirname(workdir), { recursive: true, mode: 0o755 });
+      await writeWorkspace(workdir, entries, owner);
+      if (!killed) {
+        await execFileP('docker', ['create', '-i', '-t', ...dockerFlags({
+          name, workdir, env: { TERM: 'xterm-256color', PS1: 'kiln:/project$ ', ...userEnv }, memMb: o.memMb ?? null,
+          pids: lim.pids, fileMb: lim.fileMb, cpuSec: lim.cpuSec, user: `${owner}:${owner}`, runtime: ctx.runtime,
+          labels: [...ctx.labels, 'kiln.sandbox=shell'],
+        }), o.image, ...o.cmd], { timeout: 60000 });
+      }
+      if (!killed) {
+        const att = await attachHijack(ctx.socket, name);
+        socket = att.socket;
+        socket.on('data', onData);
+        socket.on('error', () => {});
+        socket.on('close', () => setTimeout(end, 1000).unref()); // the waiter below normally reports the exit first
+        if (att.head.length) onData(att.head);
+        for (const chunk of pendingInput.splice(0)) socket.write(chunk);
+        const res = await engine(ctx.socket, 'POST', `/containers/${name}/start`);
+        if (res.status >= 300) throw new Error(`docker could not start the shell: ${res.data?.message ?? res.status}`);
+        running = true;
+        await resizeNow();
+        touch();
+        await sync(desired);
+        engine(ctx.socket, 'POST', `/containers/${name}/wait`).then((w) => { code = w.data?.StatusCode ?? null; end(); }, () => end());
+        await ended;
+      }
+    } catch (e) {
+      onOutput('stdout', `\r\n${e.message}\r\n`);
+    } finally {
+      clearTimeout(idleTimer);
+      socket?.destroy();
+      await execFileP('docker', ['rm', '-f', name]).catch(() => {});
+      await rm(workdir, { recursive: true, force: true }).catch(() => {});
+    }
+    return {
+      code: killed ? null : code, signal: killed ? 'SIGKILL' : null, timedOut: false, killed, idle,
+      outputTruncated: truncated, durationMs: Date.now() - started,
+    };
+  })();
+
+  return {
+    write(data) {
+      if (killed) return;
+      touch();
+      if (socket) socket.write(data);
+      else pendingInput.push(data);
+    },
+    resize(cols, rows) {
+      size = { cols, rows };
+      touch();
+      return resizeNow();
+    },
+    kill() {
+      if (killed) return;
+      killed = true;
+      end();
+    },
+    sync,
+    done,
+  };
+}
+
+// Images that the given languages need, checked against the local docker image store. Never pulls.
+export async function missingImages(sandbox, images) {
+  const { daemonError, present } = await sandbox.imageStatus();
+  return { daemonError, missing: [...new Set(images)].filter((i) => !present.has(i)) };
 }

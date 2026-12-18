@@ -164,3 +164,21 @@ test('a failing file load returns a styled 500 with the security headers', async
   assertSecure(r);
   assert.ok(!(await r.text()).includes('boom'));
 });
+
+test('a logged-out or password-changed session loses its preview capabilities at once', async (t) => {
+  const s = await setup(t);
+  const url = await s.mint(s.editor);
+  assert.equal((await s.get(url)).status, 200);
+  assert.equal((await s.app.api('POST', '/api/auth/logout', {}, s.editor.token)).status, 200);
+  const after = await s.get(url);
+  assert.equal(after.status, 404, 'a capability minted by a revoked session must not keep serving files');
+  assertSecure(after);
+});
+
+test('capability minting is limited to 30 per user per minute', async (t) => {
+  const s = await setup(t);
+  for (let i = 0; i < 30; i++) assert.equal((await s.app.api('POST', `/api/preview/${s.pid}`, {}, s.owner.token)).status, 200, `mint ${i}`);
+  assert.equal((await s.app.api('POST', `/api/preview/${s.pid}`, {}, s.owner.token)).status, 429);
+  // The limit is per user: another member can still mint.
+  assert.equal((await s.app.api('POST', `/api/preview/${s.pid}`, {}, s.editor.token)).status, 200);
+});

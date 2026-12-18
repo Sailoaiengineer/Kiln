@@ -1,5 +1,6 @@
-// Terminal sessions over term.* events. Docker sandbox: a real sh inside the language container (runner.shell).
-// Process sandbox (dev): the Kiln shell below, a JS command set over the project files. Never a host shell.
+// Terminal sessions over term.* events. Docker sandbox: a real sh with a pty inside its own container (runner.shell); keys,
+// resize and close go straight to it. Process sandbox (dev): the Kiln shell below, a JS command set over the project files.
+// Never a host shell.
 import { HttpError, str } from '../../lib/http.js';
 import { requireRole, newId } from '../../lib/access.js';
 
@@ -21,8 +22,9 @@ const HELP = [
 ].join('\r\n') + '\r\n';
 
 // runner (from index.js): start({ user, client, projectId, entry, args, listener }) -> Promise<{ runId, language, handle }>;
-// shell({ user, projectId, listener }) -> Promise<handle>, listener.exit(result) when the shell ends; files(projectId) -> Promise<Map>.
-// listener.output(runId, stream, data) / listener.exit(runId, result) for programs. handle: { write, kill }.
+// shell({ user, projectId, cols, rows, listener }) -> Promise<handle>, listener.exit(result) when the shell ends; files(projectId) -> Promise<Map>.
+// listener.output(runId, stream, data) / listener.exit(runId, result) for programs. handle: { write, kill }; a docker shell
+// handle also has resize(cols, rows) and done (a promise that settles when the container is gone).
 // languages() -> the list GET /api/run/languages serves.
 export function initTerminal(ctx, runner) {
   const terms = new Map(); // termId -> term
@@ -107,14 +109,13 @@ export function initTerminal(ctx, runner) {
     try { await COMMANDS[name](term, args); } catch (e) { if (!e.status) ctx.log('error', e); out(term, `${name}: ${e.message}\n`); }
   }
 
-  async function shellKey(term, ch, next) {
+  async function shellKey(term, ch) {
     if (ch === '\x03') { term.line = ''; return out(term, '^C\n' + prompt); }
     if (ch === '\r' || ch === '\n') {
       const cmd = term.line;
       term.line = ''; out(term, '\n');
       if (cmd.trim()) { term.history.push(cmd); if (term.history.length > MAX_HISTORY) term.history.shift(); }
       term.hist = term.history.length;
-      if (docker) return term.shell.write(cmd + '\n');
       await execute(term, cmd);
       if (!term.exited && !term.run) out(term, PROMPT);
       return;
@@ -141,6 +142,7 @@ export function initTerminal(ctx, runner) {
   }
 
   async function input(term, data) {
+    if (docker) { term.shell?.write(data); return; } // the pty does the echo, line editing and history
     for (let i = 0; i < data.length && !term.exited; i++) {
       const ch = data[i];
       if (ch === '\n' && data[i - 1] === '\r') continue; // CRLF from a paste is one Enter
@@ -152,7 +154,7 @@ export function initTerminal(ctx, runner) {
         continue;
       }
       if (term.run) programKey(term, ch);
-      else await shellKey(term, ch, data[i + 1]);
+      else await shellKey(term, ch);
     }
   }
 
@@ -160,16 +162,22 @@ export function initTerminal(ctx, runner) {
     const projectId = str(msg.projectId, 'projectId', { max: 100 });
     const user = client.user;
     requireRole(ctx.db, projectId, user.id, 'Editor');
+    const cols = size(msg.cols), rows = size(msg.rows);
     if ([...terms.values()].filter((t) => t.userId === user.id).length >= MAX_TERMS) throw new HttpError(429, `At most ${MAX_TERMS} terminals per user`);
-    const term = { termId: newId('t_'), userId: user.id, user, projectId, client, line: '', history: [], hist: 0, pending: '', run: null, shell: null, exited: false, chain: Promise.resolve() };
+    const term = { termId: newId('t_'), userId: user.id, user, projectId, client, line: '', history: [], hist: 0, pending: '', run: null, shell: null, exited: false, chain: Promise.resolve(), ended: null };
     terms.set(term.termId, term);
     if (docker) {
       const listener = { output: (data) => out(term, data), exit: (r) => closeTerm(term, r.code ?? 0) };
-      // Keystrokes queue behind the shell start so none reach a shell that does not exist yet.
-      term.chain = runner.shell({ user, projectId, listener }).then((h) => { if (term.exited) h.kill(); else term.shell = h; }, (e) => {
+      // Keystrokes and resizes queue behind the shell start (not its end), so none reach a shell that does not exist yet.
+      const ready = runner.shell({ user, projectId, cols, rows, listener }).then((h) => {
+        if (term.exited) h.kill(); else term.shell = h;
+        return h;
+      }, (e) => {
         if (!e.status) ctx.log('error', e);
         out(term, `${e.message}\r\n`); closeTerm(term, 1);
       });
+      term.chain = ready.then(() => {});
+      term.ended = ready.then((h) => h?.done);
     } else {
       setImmediate(() => out(term, WELCOME + PROMPT));
     }
@@ -188,9 +196,9 @@ export function initTerminal(ctx, runner) {
         return {};
       }
       case 'term.resize': {
-        const cols = Number(msg.cols), rows = Number(msg.rows);
-        if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 1 || rows < 1 || cols > 1000 || rows > 1000) throw new HttpError(400, 'cols and rows must be integers 1-1000');
-        return {}; // shortcut: the sandbox has no pty, so the size is validated and ignored; add a tty mode to sandbox.js to use it
+        const cols = size(msg.cols), rows = size(msg.rows);
+        if (docker) enqueue(term, () => term.shell?.resize(cols, rows));
+        return {};
       }
       case 'term.close': closeTerm(term); return {};
       default: throw new HttpError(400, `Unknown terminal message ${msg.t}`);
@@ -199,7 +207,20 @@ export function initTerminal(ctx, runner) {
 
   ctx.hub.onClose((client) => { for (const t of [...terms.values()]) if (t.client === client) closeTerm(t); });
 
-  return { closeAll: () => { for (const t of [...terms.values()]) closeTerm(t); } };
+  return {
+    closeAll: () => {
+      const ended = [...terms.values()].map((t) => t.ended ?? Promise.resolve());
+      for (const t of [...terms.values()]) closeTerm(t);
+      return Promise.allSettled(ended);
+    },
+  };
+}
+
+// Terminal size from the client: an integer 1-1000 (the pty has no other use for it).
+function size(v) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 1000) throw new HttpError(400, 'cols and rows must be integers 1-1000');
+  return n;
 }
 
 // Immediate children of a folder in a flat path list, folders with a trailing slash. null when the folder does not exist.

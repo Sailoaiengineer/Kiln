@@ -98,6 +98,73 @@ test('private channels are hidden until a member adds you', () => {
   } finally { t.close(); }
 });
 
+test('private channel membership: only the creator or a project Admin adds people, not any member who can read it', () => {
+  const t = setup();
+  try {
+    const { db, store } = t;
+    const s = scene(db);
+    const secret = store.createChannel({ projectId: s.project, name: 'secret', isPrivate: true, createdBy: s.owner.id, memberIds: [s.editor.id] });
+    // The editor can read #secret (they were added), but did not create it and is not an Admin: they must not widen it.
+    assert.throws(() => store.addMember(secret.id, s.viewer.id, s.editor.id), { status: 403 });
+    assert.deepEqual(store.getChannel(secret.id, s.editor.id).memberIds.sort(), [s.owner.id, s.editor.id].sort());
+    assert.throws(() => store.getChannel(secret.id, s.viewer.id), { status: 404 });
+    // The creator (and any project Admin) may add.
+    assert.ok(store.addMember(secret.id, s.viewer.id, s.owner.id).memberIds.includes(s.viewer.id));
+  } finally { t.close(); }
+});
+
+test('sending is limited to 30 messages per user per 10 seconds, over REST and WS alike (both call addMessage)', () => {
+  const t = setup();
+  try {
+    const { db, store } = t;
+    const s = scene(db);
+    const g = general(store, s.project, s.owner.id);
+    for (let i = 0; i < 30; i++) store.addMessage({ channelId: g.id, userId: s.editor.id, body: `m${i}` });
+    assert.throws(() => store.addMessage({ channelId: g.id, userId: s.editor.id, body: 'one too many' }), { status: 429 });
+    // Another member is not affected by this member's burst.
+    assert.equal(store.addMessage({ channelId: g.id, userId: s.viewer.id, body: 'fine' }).body, 'fine');
+    t.tick(10_000);
+    assert.equal(store.addMessage({ channelId: g.id, userId: s.editor.id, body: 'after the window' }).body, 'after the window');
+  } finally { t.close(); }
+});
+
+test('a DM needs a shared project right now: someone removed from the project loses their DMs, a self-note keeps working', () => {
+  const t = setup();
+  try {
+    const { db, store } = t;
+    const s = scene(db);
+    general(store, s.project, s.owner.id);
+    const dm = store.openDm(s.editor.id, s.viewer.id);
+    const note = store.openDm(s.viewer.id, s.viewer.id);
+    store.addMessage({ channelId: dm.id, userId: s.editor.id, body: 'before removal' });
+    db.prepare('DELETE FROM members WHERE project_id = ? AND user_id = ?').run(s.project, s.viewer.id);
+    assert.throws(() => store.listMessages(dm.id, s.viewer.id), { status: 404 }, 'the removed member must not read the DM');
+    assert.throws(() => store.addMessage({ channelId: dm.id, userId: s.viewer.id, body: 'still here?' }), { status: 404 });
+    assert.equal(store.listMessages(note.id, s.viewer.id).length, 0, 'a self-note needs no project');
+  } finally { t.close(); }
+});
+
+test('posting in a 50-member project prepares no statements, and text without @ skips the mention scan', () => {
+  const t = setup();
+  try {
+    const { db, store } = t;
+    const s = scene(db);
+    const people = [];
+    for (let i = 0; i < 47; i++) {
+      const u = makeUser(db, `Member${i} Person`).user;
+      addMember(db, s.project, u.id, 'Editor');
+      people.push(u);
+    }
+    const g = general(store, s.project, s.owner.id);
+    const spy = mock.method(db, 'prepare');
+    store.addMessage({ channelId: g.id, userId: s.owner.id, body: 'no mention in this text' });
+    assert.equal(spy.mock.callCount(), 0, 'a post must not prepare statements per call or per member');
+    const m = store.addMessage({ channelId: g.id, userId: s.owner.id, body: 'hi @Member7 and @member8, welcome' });
+    assert.equal(spy.mock.callCount(), 0);
+    assert.deepEqual([...m.mentions].sort(), [people[7].id, people[8].id].sort());
+  } finally { t.close(); }
+});
+
 test('join and leave follow channel type', () => {
   const t = setup();
   try {

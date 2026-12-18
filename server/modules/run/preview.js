@@ -1,9 +1,13 @@
 // Live preview: short-lived capability URLs (/preview/<capId>/) that serve a project's current files under a sandboxing CSP.
 // Iframes cannot send Bearer headers, so the capability id is the credential; membership is re-checked on every request.
 import { randomBytes } from 'node:crypto';
-import { requireRole, roleIn } from '../../lib/access.js';
+import { requireRole, roleIn, sha256 } from '../../lib/access.js';
+import { HttpError } from '../../lib/http.js';
+import { createLimiter } from '../../lib/ratelimit.js';
 
 const TTL_MS = 60 * 60 * 1000;
+const MINT_WINDOW_MS = 60 * 1000;
+const MINT_MAX = 30; // per user: a preview is minted when the panel opens or its link lapses, never in a loop
 
 // The sandbox directive gives every preview an opaque origin, so it can never read Kiln's localStorage token.
 const CSP = "sandbox allow-scripts allow-forms allow-modals; default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'";
@@ -43,13 +47,18 @@ function reply(res, status, type, body) {
 }
 
 export function initPreview(ctx) {
-  const caps = new Map(); // capId -> { projectId, userId, expiresAt }; per app instance
-  ctx.router.post('/api/preview/:projectId', ({ params, user }) => {
+  const caps = new Map(); // capId -> { projectId, userId, sessionHash, expiresAt }; per app instance
+  const mints = createLimiter({ windowMs: MINT_WINDOW_MS, max: MINT_MAX });
+  // The session behind a capability must still exist: logout and password changes revoke previews too.
+  const sessionAlive = (hash) => !!ctx.db.prepare('SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at > ?').get(hash, Date.now());
+  ctx.router.post('/api/preview/:projectId', ({ req, params, user }) => {
     requireRole(ctx.db, params.projectId, user.id); // any member; 404 for non-members
+    if (!mints.take(user.id)) throw new HttpError(429, 'Too many preview requests. Wait a minute.');
     const now = Date.now();
     for (const [id, c] of caps) if (c.expiresAt <= now) caps.delete(id);
+    const bearer = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : new URL(req.url, 'http://x').searchParams.get('token');
     const capId = randomBytes(16).toString('base64url');
-    caps.set(capId, { projectId: params.projectId, userId: user.id, expiresAt: now + TTL_MS });
+    caps.set(capId, { projectId: params.projectId, userId: user.id, sessionHash: sha256(bearer ?? ''), expiresAt: now + TTL_MS });
     return { url: `/preview/${capId}/` };
   });
 
@@ -57,7 +66,7 @@ export function initPreview(ctx) {
   const serve = async ({ params, res }) => {
     const cap = caps.get(params.capId);
     if (!cap || cap.expiresAt <= Date.now()) { caps.delete(params.capId); return reply(res, 404, HTML, inject(gone())); }
-    if (!roleIn(ctx.db, cap.projectId, cap.userId)) return reply(res, 404, HTML, inject(gone()));
+    if (!roleIn(ctx.db, cap.projectId, cap.userId) || !sessionAlive(cap.sessionHash)) { caps.delete(params.capId); return reply(res, 404, HTML, inject(gone())); }
     if (params.path === undefined) { // '/preview/<id>' -> trailing slash so relative asset URLs resolve inside the capability
       res.writeHead(302, { ...SECURITY, location: `/preview/${encodeURIComponent(params.capId)}/` });
       return res.end();

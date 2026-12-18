@@ -399,3 +399,120 @@ test('lifecycle hooks fire after removal, leave and deletion; a failing hook doe
     assert.deepEqual(deleted, [f.pid]);
   } finally { await t.close(); }
 });
+
+// Adds users to a project until it has n members (the test owns the roster, so the cap is exercised directly).
+function fillTo(t, pid, n) {
+  const count = () => t.ctx.db.prepare('SELECT COUNT(*) AS n FROM members WHERE project_id = ?').get(pid).n;
+  while (count() < n) addMember(t.ctx.db, pid, makeUser(t.ctx.db, `Member ${count()}`).user.id, 'Viewer');
+  return count();
+}
+
+// Counts the SQL statements a block of code prepares on the app's database.
+async function queriesDuring(t, fn) {
+  const { db } = t.ctx;
+  const real = db.prepare;
+  let n = 0;
+  db.prepare = (...a) => { n++; return real.apply(db, a); };
+  try { await fn(); } finally { delete db.prepare; }
+  return n;
+}
+
+test('the default cap is 50 members: the 50th joins, the 51st is refused with 409 naming the limit', async () => {
+  const t = await boot();
+  try {
+    const f = fixture(t);
+    assert.equal(fillTo(t, f.pid, 49), 49);
+    const inv = (await f.call('Admin', 'POST', f.url('/invites'), { role: 'Viewer', maxUses: 5 })).data;
+    const fiftieth = makeUser(t.ctx.db, 'Fiftieth');
+    assert.equal((await t.api('POST', `/api/invites/${inv.token}/accept`, {}, fiftieth.token)).status, 200);
+    assert.equal(f.roleOf(fiftieth.user.id), 'Viewer');
+
+    const fiftyFirst = makeUser(t.ctx.db, 'Fifty First');
+    const refused = await t.api('POST', `/api/invites/${inv.token}/accept`, {}, fiftyFirst.token);
+    assert.equal(refused.status, 409);
+    assert.equal(refused.data.error, 'This project has reached its 50-member limit');
+    assert.equal(f.roleOf(fiftyFirst.user.id), null, 'the refused user is not added');
+    assert.equal(t.ctx.db.prepare('SELECT uses FROM invites WHERE id = ?').get(inv.id).uses, 1, 'the refused accept does not use up a slot');
+    assert.equal(t.ctx.db.prepare('SELECT COUNT(*) AS n FROM members WHERE project_id = ?').get(f.pid).n, 50);
+  } finally { await t.close(); }
+});
+
+test('a member already at the cap can still take a higher role; the cap message uses the configured number', async () => {
+  const t = await boot({ maxMembers: 3 });
+  try {
+    const owner = makeUser(t.ctx.db, 'Owner');
+    const pid = makeProject(t.ctx.db, owner.user.id, 'small');
+    const viewer = makeUser(t.ctx.db, 'Viewer');
+    addMember(t.ctx.db, pid, viewer.user.id, 'Viewer');
+    const extra = makeUser(t.ctx.db, 'Third');
+    const invite = (await t.api('POST', `/api/projects/${pid}/invites`, { role: 'Editor' }, owner.token)).data;
+    assert.equal((await t.api('POST', `/api/invites/${invite.token}/accept`, {}, extra.token)).status, 200, 'the third member fits');
+
+    const late = makeUser(t.ctx.db, 'Fourth');
+    const refused = await t.api('POST', `/api/invites/${invite.token}/accept`, {}, late.token);
+    assert.equal(refused.status, 409);
+    assert.equal(refused.data.error, 'This project has reached its 3-member limit');
+
+    const promo = (await t.api('POST', `/api/projects/${pid}/invites`, { role: 'Admin' }, owner.token)).data;
+    assert.equal((await t.api('POST', `/api/invites/${promo.token}/accept`, {}, viewer.token)).data.role, 'Admin', 'an existing member keeps access at the cap');
+    assert.equal(t.ctx.db.prepare('SELECT COUNT(*) AS n FROM members WHERE project_id = ?').get(pid).n, 3);
+  } finally { await t.close(); }
+});
+
+test('the member service refuses a join past the cap too, so any module adding members is bound by it', async () => {
+  const t = await boot({ maxMembers: 2 });
+  try {
+    const f = fixture(t);
+    const { addMember: add } = t.ctx.services.projects;
+    assert.throws(() => add(f.pid, makeUser(t.ctx.db).user.id, 'Viewer'), { status: 409, message: 'This project has reached its 2-member limit' });
+    assert.equal(t.ctx.db.prepare('SELECT COUNT(*) AS n FROM members WHERE project_id = ?').get(f.pid).n, 4, 'nothing was inserted');
+  } finally { await t.close(); }
+});
+
+test('an Admin can create 30 invite links an hour; the 31st is refused with Retry-After', async () => {
+  const t = await boot();
+  try {
+    const f = fixture(t);
+    for (let i = 0; i < 30; i++) assert.equal((await f.call('Admin', 'POST', f.url('/invites'), { role: 'Viewer' })).status, 200, `invite ${i + 1}`);
+    const blocked = await fetch(`${t.base}${f.url('/invites')}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${f.tok('Admin')}` }, body: '{"role":"Viewer"}',
+    });
+    assert.equal(blocked.status, 429);
+    const secs = Number(blocked.headers.get('retry-after'));
+    assert.ok(secs > 3500 && secs <= 3600, `retry-after ${secs}`);
+    assert.equal(t.ctx.db.prepare('SELECT COUNT(*) AS n FROM invites WHERE project_id = ?').get(f.pid).n, 30);
+    assert.equal((await f.call('Owner', 'POST', f.url('/invites'), { role: 'Viewer' })).status, 200, 'the limit is per user');
+  } finally { await t.close(); }
+});
+
+test('member lookups by user and invite listings use indexes (projects-003)', async () => {
+  const t = await boot();
+  try {
+    const plan = (sql, ...args) => t.ctx.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map((r) => r.detail).join(' | ');
+    assert.match(plan('SELECT project_id FROM members WHERE user_id = ?', 'u'), /members_user/);
+    assert.match(plan('SELECT id FROM invites WHERE project_id = ? ORDER BY created_at DESC', 'p'), /invites_project_created/);
+  } finally { await t.close(); }
+});
+
+test('listing projects and bootstrapping costs the same number of queries however many projects or authors there are', async () => {
+  const t = await boot();
+  try {
+    const f = fixture(t);
+    const small = await queriesDuring(t, () => f.call('Viewer', 'GET', '/api/projects'));
+    const bootSmall = await queriesDuring(t, () => f.call('Viewer', 'GET', '/api/bootstrap'));
+    for (let i = 0; i < 4; i++) {
+      const pid = makeProject(t.ctx.db, f.id('Owner'), `extra ${i}`);
+      addMember(t.ctx.db, pid, f.id('Viewer'), 'Viewer');
+      for (let k = 0; k < 3; k++) addMember(t.ctx.db, pid, makeUser(t.ctx.db, `Busy ${i}.${k}`).user.id, 'Editor');
+      t.ctx.db.prepare('INSERT INTO activity (project_id, user_id, text, sub, at) VALUES (?,?,?,?,?)').run(pid, f.id('Owner'), 'Did a thing', '', Date.now());
+      t.ctx.db.prepare('INSERT INTO activity (project_id, user_id, text, sub, at) VALUES (?,?,?,?,?)').run(pid, f.id('Editor'), 'Also a thing', '', Date.now());
+    }
+    const projects = (await f.call('Viewer', 'GET', '/api/projects')).data;
+    assert.equal(projects.length, 5);
+    assert.equal(projects.find((p) => p.name === 'extra 0').members.length, 5);
+    assert.equal(await queriesDuring(t, () => f.call('Viewer', 'GET', '/api/projects')), small, 'project list does not query per project');
+    assert.equal(await queriesDuring(t, () => f.call('Viewer', 'GET', '/api/bootstrap')), bootSmall, 'bootstrap does not query per project or author');
+    const b = (await f.call('Viewer', 'GET', '/api/bootstrap')).data;
+    assert.ok(b.users[f.id('Editor')] && b.users[f.id('Owner')], 'activity authors are resolved in one batch');
+  } finally { await t.close(); }
+});

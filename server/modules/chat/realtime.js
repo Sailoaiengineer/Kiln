@@ -87,6 +87,10 @@ export function registerRealtime(ctx, store) {
   ctx.services.chatRealtime = {
     revoke(userId, projectId) {
       for (const { id } of db.prepare('SELECT id FROM channels WHERE project_id = ?').all(projectId)) events.unsubscribeUser(id, userId);
+      // DMs need a shared project: stop the live pushes of every DM the user can no longer read.
+      for (const { id } of db.prepare(`SELECT c.id FROM channels c JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ? WHERE c.kind = 'dm'`).all(userId)) {
+        if (!store.canAccess(id, userId)) events.unsubscribeUser(id, userId);
+      }
     },
   };
 }

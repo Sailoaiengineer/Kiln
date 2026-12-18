@@ -1,0 +1,64 @@
+# Kiln server in production. Copy .env.example's variables into a .env file next to this one (see docs/DEPLOY.md).
+#
+#   docker compose up -d --build
+#
+# Read this before deploying: the Docker socket below is ROOT-EQUIVALENT ON THE HOST.
+# Kiln needs it to start one container per run and per terminal. Anything that can talk to the socket (including
+# the Kiln server process, or any code that escapes a run container) can start a privileged container and take the
+# whole machine. Options, from most to least isolated:
+#   1. A separate runner host: a dedicated Docker host that only runs Kiln's run containers, reached over a private network.
+#      Today Kiln's Engine client speaks only to a unix socket, so this needs the server to reach the socket through
+#      a local forwarder (for example a socket proxy you run on the runner host), not a plain DOCKER_HOST=tcp://.
+#   2. Rootless Docker (or Podman with the docker API) on a machine dedicated to Kiln: the daemon runs as an unprivileged
+#      user, so an escape gets that user, not root. Point this socket line at that user's socket.
+#   3. A stronger runtime for the run containers: gVisor (runsc) or Sysbox. Install it on the daemon, then set
+#      KILN_DOCKER_RUNTIME=runsc (or sysbox-runc). Kiln passes it as --runtime; it does not install anything.
+# Only mount the socket on a host where Kiln is the only workload you care about. Never on a shared machine.
+
+services:
+  kiln:
+    build: .
+    image: kiln-server:local
+    init: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      NODE_ENV: production
+      PORT: "8787"
+      HOST: 0.0.0.0
+      KILN_DATA: /var/lib/kiln
+      KILN_DB: /var/lib/kiln/kiln.db
+      KILN_SANDBOX: docker
+      # Required. 64 hex characters, e.g. `openssl rand -hex 32`. Encrypts every saved provider API key.
+      KILN_SECRET_KEY: ${KILN_SECRET_KEY:?set KILN_SECRET_KEY in .env (openssl rand -hex 32)}
+      KILN_PUBLIC_URL: ${KILN_PUBLIC_URL:?set KILN_PUBLIC_URL to the public https address, e.g. https://kiln.example.com}
+      # Set to 1 only when exactly one reverse proxy (see docs/DEPLOY.md) sits in front of Kiln.
+      KILN_TRUST_PROXY: ${KILN_TRUST_PROXY:-0}
+      # Optional --runtime for run containers (runsc, sysbox-runc). Empty means the daemon's default runtime.
+      KILN_DOCKER_RUNTIME: ${KILN_DOCKER_RUNTIME:-}
+    ports:
+      # Only the reverse proxy on this host reaches Kiln. Remove the 127.0.0.1 prefix to expose it directly (not advised).
+      - "127.0.0.1:8787:8787"
+    volumes:
+      # Data (database, uploaded assets, run workspaces). The volume is bound to the same absolute path on the host,
+      # so the path the server gives the docker daemon for a run's workdir is also a real host path. Create it first:
+      #   sudo mkdir -p /var/lib/kiln && sudo chown 1000:1000 /var/lib/kiln
+      - kiln-data:/var/lib/kiln
+      # The docker socket (see the warning at the top). Run containers are started through it.
+      - /var/run/docker.sock:/var/run/docker.sock
+    group_add:
+      # The socket is owned by root:docker on most hosts. Give the non-root server user the docker group's id:
+      #   export DOCKER_GID=$(getent group docker | cut -d: -f3)
+      - "${DOCKER_GID:?set DOCKER_GID to the host docker group id (getent group docker | cut -d: -f3)}"
+
+volumes:
+  kiln-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /var/lib/kiln

@@ -1,13 +1,14 @@
 {
   "name": "kiln-server",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "license": "MIT",
   "engines": { "node": ">=22.5" },
   "scripts": {
     "start": "node --no-warnings=ExperimentalWarning index.js",
-    "test": "node --no-warnings=ExperimentalWarning --test --test-concurrency=1 \"test/*.test.js\" \"lib/**/*.test.js\" \"modules/**/*.test.js\""
+    "test": "node --no-warnings=ExperimentalWarning --test --test-concurrency=1 \"test/*.test.js\" \"lib/**/*.test.js\" \"modules/**/*.test.js\"",
+    "test:load": "node --no-warnings=ExperimentalWarning test/load/run.js"
   },
   "dependencies": {
     "lib0": "^0.2.121",

@@ -251,19 +251,30 @@ test('dockerArgs builds the hardened docker run command', () => {
     pids: 32,
     fileMb: 10,
     cpuSec: 5,
+    labels: ['kiln.instance=x', 'kiln.sandbox=run'],
   });
   assert.deepEqual(args, [
     'run', '--rm', '-i', '--name', 'kiln-run-1',
+    '--label', 'kiln.instance=x', '--label', 'kiln.sandbox=run',
+    '--pull', 'never',
     '--network', 'none',
-    '--memory', '256m', '--cpus', '1', '--pids-limit', '32',
-    '--read-only', '--tmpfs', '/tmp:rw,size=64m',
+    '--memory', '256m', '--memory-swap', '256m', '--cpus', '1', '--pids-limit', '32',
+    '--read-only', '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m',
     '--user', '65534:65534', '--security-opt', 'no-new-privileges', '--cap-drop', 'ALL',
-    '--ulimit', `fsize=${10 * 1024 * 1024}:${10 * 1024 * 1024}`,
+    '--ulimit', `fsize=${10 * 1024 * 1024}:${10 * 1024 * 1024}`, '--ulimit', 'nofile=1024:1024',
     '--ulimit', 'cpu=5:5',
     '-e', 'HOME=/work', '-e', 'TMPDIR=/tmp', '-e', 'LANG=C.UTF-8', '-e', 'FOO=bar',
     '-v', '/data/runs/abc:/work', '-w', '/work',
     'kiln/python:3', 'python3', 'main.py',
   ]);
+});
+
+test('dockerArgs passes --runtime only when a runtime is named', () => {
+  const base = { name: 'n', workdir: '/w', image: 'img', cmd: ['x'] };
+  assert.equal(dockerArgs(base).includes('--runtime'), false);
+  assert.equal(dockerArgs({ ...base, runtime: '' }).includes('--runtime'), false);
+  const args = dockerArgs({ ...base, runtime: 'runsc' });
+  assert.equal(args[args.indexOf('--runtime') + 1], 'runsc');
 });
 
 test('dockerArgs falls back to the default memory cap when memMb is null', () => {
