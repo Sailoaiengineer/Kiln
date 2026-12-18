@@ -672,6 +672,7 @@ async function connectProject(id) {
   disconnectProject();
   S.project = id; localStorage.setItem('kiln.project', id);
   S.openTabs = []; S.active = null; S.openDirs = new Set(['src']);
+  S.members = []; S.invites = []; S.lastInvite = null; // per-project settings; the old project's invite link must not show here
   if (!await loadBootstrap(id)) return; // a newer switch started while this one was loading
   const proj = openDoc('project:' + id);
   const chat = createChatStore({ api: { get, post, patch, del }, rt, meId: D.me });
