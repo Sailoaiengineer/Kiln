@@ -5,6 +5,7 @@ import { HttpError } from '../../lib/http.js';
 import { createSession } from '../../lib/access.js';
 
 const STATE_MS = 10 * 60e3;
+const MAX_STATES = 5000; // pending logins held at once; the oldest is dropped first, so /start cannot grow memory without limit
 const COOKIE = 'kiln_oauth';
 const TIMEOUT_MS = 10e3;
 const PROVIDERS = {
@@ -43,10 +44,11 @@ async function githubProfile(cfg, code, redirectUri, f) {
   if (!tok.access_token) throw new OAuthError('provider_error');
   const headers = { authorization: `Bearer ${tok.access_token}`, accept: 'application/vnd.github+json', 'user-agent': 'kiln' };
   const user = await call(f, 'https://api.github.com/user', { headers });
+  if (user.id == null) throw new OAuthError('provider_error');
   const emails = await call(f, 'https://api.github.com/user/emails', { headers });
   const primary = emails.find((e) => e.primary && e.verified);
   if (!primary) throw new OAuthError('email_unverified');
-  return { email: primary.email, name: user.name || user.login };
+  return { subject: String(user.id), email: primary.email, name: user.name || user.login };
 }
 
 async function googleProfile(cfg, code, redirectUri, f) {
@@ -56,14 +58,35 @@ async function googleProfile(cfg, code, redirectUri, f) {
   });
   const info = await call(f, 'https://openidconnect.googleapis.com/v1/userinfo', { headers: { authorization: `Bearer ${tok.access_token}` } });
   if (info.email_verified !== true) throw new OAuthError('email_unverified');
-  return { email: info.email, name: info.name };
+  if (!info.sub) throw new OAuthError('provider_error');
+  return { subject: String(info.sub), email: info.email, name: info.name };
+}
+
+// Pending OAuth logins: state -> { provider, exp }. Entries expire after STATE_MS; take() removes the entry, so a state works once.
+// shortcut: in memory, so pending logins are lost on restart and not shared across instances.
+export function createStateStore({ ttlMs = STATE_MS, max = MAX_STATES } = {}) {
+  const m = new Map(); // insertion-ordered, and every entry has the same ttl, so expired entries sit at the front
+  return {
+    put(state, provider) {
+      const now = Date.now();
+      for (const [k, v] of m) { if (v.exp > now) break; m.delete(k); }
+      while (m.size >= max) m.delete(m.keys().next().value);
+      m.set(state, { provider, exp: now + ttlMs });
+    },
+    take(state) {
+      const entry = m.get(state);
+      m.delete(state);
+      return entry;
+    },
+    get size() { return m.size; },
+  };
 }
 
 const cookieValue = (req, name) => req.headers.cookie?.split('; ').find((c) => c.startsWith(name + '='))?.slice(name.length + 1);
 
 export function mountOAuth(ctx, { findOrCreateUser }) {
   const { router, config } = ctx;
-  const states = new Map(); // state -> { provider, exp }; shortcut: in memory, so pending logins are lost on restart and not shared across instances
+  const states = createStateStore();
   const secure = config.publicUrl.startsWith('https:') ? '; Secure' : '';
   const providerOf = (name) => (Object.hasOwn(PROVIDERS, name) && providerConfigured(config[name]) ? PROVIDERS[name] : null);
   const redirectUri = (p) => `${config.publicUrl}/api/auth/oauth/${p}/callback`;
@@ -82,10 +105,8 @@ export function mountOAuth(ctx, { findOrCreateUser }) {
     const p = params.provider;
     const def = providerOf(p);
     if (!def) throw new HttpError(404, 'Provider not configured');
-    const now = Date.now();
-    for (const [k, v] of states) if (v.exp <= now) states.delete(k);
     const state = randomBytes(24).toString('base64url');
-    states.set(state, { provider: p, exp: now + STATE_MS });
+    states.put(state, p);
     const q = new URLSearchParams({
       client_id: config[p].clientId, redirect_uri: redirectUri(p), response_type: 'code', scope: def.scope, state,
     });
@@ -101,8 +122,7 @@ export function mountOAuth(ctx, { findOrCreateUser }) {
     const p = params.provider;
     if (!providerOf(p)) throw new HttpError(404, 'Provider not configured');
     const fail = (code) => { ctx.log('warn', `oauth ${p} failed: ${code}`); toApp(res, `auth-error=${code}`); };
-    const entry = states.get(query.state);
-    states.delete(query.state);
+    const entry = states.take(query.state);
     if (!entry || entry.provider !== p || entry.exp < Date.now() || cookieValue(req, COOKIE) !== query.state) return fail('state');
     if (query.error) return fail('denied');
     if (!query.code) return fail('missing_code');
@@ -113,7 +133,8 @@ export function mountOAuth(ctx, { findOrCreateUser }) {
         : await googleProfile(config.google, query.code, redirectUri(p), f);
       const email = String(profile.email ?? '').trim().toLowerCase();
       if (!email.includes('@')) throw new OAuthError('provider_error');
-      const user = findOrCreateUser({ email, name: String(profile.name || email.split('@')[0]).slice(0, 80) });
+      const user = findOrCreateUser({ provider: p, subject: profile.subject, email, name: String(profile.name || email.split('@')[0]).slice(0, 80) });
+      if (!user) throw new OAuthError('email_in_use');
       toApp(res, `auth=${createSession(ctx.db, user.id)}`);
     } catch (e) {
       fail(e instanceof OAuthError ? e.code : 'provider_error');

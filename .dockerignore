@@ -1,0 +1,16 @@
+.git
+**/node_modules
+dist
+**/dist
+server/data
+data
+*.db
+*.db-*
+*.key
+.env
+.env.*
+desktop
+docs
+scripts/*.log
+**/*.test.js
+server/test

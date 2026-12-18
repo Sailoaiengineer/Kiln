@@ -6,6 +6,7 @@ import { rank, roleIn, requireRole, sha256, newId } from '../../lib/access.js';
 import { setupPresence } from './presence.js';
 
 const DAY = 86400000;
+const HOUR = 3600000;
 const GRANTABLE = ['Viewer', 'Editor', 'Admin']; // Owner is set only by creating or transferring a project
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const ICON_RE = /^[a-z0-9-]{1,40}$/;
@@ -90,6 +91,11 @@ export default {
   }, {
     id: 'projects-002',
     sql: `ALTER TABLE notifications ADD COLUMN type TEXT NOT NULL DEFAULT 'info';`, // member, invite, ai, mention, info
+  }, {
+    // members' PK is (project_id, user_id), which cannot serve "projects of this user"; invites were listed by project with no index.
+    id: 'projects-003',
+    sql: `CREATE INDEX members_user ON members (user_id);
+    CREATE INDEX invites_project_created ON invites (project_id, created_at);`,
   }],
 
   init(ctx) {
@@ -101,13 +107,25 @@ export default {
 
     const row = (id) => db.prepare('SELECT id, name, description, icon FROM projects WHERE id = ?').get(id);
     const userName = (id) => db.prepare('SELECT name FROM users WHERE id = ?').get(id)?.name ?? '';
-    const view = (p, role) => ({
+    const membersOf = (projectId) => db.prepare('SELECT user_id FROM members WHERE project_id = ? ORDER BY added_at').all(projectId).map((m) => m.user_id);
+    const view = (p, role, members = membersOf(p.id)) => ({
       id: p.id, name: p.name, description: p.description, icon: p.icon, role,
-      members: db.prepare('SELECT user_id FROM members WHERE project_id = ? ORDER BY added_at').all(p.id).map((m) => m.user_id),
+      members,
       online: presence.onlineUsers(p.id).length,
     });
-    const myProjects = (userId) => db.prepare(`SELECT p.id, p.name, p.description, p.icon, m.role FROM projects p
-      JOIN members m ON m.project_id = p.id AND m.user_id = ? ORDER BY p.created_at`).all(userId).map((p) => view(p, p.role));
+    // Two queries however many projects the user is in: their projects, then every member row of those projects at once.
+    const myProjects = (userId) => {
+      const projects = db.prepare(`SELECT p.id, p.name, p.description, p.icon, m.role FROM projects p
+        JOIN members m ON m.project_id = p.id AND m.user_id = ? ORDER BY p.created_at`).all(userId);
+      const byProject = new Map();
+      const memberRows = db.prepare(`SELECT project_id, user_id FROM members
+        WHERE project_id IN (SELECT project_id FROM members WHERE user_id = ?) ORDER BY added_at`).all(userId);
+      for (const m of memberRows) {
+        if (!byProject.has(m.project_id)) byProject.set(m.project_id, []);
+        byProject.get(m.project_id).push(m.user_id);
+      }
+      return projects.map((p) => view(p, p.role, byProject.get(p.id) ?? []));
+    };
 
     const logActivity = (projectId, userId, text, sub = '') => {
       db.prepare('INSERT INTO activity (project_id, user_id, text, sub, at) VALUES (?,?,?,?,?)').run(projectId, userId, text, sub, Date.now());
@@ -120,12 +138,18 @@ export default {
       hub.toUser(userId, { t: 'notification', ...notifView({ id, type, icon, text, at }) });
     };
     const pushMember = (projectId, userId, role) => hub.publish('project:' + projectId, { t: 'project.member', projectId, userId, role });
+    // Every path that adds a member goes through here so the cap holds. Call it inside tx(): a refusal then rolls back the caller's work too.
+    const addMember = (projectId, userId, role, at = Date.now()) => {
+      const count = db.prepare('SELECT COUNT(*) AS n FROM members WHERE project_id = ?').get(projectId).n;
+      if (count >= config.maxMembers) throw new HttpError(409, `This project has reached its ${config.maxMembers}-member limit`);
+      db.prepare('INSERT INTO members (project_id, user_id, role, added_at) VALUES (?,?,?,?)').run(projectId, userId, role, at);
+    };
     const findInvite = (token) => db.prepare(`SELECT i.id, i.project_id AS projectId, i.role, i.max_uses AS maxUses, i.uses,
       i.expires_at AS expiresAt, i.revoked_at AS revokedAt, i.created_by AS createdBy, p.name AS projectName, u.name AS inviterName
       FROM invites i JOIN projects p ON p.id = i.project_id JOIN users u ON u.id = i.created_by WHERE i.token_hash = ?`).get(sha256(token));
 
     ctx.services.projects = {
-      logActivity, notify, onlineUsers: presence.onlineUsers,
+      logActivity, notify, onlineUsers: presence.onlineUsers, addMember,
       onMemberRemoved: (fn) => hooks.memberRemoved.push(fn),
       onProjectDeleted: (fn) => hooks.projectDeleted.push(fn),
     };
@@ -238,6 +262,7 @@ export default {
     });
 
     // Invites. Only sha256(token) is stored; the raw token is returned once, from the create call.
+    // 30 invite links an hour per user, whichever project they are for.
     r.post('/api/projects/:id/invites', ({ params, body, user }) => {
       const caller = requireRole(db, params.id, user.id, 'Admin');
       const role = body.role === undefined ? 'Editor' : grantableOf(body.role);
@@ -251,7 +276,7 @@ export default {
         VALUES (?,?,?,?,?,?,?,?,?)`).run(id, params.id, sha256(token), role, email, maxUses, user.id, at, expiresAt);
       logActivity(params.id, user.id, 'Created an invite link', `${role}${email ? ' for ' + email : ''}`);
       return { id, role, email, maxUses, uses: 0, expiresAt, token, url: `${config.publicUrl}/#invite=${token}` };
-    });
+    }, { limit: { windowMs: HOUR, max: 30, key: 'user' } });
 
     r.get('/api/projects/:id/invites', ({ params, user }) => {
       requireRole(db, params.id, user.id, 'Admin');
@@ -287,11 +312,12 @@ export default {
       const at = Date.now();
       tx(db, () => {
         // Counting the use and adding the member is one transaction, so two accepts cannot both take the last slot.
+        // A refused member cap rolls the use back, so the link stays usable once a seat frees up.
         if (!current && !db.prepare('UPDATE invites SET uses = uses + 1 WHERE id = ? AND uses < max_uses AND revoked_at IS NULL AND expires_at > ?').run(inv.id, at).changes) {
           throw new HttpError(410, 'This invite is no longer valid');
         }
         if (current) db.prepare('UPDATE members SET role = ? WHERE project_id = ? AND user_id = ?').run(inv.role, inv.projectId, user.id);
-        else db.prepare('INSERT INTO members (project_id, user_id, role, added_at) VALUES (?,?,?,?)').run(inv.projectId, user.id, inv.role, at);
+        else addMember(inv.projectId, user.id, inv.role, at);
       });
       logActivity(inv.projectId, user.id, current ? 'Changed a member role' : 'Joined the project', `${user.name}: ${inv.role}`);
       notify(inv.createdBy, { icon: 'user-plus', type: 'invite', text: `${user.name} joined ${inv.projectName} as ${inv.role}` });
@@ -334,7 +360,11 @@ export default {
         else if (!u.role || rank(m.role) > rank(u.role)) u.role = m.role;
       }
       show(user);
-      for (const a of activity) if (!users[a.who]) show(db.prepare('SELECT id, name, title, email, color FROM users WHERE id = ?').get(a.who));
+      const authors = [...new Set(activity.map((a) => a.who))].filter((id) => !users[id]);
+      if (authors.length) {
+        const marks = authors.map(() => '?').join(',');
+        for (const u of db.prepare(`SELECT id, name, title, email, color FROM users WHERE id IN (${marks})`).all(...authors)) show(u);
+      }
       const projects = myProjects(user.id).map(({ role, description, ...p }) => ({ ...p, desc: description }));
       const notifications = db.prepare('SELECT id, type, icon, text, at, read_at FROM notifications WHERE user_id = ? ORDER BY at DESC, rowid DESC LIMIT 20').all(user.id).map(notifView);
       return { me: user.id, users, projects, activity, teams: [], notifications };

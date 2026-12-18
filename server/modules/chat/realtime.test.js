@@ -225,6 +225,25 @@ test('revoke: a removed member cannot send or type, and stops receiving the proj
   } finally { await s.close(); }
 });
 
+test('revoke: a removed member stops receiving live DM pushes too', async () => {
+  const s = await setup();
+  try {
+    const dm = s.chat.openDm(s.a.user.id, s.b.user.id);
+    const ann = await s.connect(s.a); const ben = await s.connect(s.b);
+    await ann.request({ t: 'chat.subscribe', channelIds: [dm.id] });
+    await ben.request({ t: 'chat.subscribe', channelIds: [dm.id] });
+    const benLog = record(ben);
+
+    s.db.prepare('DELETE FROM members WHERE project_id = ? AND user_id = ?').run(s.projectId, s.b.user.id);
+    s.t.ctx.services.chatRealtime.revoke(s.b.user.id, s.projectId);
+
+    const ok = await ann.request({ t: 'chat.send', channelId: dm.id, body: 'private to Ann and Ben' });
+    assert.equal(ok.t, 'chat.send.error', 'Ann cannot write to a DM with someone who no longer shares a project');
+    await sleep(100);
+    assert.equal(benLog.some((m) => m.t === 'chat.message' && m.message.body === 'private to Ann and Ben'), false);
+  } finally { await s.close(); }
+});
+
 test('malformed payloads get a 400 error reply', async () => {
   const s = await setup();
   try {

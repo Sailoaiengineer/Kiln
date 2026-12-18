@@ -12,6 +12,7 @@ const CENT = 1e4; // micro-USD per cent
 const MAX_CHARS = 400_000; // whole conversation; keeps input under ~115k tokens, so OpenAI long-context rates never apply
 const RATE_MAX = 20;
 const RATE_WINDOW_MS = 60_000;
+const TEMPLATE_TOKENS = 4096; // chat-template overhead, generous for up to 100 messages
 
 const monthStart = () => { const d = new Date(); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); };
 const hint = (k) => `${k.slice(0, k.startsWith('sk-ant-') ? 7 : 3)}…${k.slice(-4)}`;
@@ -205,8 +206,9 @@ export default {
       if (!src) throw new HttpError(404, 'AI source not found');
       if (PRICES[model].provider !== src.provider) throw new HttpError(400, `${model} is not a ${PROVIDERS[src.provider]} model`);
 
-      // Worst case before the call: chars/3.5 input tokens plus the full output budget.
-      const estIn = Math.ceil(chars / 3.5);
+      // Worst case before the call: UTF-8 bytes as input tokens (a token is at least one byte, so this bounds the
+      // provider's count for any language; chars/3.5 undercounts CJK text), plus the full output budget.
+      const estIn = messages.reduce((n, m) => n + Buffer.byteLength(m.content), Buffer.byteLength(system ?? '')) + TEMPLATE_TOKENS;
       const p = priceFor(model, estIn);
       const estCost = Math.ceil(estIn * p.in + maxTokens * p.out);
       const capMicro = src.cents === null ? null : src.cents * CENT;

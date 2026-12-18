@@ -309,3 +309,21 @@ test('deleting a key revokes its grants at once; services.ai.sourcesFor matches 
     assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM ai_usage WHERE key_id IS NULL').get().n, 1, 'usage history is kept');
   } finally { await s.close(); }
 });
+
+test('monthly cap: a non-English prompt cannot overspend a grant in one request (input estimate is an upper bound)', async () => {
+  // Estimating tokens as chars/3.5 undercounts CJK text, which bills about one token per character.
+  // 330k CJK characters (about 1 MB of JSON, the body limit) pass the chars/3.5 pre-check against a $0.50 cap, then the provider bills 330k input tokens.
+  const s = await setup();
+  try {
+    const key = await s.addKey();
+    const mock = fakeFetch(() => ({ body: { content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 330000, output_tokens: 10 } } }));
+    s.t.ctx.fetch = mock.f;
+    await s.accept((await s.grant(key.id, s.grantee.user.id, 0.5)).data.id);
+    const body = { sourceId: key.id, model: 'claude-opus-5-5', messages: [{ role: 'user', content: '漢'.repeat(330000) }], maxTokens: 1024 };
+    const first = await s.chat(s.grantee.token, body);
+    assert.equal(first.status, 402, 'the pre-check must refuse a request whose worst-case cost exceeds the cap');
+    assert.equal(mock.calls.length, 0, 'provider must not be called');
+    const spent = s.db.prepare('SELECT COALESCE(SUM(cost_microusd), 0) AS s FROM ai_usage').get().s;
+    assert.equal(spent, 0);
+  } finally { await s.close(); }
+});

@@ -1,33 +1,75 @@
 // Minimal JSON router. Handlers: async ({ req, res, params, query, body, user, ctx }) => value.
 // Return a value to send it as JSON (200), return undefined after writing res yourself, or throw HttpError.
+import { createLimiter } from './ratelimit.js';
+
 export class HttpError extends Error {
   constructor(status, message, extra) { super(message); this.status = status; this.extra = extra; }
 }
 
 const MAX_BODY = 1024 * 1024; // 1 MB JSON; raw uploads use opts.raw with their own limit
+const MINUTE = 60_000;
+const WRITE = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const SECURITY_HEADERS = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY' };
+
+// The client address for rate limits. X-Forwarded-For is read only with config.trustProxy: the one trusted proxy appends the
+// address it saw as the rightmost entry, and anything to its left was sent by the client.
+export function clientIp(req, config) {
+  const socketIp = req.socket?.remoteAddress ?? '';
+  if (!config?.trustProxy) return socketIp;
+  const hops = String(req.headers['x-forwarded-for'] ?? '').split(',').map((h) => h.trim()).filter(Boolean);
+  return hops.at(-1) ?? socketIp;
+}
+
+// Throws 429 with Retry-After (whole seconds) when key is over the limit; otherwise counts the request.
+function takeOrThrow(res, limiter, key) {
+  if (limiter.take(key)) return;
+  const secs = Math.max(1, Math.ceil(limiter.retryAfter(key) / 1000));
+  res.setHeader('retry-after', secs);
+  throw new HttpError(429, `Too many requests. Try again in ${secs} seconds.`);
+}
 
 export function createRouter() {
   const routes = [];
+  let limits = null; // global limiters, built on the first request from ctx.config
+  const limitsOf = (config) => (limits ??= {
+    ip: createLimiter({ windowMs: MINUTE, max: config.rateLimit.ipPerMin }), // requests without a valid session
+    user: createLimiter({ windowMs: MINUTE, max: config.rateLimit.userPerMin }), // requests with a valid session
+    writes: createLimiter({ windowMs: MINUTE, max: config.rateLimit.writesPerMin }),
+  });
+  // opts.limit: { windowMs, max, key: 'ip' | 'user' } adds a per-route limiter. A number is the body size limit for that route.
   const add = (method) => (path, handler, opts = {}) => {
     const keys = [];
     const re = new RegExp('^' + path.replace(/\/:(\w+)(\*)?/g, (_, k, star) => { keys.push(k); return star ? '/(.*)' : '/([^/]+)'; }) + '/?$');
-    routes.push({ method, re, keys, handler, opts });
+    const rate = opts.limit && typeof opts.limit === 'object' ? { limiter: createLimiter(opts.limit), key: opts.limit.key ?? 'ip' } : null;
+    routes.push({ method, re, keys, handler, opts, rate });
   };
   const router = { get: add('GET'), post: add('POST'), put: add('PUT'), patch: add('PATCH'), delete: add('DELETE'), routes };
 
   // auth(req) -> user|null is supplied by the app. opts.public skips the 401.
   router.handle = async (req, res, ctx, auth) => {
     const url = new URL(req.url, 'http://x');
+    const isApi = url.pathname.startsWith('/api/');
+    if (isApi) for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
     let match;
     const route = routes.find((r) => r.method === req.method && (match = r.re.exec(url.pathname)));
-    if (!route) return false;
+    if (!route && !isApi) return false;
     try {
+      const user = auth(req);
+      // Signed-in requests share a per-user budget, so many people behind one NAT do not throttle each other.
+      if (isApi) {
+        const lim = limitsOf(ctx.config);
+        if (user) takeOrThrow(res, lim.user, user.id);
+        else takeOrThrow(res, lim.ip, clientIp(req, ctx.config));
+      }
+      if (!route) return false;
       let params;
       try { params = Object.fromEntries(route.keys.map((k, i) => [k, decodeURIComponent(match[i + 1])])); }
       catch { throw new HttpError(400, 'Malformed URL'); }
-      const user = auth(req);
       if (!user && !route.opts.public) throw new HttpError(401, 'Sign in required');
-      const body = route.opts.raw ? await readRaw(req, route.opts.limit ?? MAX_BODY) : await readJson(req);
+      if (user && WRITE.has(req.method)) takeOrThrow(res, limitsOf(ctx.config).writes, user.id);
+      if (route.rate) takeOrThrow(res, route.rate.limiter, route.rate.key === 'user' && user ? user.id : clientIp(req, ctx.config));
+      const limit = typeof route.opts.limit === 'number' ? route.opts.limit : MAX_BODY;
+      const body = route.opts.raw ? await readRaw(req, limit) : await readJson(req, limit);
       const out = await route.handler({ req, res, params, query: Object.fromEntries(url.searchParams), body, user, ctx });
       if (out !== undefined && !res.writableEnded) send(res, 200, out);
     } catch (e) {
@@ -57,12 +99,18 @@ function readRaw(req, limit) {
   });
 }
 
-async function readJson(req) {
+const isJson = (type) => /^application\/json(\s*;|$)/i.test(String(type ?? '').trim());
+
+async function readJson(req, limit) {
   if (req.method === 'GET' || req.method === 'HEAD') return {};
-  const buf = await readRaw(req, MAX_BODY);
+  const buf = await readRaw(req, limit);
   if (!buf.length) return {};
-  try { const v = JSON.parse(buf.toString('utf8')); return v && typeof v === 'object' ? v : {}; }
-  catch { throw new HttpError(400, 'Invalid JSON'); }
+  if (!isJson(req.headers['content-type'])) throw new HttpError(415, 'Content-Type must be application/json');
+  try {
+    // Keys named __proto__ are dropped while parsing, so no later merge can change an object's prototype.
+    const v = JSON.parse(buf.toString('utf8'), (k, val) => (k === '__proto__' ? undefined : val));
+    return v && typeof v === 'object' ? v : {};
+  } catch { throw new HttpError(400, 'Invalid JSON'); }
 }
 
 // Validation helper for trust boundaries: str(body.name, 'name', { max: 80 })

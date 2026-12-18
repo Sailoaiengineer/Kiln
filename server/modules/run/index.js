@@ -8,7 +8,7 @@ import { HttpError, str } from '../../lib/http.js';
 import { requireRole, newId } from '../../lib/access.js';
 import { LANGUAGES, detectLanguage, planRun, availability } from './languages.js';
 import { parseDiagnostics } from './diagnostics.js';
-import { createSandbox, blockedAncestor } from './sandbox.js';
+import { createSandbox, blockedAncestor, missingImages } from './sandbox.js';
 import { initPreview } from './preview.js';
 import { initTerminal } from './terminal.js';
 
@@ -16,11 +16,15 @@ const MAX_RUNS_PER_USER = 2;
 const MAX_RUNS_PER_PROJECT = 6;
 const PARSE_CAP = 256 * 1024; // chars of output kept for diagnostics; the live stream is not capped here
 const LIMITS = { outputBytes: 1024 * 1024, pids: 64, fileMb: 50 };
-const SHELL_MS = 60 * 60 * 1000;
+export const SHELL_IDLE_MS = 15 * 60 * 1000; // a docker terminal with no keystrokes for this long is closed (container removed)
+const SHELL_MEM_MB = 512;
+const SHELL_SYNC_MS = 300;
+const SHELL_OUTPUT_BYTES = 16 * 1024 * 1024;
+const SHUTDOWN_WAIT_MS = 20000;
 // Process driver only: HOME moves to the run workdir, so rustup and cargo need their host homes spelled out.
 const HOST_ENV = () => ({ RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), '.rustup'), CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), '.cargo') });
 
-const states = new WeakMap(); // ctx -> { runs, terminals }: per app instance, so several apps can boot in one process
+const states = new WeakMap(); // ctx -> { runs, terminals, sandbox }: per app instance, so several apps can boot in one process
 
 function parseArgs(v) {
   if (v === undefined || v === null) return [];
@@ -37,7 +41,7 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
   if (!files.has(entry)) throw new HttpError(400, `No such file: ${entry}`);
   const language = detectLanguage(entry, files);
   if (!language) throw new HttpError(400, `${entry} is not a file in a language Kiln can run`);
-  const toolchain = (await languages(ctx)).find((l) => l.id === language);
+  const toolchain = (await languages(ctx, sandbox)).find((l) => l.id === language);
   if (!toolchain?.available) throw new HttpError(400, `${toolchain?.name ?? language} is not available here: ${toolchain?.version ?? 'not installed on this host'}`);
   if ([...runs.values()].filter((r) => r.userId === user.id).length >= MAX_RUNS_PER_USER) {
     throw new HttpError(429, `You already have ${MAX_RUNS_PER_USER} runs going. Wait for one to finish or stop it.`);
@@ -75,17 +79,22 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
   return { runId, language, handle };
 }
 
-// Docker: a shell in the image of the project's first runnable language (bash when there is none).
-async function startShell(ctx, sandbox, { user, projectId, listener }) {
+// Docker: a shell in the image of the project's first runnable language (bash when there is none), one container per terminal.
+async function startShell(ctx, sandbox, { user, projectId, cols, rows, listener }) {
   requireRole(ctx.db, projectId, user.id, 'Editor');
   const files = await ctx.services.sync.getProjectFiles(projectId);
   const first = [...files.keys()].sort().find((p) => detectLanguage(p, files));
   const id = first ? detectLanguage(first, files) : 'bash';
-  const handle = sandbox.run({
-    files, steps: [{ label: 'sh', cmd: ['sh', '-i'], timeoutMs: SHELL_MS }], limits: LIMITS,
-    image: LANGUAGES.find((l) => l.id === id).image, env: {}, onOutput: (_stream, data) => listener.output(data),
+  const handle = await sandbox.open({
+    files, image: LANGUAGES.find((l) => l.id === id).image, cmd: ['sh', '-i'], env: {}, cols, rows,
+    limits: LIMITS, memMb: SHELL_MEM_MB, idleMs: SHELL_IDLE_MS, outputBytes: SHELL_OUTPUT_BYTES,
+    onOutput: (_stream, data) => listener.output(data),
   });
-  handle.done.then(listener.exit, (e) => { ctx.log('error', e); listener.exit({ code: null }); });
+  // Project edits reach the open terminal's workspace (one way; a burst of edits is sent once, 300 ms after the last).
+  let timer = null;
+  const push = () => ctx.services.sync.getProjectFiles(projectId).then((f) => handle.sync(f), (e) => ctx.log('error', e));
+  const unsubscribe = ctx.services.sync.onDocUpdate(`project:${projectId}`, () => { clearTimeout(timer); timer = setTimeout(push, SHELL_SYNC_MS); });
+  handle.done.then((r) => { clearTimeout(timer); unsubscribe(); listener.exit(r); }, (e) => { clearTimeout(timer); unsubscribe(); ctx.log('error', e); listener.exit({ code: null }); });
   return handle;
 }
 
@@ -97,9 +106,21 @@ const probeAsSandboxUser = (argv) => new Promise((resolve) => {
   execFile(argv[0], argv.slice(1), { uid: SANDBOX_UID, gid: SANDBOX_UID, cwd: tmpdir(), timeout: 5000 }, (err) => resolve(!err));
 });
 
-// Docker: every configured image is a language we can run, so report them all (the host has no toolchains to probe).
-async function languages(ctx) {
-  if (ctx.config.sandbox === 'docker') return LANGUAGES.map(({ id, name, extensions }) => ({ id, name, extensions, available: true, version: null }));
+// Docker: a language is available when its image is in the local image store (pull with scripts/pull-images.sh).
+// Pure: takes what the daemon reported, so the rule can be tested without docker.
+export function toolchainsFromImages(present, daemonError) {
+  return LANGUAGES.map(({ id, name, extensions, image }) => {
+    const has = !daemonError && present.has(image);
+    const version = has ? image : daemonError ? `docker daemon not reachable: ${daemonError}` : `image ${image} is not pulled (run scripts/pull-images.sh)`;
+    return { id, name, extensions, available: has, version };
+  });
+}
+
+async function languages(ctx, sandbox) {
+  if (ctx.config.sandbox === 'docker') {
+    const { daemonError, present } = await sandbox.imageStatus();
+    return toolchainsFromImages(present, daemonError);
+  }
   const list = await availability();
   if (process.getuid?.() !== 0) return list;
   sandboxReadable ??= Promise.all(LANGUAGES.map(async (l) => [l.id, await probeAsSandboxUser(l.probe)])).then((e) => new Map(e));
@@ -118,6 +139,19 @@ function ownRun(runs, runId, userId) {
   return r;
 }
 
+// Startup check for the docker driver: daemon reachable, leftover containers of this install removed, missing images named.
+// Logs only; a missing daemon or image shows up as available=false, the server still starts.
+async function checkDocker(ctx, sandbox) {
+  const swept = await sandbox.sweep().catch((e) => ctx.log('warn', `sandbox: could not clear leftover containers: ${e.message}`));
+  if (swept) ctx.log('info', `sandbox: removed ${swept} leftover run container(s) from an earlier server process`);
+  const { daemonError, missing } = await missingImages(sandbox, LANGUAGES.map((l) => l.image));
+  if (daemonError) {
+    ctx.log('warn', `sandbox: docker daemon not reachable (${daemonError}). Code runs and terminals fail until it is. Check the docker socket and DOCKER_HOST.`);
+  } else if (missing.length) {
+    ctx.log('warn', `sandbox: docker images missing: ${missing.join(', ')}. Those languages show as unavailable. Run scripts/pull-images.sh.`);
+  }
+}
+
 export default {
   name: 'run',
   migrations: [],
@@ -130,7 +164,7 @@ export default {
       files: (projectId) => ctx.services.sync.getProjectFiles(projectId),
       start: (opts) => startRun(ctx, runs, sandbox, opts),
       shell: (opts) => startShell(ctx, sandbox, opts),
-      languages: () => languages(ctx),
+      languages: () => languages(ctx, sandbox),
     });
 
     ctx.hub.on('run.', async (client, msg) => {
@@ -163,16 +197,25 @@ export default {
       for (const r of runs.values()) if (r.client === client) r.handle.kill();
     });
 
-    ctx.router.get('/api/run/languages', () => languages(ctx));
-    ctx.services.run = { languages: () => languages(ctx), detectLanguage };
+    ctx.router.get('/api/run/languages', () => languages(ctx, sandbox));
+    ctx.services.run = { languages: () => languages(ctx, sandbox), detectLanguage };
     initPreview(ctx);
-    states.set(ctx, { runs, terminals });
+    states.set(ctx, { runs, terminals, sandbox });
+    if (ctx.config.sandbox === 'docker') checkDocker(ctx, sandbox).catch((e) => ctx.log('error', e));
   },
-  close(ctx) {
+  async close(ctx) {
     const s = states.get(ctx);
     if (!s) return;
-    s.terminals.closeAll();
-    for (const r of s.runs.values()) r.handle.kill();
     states.delete(ctx);
+    // Kill every run and terminal, then wait until their containers are removed (docker rm -f runs before done settles).
+    const ended = [...s.runs.values()].map((r) => r.handle.done.catch(() => {}));
+    for (const r of s.runs.values()) r.handle.kill();
+    ended.push(s.terminals.closeAll());
+    let timer;
+    await Promise.race([
+      Promise.allSettled(ended),
+      new Promise((r) => { timer = setTimeout(r, SHUTDOWN_WAIT_MS); timer.unref(); }),
+    ]);
+    clearTimeout(timer);
   },
 };

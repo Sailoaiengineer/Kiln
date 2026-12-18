@@ -22,6 +22,11 @@ async function withApp(overrides, fn) {
 const signup = (t, e, password = PW) => t.api('POST', '/api/auth/signup', { email: e, name: 'Ada', password });
 
 // Replaces the provider HTTP calls. Keys are exact URLs; a handler returns the JSON body.
+// Plain fetch so a test can set X-Forwarded-For and read response headers.
+const loginFrom = (base, body, xff) => fetch(`${base}/api/auth/login`, {
+  method: 'POST', headers: { 'content-type': 'application/json', ...(xff ? { 'x-forwarded-for': xff } : {}) }, body: JSON.stringify(body),
+});
+
 const providerFetch = (routes) => async (url, init) => {
   const h = routes[url];
   if (!h) throw new Error(`unmocked ${url}`);
@@ -82,26 +87,67 @@ test('login succeeds with the right password and fails generically otherwise', (
   assert.equal(unknown.status, wrong.status);
 }));
 
-test('login is rate limited: 5 failures per ip and email, then 429 with Retry-After', () => withApp({}, async (t) => {
+test('login locks an account after 10 failed attempts for 15 minutes, with Retry-After', () => withApp({}, async (t) => {
   const e = uniq('limit');
   await signup(t, e);
-  for (let i = 0; i < 5; i++) assert.equal((await t.api('POST', '/api/auth/login', { email: e, password: 'wrong-wrong' })).status, 401);
-  const blocked = await fetch(`${t.base}/api/auth/login`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: e, password: PW }),
-  });
+  for (let i = 0; i < 10; i++) assert.equal((await t.api('POST', '/api/auth/login', { email: e, password: 'wrong-wrong' })).status, 401);
+  const blocked = await loginFrom(t.base, { email: e, password: PW });
   assert.equal(blocked.status, 429);
   const secs = Number(blocked.headers.get('retry-after'));
   assert.ok(secs > 800 && secs <= 900, `retry-after ${secs}`);
-  assert.equal((await t.api('POST', '/api/auth/login', { email: uniq('other'), password: PW })).status, 401);
+  assert.match((await blocked.json()).error, /^Too many failed attempts\. Try again in 15 minutes\.$/);
+  assert.equal((await t.api('POST', '/api/auth/login', { email: uniq('other'), password: PW })).status, 401, 'other accounts are not locked');
 }));
 
-test('a successful login clears the failure count', () => withApp({}, async (t) => {
-  const e = uniq('reset');
+test('the account lock lifts when the 15-minute window has passed', (t) => withApp({}, async (ctx) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const e = uniq('clock');
+  await signup(ctx, e);
+  for (let i = 0; i < 10; i++) await ctx.api('POST', '/api/auth/login', { email: e, password: 'wrong-wrong' });
+  assert.equal((await ctx.api('POST', '/api/auth/login', { email: e, password: PW })).status, 429);
+  t.mock.timers.tick(15 * 60e3 + 1);
+  assert.equal((await ctx.api('POST', '/api/auth/login', { email: e, password: PW })).status, 200);
+}));
+
+test('signup allows 5 accounts per IP per hour', () => withApp({}, async (t) => {
+  for (let i = 0; i < 5; i++) assert.equal((await signup(t, uniq('burst'))).status, 200, `signup ${i + 1}`);
+  const blocked = await fetch(`${t.base}/api/auth/signup`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: uniq('burst'), name: 'x', password: PW }),
+  });
+  assert.equal(blocked.status, 429);
+  const secs = Number(blocked.headers.get('retry-after'));
+  assert.ok(secs > 3500 && secs <= 3600, `retry-after ${secs}`);
+}));
+
+test('password change locks after 5 wrong current passwords, a success clears the count', () => withApp({}, async (t) => {
+  const e = uniq('pwlock');
+  const { token } = (await signup(t, e)).data;
+  for (let i = 0; i < 4; i++) assert.equal((await t.api('POST', '/api/auth/password', { current: 'wrong-wrong', next: NEW_PW }, token)).status, 403);
+  assert.equal((await t.api('POST', '/api/auth/password', { current: PW, next: NEW_PW }, token)).status, 200);
+  for (let i = 0; i < 5; i++) assert.equal((await t.api('POST', '/api/auth/password', { current: 'wrong-wrong', next: PW }, token)).status, 403);
+  const locked = await t.api('POST', '/api/auth/password', { current: NEW_PW, next: PW }, token);
+  assert.equal(locked.status, 429);
+  assert.match(locked.data.error, /Too many failed attempts/);
+}));
+
+test('an unknown email and a wrong password both run one scrypt check, against the same dummy hash for unknown emails', () => withApp({}, async (t) => {
+  const e = uniq('timing');
   await signup(t, e);
-  for (let i = 0; i < 4; i++) await t.api('POST', '/api/auth/login', { email: e, password: 'wrong-wrong' });
-  assert.equal((await t.api('POST', '/api/auth/login', { email: e, password: PW })).status, 200);
-  for (let i = 0; i < 4; i++) await t.api('POST', '/api/auth/login', { email: e, password: 'wrong-wrong' });
-  assert.equal((await t.api('POST', '/api/auth/login', { email: e, password: PW })).status, 200);
+  const checks = [];
+  const services = t.app.ctx.services.auth;
+  const real = services.verifyPassword;
+  services.verifyPassword = (password, stored) => { checks.push(stored); return real(password, stored); };
+  try {
+    assert.equal((await t.api('POST', '/api/auth/login', { email: uniq('ghost'), password: PW })).status, 401);
+    const unknownHash = checks.at(-1);
+    assert.equal(checks.length, 1, 'unknown email: one hash check');
+    assert.match(unknownHash, /^scrypt\$16384\$8\$1\$[0-9a-f]{32}\$[0-9a-f]{128}$/, 'compared against a real scrypt hash');
+    assert.equal((await t.api('POST', '/api/auth/login', { email: uniq('ghost2'), password: PW })).status, 401);
+    assert.equal(checks.at(-1), unknownHash, 'every unknown email is compared against the same dummy');
+    assert.equal((await t.api('POST', '/api/auth/login', { email: e, password: 'wrong-wrong' })).status, 401);
+    assert.equal(checks.length, 3);
+    assert.notEqual(checks.at(-1), unknownHash, 'a known account is checked against its own hash');
+  } finally { services.verifyPassword = real; }
 }));
 
 test('password change revokes every other session and keeps the current one', () => withApp({}, async (t) => {
@@ -180,7 +226,7 @@ test('GitHub callback creates a user from the primary verified email and returns
   const { base, app } = t;
   app.ctx.fetch = providerFetch({
     'https://github.com/login/oauth/access_token': () => ({ access_token: 'gho_test_token' }),
-    'https://api.github.com/user': () => ({ login: 'octo', name: null }),
+    'https://api.github.com/user': () => ({ id: 4242, login: 'octo', name: null }),
     'https://api.github.com/user/emails': () => [
       { email: 'backup@example.com', primary: false, verified: true },
       { email: 'Octo@Example.com', primary: true, verified: true },
@@ -197,25 +243,28 @@ test('GitHub callback creates a user from the primary verified email and returns
   assert.equal(row.password_hash, null);
 }));
 
-test('GitHub callback links to an existing account with the same verified email', () => withApp(OAUTH, async (t) => {
+test('GitHub callback refuses a password account with the same verified email (attack: the stranger owns that password)', () => withApp(OAUTH, async (t) => {
   const { base, app } = t;
-  const existing = (await signup(t, 'linked@example.com')).data.user;
+  const victim = 'victim@corp.test';
+  // Signup never verifies email, so a stranger can hold this address with their own password.
+  const existing = (await signup(t, victim, 'stranger-pw-1')).data.user;
   app.ctx.fetch = providerFetch({
     'https://github.com/login/oauth/access_token': () => ({ access_token: 'gho_link' }),
-    'https://api.github.com/user': () => ({ login: 'linked', name: 'Linked' }),
-    'https://api.github.com/user/emails': () => [{ email: 'linked@example.com', primary: true, verified: true }],
+    'https://api.github.com/user': () => ({ id: 77, login: 'linked', name: 'Linked' }),
+    'https://api.github.com/user/emails': () => [{ email: victim, primary: true, verified: true }],
   });
   const s = await oauthStart(base, 'github');
   const loc = await oauthCallback(base, 'github', { code: 'c', state: s.state }, s.cookie);
-  const token = new URLSearchParams(loc.hash.slice(1)).get('auth');
-  assert.equal((await t.api('GET', '/api/auth/me', undefined, token)).data.user.id, existing.id);
+  assert.equal(loc.hash, '#auth-error=email_in_use', 'a password account is never linked');
+  assert.equal(new URLSearchParams(loc.hash.slice(1)).get('auth'), null, 'and no session is issued');
+  assert.equal(app.ctx.db.prepare('SELECT COUNT(*) AS n FROM oauth_identities WHERE user_id = ?').get(existing.id).n, 0);
 }));
 
 test('GitHub with no primary verified email is rejected', () => withApp(OAUTH, async (t) => {
   const { base, app } = t;
   app.ctx.fetch = providerFetch({
     'https://github.com/login/oauth/access_token': () => ({ access_token: 'gho_unv' }),
-    'https://api.github.com/user': () => ({ login: 'unv' }),
+    'https://api.github.com/user': () => ({ id: 98, login: 'unv' }),
     'https://api.github.com/user/emails': () => [{ email: 'unv@example.com', primary: true, verified: false }],
   });
   const s = await oauthStart(base, 'github');
@@ -225,7 +274,7 @@ test('GitHub with no primary verified email is rejected', () => withApp(OAUTH, a
 
 test('Google callback signs in with a verified email and rejects an unverified one', () => withApp(OAUTH, async (t) => {
   const { base, app } = t;
-  const userinfo = { email: 'g.user@example.com', email_verified: true, name: 'G User' };
+  const userinfo = { sub: 'google-sub-1', email: 'g.user@example.com', email_verified: true, name: 'G User' };
   app.ctx.fetch = providerFetch({
     'https://oauth2.googleapis.com/token': () => ({ access_token: 'ya29.test' }),
     'https://openidconnect.googleapis.com/v1/userinfo': () => userinfo,
@@ -249,7 +298,7 @@ test('tokens, passwords, codes and client secrets never reach the log', () => wi
   tokens.push((await t.api('POST', '/api/auth/login', { email: e, password: PW })).data.token);
   app.ctx.fetch = providerFetch({
     'https://github.com/login/oauth/access_token': () => ({ access_token: 'gho_secret_in_log_test' }),
-    'https://api.github.com/user': () => ({ login: 'logtest' }),
+    'https://api.github.com/user': () => ({ id: 99, login: 'logtest' }),
     'https://api.github.com/user/emails': () => [{ email: 'logtest@example.com', primary: true, verified: true }],
   });
   const s = await oauthStart(base, 'github');
@@ -269,4 +318,79 @@ test('ctx.services.auth round-trips hashPassword and verifyPassword', () => with
   assert.equal(await verifyPassword(PW, h), true);
   assert.equal(await verifyPassword('wrong-wrong-wrong', h), false);
   assert.equal(await verifyPassword(PW, null), false);
+}));
+
+test('login per IP: 20 attempts in 10 minutes, and X-Forwarded-For only counts with trustProxy', async () => {
+  await withApp({}, async (t) => {
+    for (let i = 0; i < 20; i++) assert.equal((await loginFrom(t.base, { email: uniq('ip'), password: PW }, `203.0.113.${i}`)).status, 401);
+    const blocked = await loginFrom(t.base, { email: uniq('ip'), password: PW }, '198.51.100.9');
+    assert.equal(blocked.status, 429, 'a new X-Forwarded-For gets no new budget without trustProxy');
+    const secs = Number(blocked.headers.get('retry-after'));
+    assert.ok(secs > 500 && secs <= 600, `retry-after ${secs}`);
+  });
+  await withApp({ trustProxy: true }, async (t) => {
+    for (let i = 0; i < 21; i++) assert.equal((await loginFrom(t.base, { email: uniq('xff'), password: PW }, `203.0.113.${i}`)).status, 401, `client ${i}`);
+    for (let i = 0; i < 20; i++) await loginFrom(t.base, { email: uniq('same'), password: PW }, '192.0.2.44');
+    assert.equal((await loginFrom(t.base, { email: uniq('same'), password: PW }, '192.0.2.44')).status, 429, 'one forwarded client is still limited');
+  });
+});
+
+test('OAuth state store: single use, expires, and holds at most max entries', async (t) => {
+  const { createStateStore } = await import('./oauth.js');
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const store = createStateStore({ ttlMs: 1000, max: 3 });
+  store.put('a', 'github'); store.put('b', 'google'); store.put('c', 'github');
+  store.put('d', 'github');
+  assert.equal(store.size, 3, 'the oldest is dropped at the cap');
+  assert.equal(store.take('a'), undefined, 'evicted state is unknown');
+  assert.equal(store.take('b')?.provider, 'google');
+  assert.equal(store.take('c')?.provider, 'github');
+  assert.equal(store.take('c'), undefined, 'a state works once');
+  store.put('e', 'github');
+  t.mock.timers.tick(1001);
+  store.put('f', 'github');
+  assert.equal(store.size, 1, 'expired entries are pruned when new ones arrive');
+  assert.equal(store.take('e'), undefined);
+});
+
+test('a password account with the same email is never linked by Google either, and the sign-in is refused', () => withApp(OAUTH, async (t) => {
+  const { base, app } = t;
+  const victim = 'victim.google@corp.test';
+  const existing = (await signup(t, victim, 'stranger-pw-2')).data.user;
+  app.ctx.fetch = providerFetch({
+    'https://oauth2.googleapis.com/token': () => ({ access_token: 'ya29.attack' }),
+    'https://openidconnect.googleapis.com/v1/userinfo': () => ({ sub: 'google-attacker', email: victim, email_verified: true, name: 'Victim' }),
+  });
+  const s = await oauthStart(base, 'google');
+  const loc = await oauthCallback(base, 'google', { code: 'c', state: s.state }, s.cookie);
+  assert.equal(loc.hash, '#auth-error=email_in_use');
+  assert.equal(app.ctx.db.prepare('SELECT COUNT(*) AS n FROM oauth_identities').get().n, 0, 'no identity is recorded');
+  assert.equal((await t.api('POST', '/api/auth/login', { email: victim, password: 'stranger-pw-2' })).data.user.id, existing.id, 'the password account is untouched');
+}));
+
+test('an OAuth identity keeps its account when the provider email changes; an OAuth-only account is linked by a new provider', () => withApp(OAUTH, async (t) => {
+  const { base, app } = t;
+  let email = 'first@example.com';
+  app.ctx.fetch = providerFetch({
+    'https://github.com/login/oauth/access_token': () => ({ access_token: 'gho_id' }),
+    'https://api.github.com/user': () => ({ id: 5150, login: 'ident', name: 'Ident' }),
+    'https://api.github.com/user/emails': () => [{ email, primary: true, verified: true }],
+    'https://oauth2.googleapis.com/token': () => ({ access_token: 'ya29.link' }),
+    'https://openidconnect.googleapis.com/v1/userinfo': () => ({ sub: 'g-ident', email, email_verified: true, name: 'Ident' }),
+  });
+  const login = async (provider) => {
+    const s = await oauthStart(base, provider);
+    const loc = await oauthCallback(base, provider, { code: 'c', state: s.state }, s.cookie);
+    return new URLSearchParams(loc.hash.slice(1)).get('auth');
+  };
+  const id = async (token) => (await t.api('GET', '/api/auth/me', undefined, token)).data.user.id;
+
+  const first = await login('github');
+  const firstId = await id(first);
+  email = 'renamed@example.com';
+  assert.equal(await id(await login('github')), firstId, 'same GitHub account id, new email: same user');
+  email = 'first@example.com';
+  assert.equal(await id(await login('google')), firstId, 'a verified Google email matching an OAuth-only account links to it');
+  assert.equal(app.ctx.db.prepare('SELECT COUNT(*) AS n FROM users WHERE email = ?').get('renamed@example.com').n, 0, 'no account was created for the new address');
+  assert.equal(app.ctx.db.prepare('SELECT COUNT(*) AS n FROM oauth_identities WHERE user_id = ?').get(firstId).n, 2, 'GitHub and Google are both linked to it');
 }));

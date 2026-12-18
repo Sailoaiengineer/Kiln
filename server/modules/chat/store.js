@@ -3,6 +3,7 @@
 import { HttpError, str } from '../../lib/http.js';
 import { newId, rank, requireRole, roleIn } from '../../lib/access.js';
 import { tx } from '../../lib/db.js';
+import { createLimiter } from '../../lib/ratelimit.js';
 
 export const migrations = [{
   id: 'chat-001',
@@ -52,11 +53,17 @@ const SLUG = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 const TOPIC_MAX = 250;
 const BODY_MAX = 8000;
 const LANG_MAX = 40;
-// Who may see channel c for ?: DM participants; project members of public channels, or private-channel members.
-const ACCESS = `((c.kind = 'dm' AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = ?))
+const SEND_WINDOW_MS = 10_000; // per user: a burst of 30 messages, then one message per 333 ms
+const SEND_MAX = 30;
+// Who may see channel c for ?: a DM participant who still shares a project with the other participant (a self-note
+// needs none); project members of public channels, or private-channel members. Six placeholders, all the user.
+const ACCESS = `((c.kind = 'dm' AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = ?)
+    AND (NOT EXISTS (SELECT 1 FROM channel_members o WHERE o.channel_id = c.id AND o.user_id != ?)
+      OR EXISTS (SELECT 1 FROM channel_members o JOIN members a ON a.user_id = ? JOIN members b ON b.user_id = o.user_id AND b.project_id = a.project_id
+        WHERE o.channel_id = c.id AND o.user_id != ?)))
   OR (c.kind = 'channel' AND EXISTS (SELECT 1 FROM members pm WHERE pm.project_id = c.project_id AND pm.user_id = ?)
       AND (c.is_private = 0 OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = ?))))`;
-const access = (userId) => [userId, userId, userId];
+const access = (userId) => Array(6).fill(userId);
 const MSG = `SELECT m.*,
   (SELECT COUNT(*) FROM messages r WHERE r.parent_id = m.id AND r.deleted = 0) AS reply_count,
   (SELECT MAX(r.created_at) FROM messages r WHERE r.parent_id = m.id AND r.deleted = 0) AS last_reply_at
@@ -78,9 +85,21 @@ const checkBody = (v) => {
 };
 
 export function createChatStore(db) {
-  const channelRow = (id) => db.prepare('SELECT * FROM channels WHERE id = ?').get(id);
-  const messageRow = (id) => db.prepare(`${MSG} WHERE m.id = ?`).get(id);
-  const canAccess = (channelId, userId) => !!db.prepare(`SELECT 1 FROM channels c WHERE c.id = ? AND ${ACCESS}`).get(channelId, ...access(userId));
+  const sends = createLimiter({ windowMs: SEND_WINDOW_MS, max: SEND_MAX });
+  // Statements on the post and mention paths are prepared once: a post must cost the same in a 5- and a 50-member project.
+  const stmt = {
+    channelRow: db.prepare('SELECT * FROM channels WHERE id = ?'),
+    messageRow: db.prepare(`${MSG} WHERE m.id = ?`),
+    canAccess: db.prepare(`SELECT 1 FROM channels c WHERE c.id = ? AND ${ACCESS}`),
+    insertMessage: db.prepare('INSERT INTO messages (id, channel_id, parent_id, user_id, body, kind, lang, created_at, mentions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    updateMessage: db.prepare('UPDATE messages SET body = ?, mentions = ?, edited_at = ? WHERE id = ?'),
+    publicPeople: db.prepare('SELECT u.id, u.name FROM members pm JOIN users u ON u.id = pm.user_id WHERE pm.project_id = ?'),
+    privatePeople: db.prepare('SELECT u.id, u.name FROM channel_members cm JOIN members pm ON pm.user_id = cm.user_id AND pm.project_id = ? JOIN users u ON u.id = cm.user_id WHERE cm.channel_id = ?'),
+    dmPeople: db.prepare('SELECT u.id, u.name FROM channel_members cm JOIN users u ON u.id = cm.user_id WHERE cm.channel_id = ?'),
+  };
+  const channelRow = (id) => stmt.channelRow.get(id);
+  const messageRow = (id) => stmt.messageRow.get(id);
+  const canAccess = (channelId, userId) => !!stmt.canAccess.get(channelId, ...access(userId));
   const requireChannel = (channelId, userId) => {
     if (!canAccess(channelId, userId)) throw new HttpError(404, 'Channel not found');
     return channelRow(channelId);
@@ -121,16 +140,30 @@ export function createChatStore(db) {
     };
   }
 
-  // @Name matches a member's first or full name, case-insensitively, on word boundaries. Only people who can
-  // see the channel are candidates, so a mention never stores or exposes an id that cannot read the message.
+  // @Name matches a member's first or full name, case-insensitively, on word boundaries. Only people who can see the
+  // channel are candidates, so a mention never stores or exposes an id that cannot read the message. One regex covers
+  // every candidate, and text without '@' does no work at all.
   const mentionsIn = (channel, body) => {
-    const people = channel.project_id
-      ? db.prepare('SELECT u.id, u.name FROM members pm JOIN users u ON u.id = pm.user_id WHERE pm.project_id = ?').all(channel.project_id)
-      : db.prepare('SELECT u.id, u.name FROM channel_members cm JOIN users u ON u.id = cm.user_id WHERE cm.channel_id = ?').all(channel.id);
-    return people.filter((u) => {
+    if (!body.includes('@')) return [];
+    const people = channel.kind === 'dm' ? stmt.dmPeople.all(channel.id).filter((u) => canAccess(channel.id, u.id))
+      : channel.is_private ? stmt.privatePeople.all(channel.project_id, channel.id)
+        : stmt.publicPeople.all(channel.project_id); // public: every project member can see it
+    const idsByName = new Map(); // lowercase name -> user ids
+    for (const u of people) {
       const full = u.name.trim();
-      return canAccess(channel.id, u.id) && [full, full.split(/\s+/)[0]].some((n) => n && new RegExp(`(?<!${WORD})@${escapeRe(n)}(?!${WORD})`, 'iu').test(body));
-    }).map((u) => u.id);
+      for (const n of new Set([full, full.split(/\s+/)[0]])) {
+        if (!n) continue;
+        const key = n.toLowerCase();
+        idsByName.set(key, [...(idsByName.get(key) ?? []), u.id]);
+      }
+    }
+    if (!idsByName.size) return [];
+    const alternatives = [...idsByName.keys()].sort((a, b) => b.length - a.length).map(escapeRe).join('|');
+    const found = new Set();
+    for (const m of body.matchAll(new RegExp(`(?<!${WORD})@(${alternatives})(?!${WORD})`, 'giu'))) {
+      for (const id of idsByName.get(m[1].toLowerCase()) ?? []) found.add(id);
+    }
+    return [...found];
   };
 
   function insertChannel({ projectId, kind, name, topic, isPrivate, createdBy, members }) {
@@ -201,9 +234,11 @@ export function createChatStore(db) {
   };
 
   // actorId must be able to see the private channel; userId is the project member being added.
+  // Only the creator or a project Admin widens a private channel: any member could otherwise pull in people the creator kept out.
   const addMember = (channelId, userId, actorId) => {
     const c = requireChannel(channelId, actorId);
     if (c.kind !== 'channel' || !c.is_private) throw new HttpError(400, 'Only private channels have explicit members');
+    if (c.created_by !== actorId && rank(roleIn(db, c.project_id, actorId)) < rank('Admin')) throw new HttpError(403, 'Only the creator or a project Admin can add people to a private channel');
     if (typeof userId !== 'string' || !roleIn(db, c.project_id, userId)) throw new HttpError(400, 'User is not a member of this project');
     db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id, joined_at) VALUES (?, ?, ?)').run(channelId, userId, Date.now());
     return channelView(channelId, actorId);
@@ -229,6 +264,7 @@ export function createChatStore(db) {
     .sort((a, b) => (b.lastMessageAt ?? b.createdAt) - (a.lastMessageAt ?? a.createdAt));
 
   const addMessage = ({ channelId, userId, body, kind = 'text', lang, parentId = null }) => {
+    if (!sends.take(userId)) throw new HttpError(429, 'You are sending messages too fast. Wait a few seconds.');
     const channel = requireChannel(channelId, userId);
     const text = checkBody(body);
     if (kind !== 'text' && kind !== 'code') throw new HttpError(400, 'kind must be text or code');
@@ -240,8 +276,7 @@ export function createChatStore(db) {
       if (parent.deleted === 1) throw new HttpError(400, 'Cannot reply to a deleted message');
     }
     const id = newId('m_');
-    db.prepare('INSERT INTO messages (id, channel_id, parent_id, user_id, body, kind, lang, created_at, mentions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, channelId, parentId, userId, text, kind, language, Date.now(), JSON.stringify(mentionsIn(channel, text)));
+    stmt.insertMessage.run(id, channelId, parentId, userId, text, kind, language, Date.now(), JSON.stringify(mentionsIn(channel, text)));
     return toMessage(messageRow(id));
   };
 
@@ -250,8 +285,7 @@ export function createChatStore(db) {
     if (m.user_id !== userId) throw new HttpError(403, 'Only the author can edit a message');
     if (m.deleted === 1) throw new HttpError(400, 'Deleted messages cannot be edited');
     const text = checkBody(body);
-    db.prepare('UPDATE messages SET body = ?, mentions = ?, edited_at = ? WHERE id = ?')
-      .run(text, JSON.stringify(mentionsIn(channelRow(m.channel_id), text)), Date.now(), id);
+    stmt.updateMessage.run(text, JSON.stringify(mentionsIn(channelRow(m.channel_id), text)), Date.now(), id);
     return toMessage(messageRow(id));
   };
 
