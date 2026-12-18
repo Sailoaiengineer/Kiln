@@ -1,0 +1,106 @@
+/* Shared AI thread. Tokens from src/style.css only; every class here is ai- prefixed. Reuses .thread, .ai-head, .msgs,
+   .ai-av, .composer, .chip, .meter, .thinking and .empty from style.css. */
+
+.ai-thread { position: relative; }
+.ai-thread.compact .ai-log { padding: 12px; gap: 14px; }
+.ai-head .ai-src select { min-width: 0; flex: 1 1 0; height: 28px; font-size: 12px; }
+.ai-head .ai-src { min-width: 0; }
+.ai-meter-row { display: flex; justify-content: space-between; gap: 8px; }
+.ai-meter-row .mono { white-space: nowrap; }
+
+/* Context bar */
+.ai-ctx { align-items: center; padding-top: 8px; }
+.ai-ctx .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+.ai-ctx .chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
+.ai-ctx .chip.on { color: var(--text); border-color: color-mix(in srgb, var(--accent) 50%, transparent); background: var(--accent-soft); }
+.ai-ctx .chip[disabled] { opacity: .45; }
+.ai-chip-file { cursor: default; }
+.ai-x { width: 16px; height: 16px; display: grid; place-items: center; border-radius: 4px; color: var(--text-3); margin-right: -4px; }
+.ai-x:hover { background: var(--bg-sel); color: var(--text); }
+.ai-count { margin-left: auto; color: var(--text-3); font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; align-self: center; }
+.ai-count.warn { color: var(--warn); }
+
+/* File picker */
+.ai-dock { position: relative; }
+.ai-picker { position: absolute; left: 12px; right: 12px; bottom: 100%; margin-bottom: 6px; z-index: 10; background: var(--bg-panel); border: 1px solid var(--border-strong); border-radius: var(--r-md); box-shadow: 0 16px 40px -8px #000a; padding: 8px; display: grid; gap: 6px; animation: pop .14s var(--ease); }
+.ai-pick-list { max-height: 240px; overflow: auto; display: grid; gap: 2px; }
+.ai-pick-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; padding: 0 8px; border-radius: var(--r-sm); text-align: left; font-size: 12px; color: var(--text); }
+.ai-pick-row:hover:not(:disabled), .ai-pick-row:focus-visible { background: var(--bg-elev); }
+.ai-pick-row .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ai-pick-row .faint { white-space: nowrap; font-size: 11px; }
+.ai-pick-empty, .ai-pick-note { color: var(--text-3); font-size: 12px; padding: 0 8px; }
+.ai-pick-note:empty { display: none; }
+
+/* Messages */
+.ai-log { min-height: 0; }
+.ai-m { display: flex; gap: 10px; min-width: 0; }
+.ai-m > .av { margin-top: 1px; }
+.ai-main { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.ai-who { display: flex; align-items: baseline; gap: 8px; }
+.ai-who b { font-weight: 600; font-size: 13px; }
+.ai-who time { color: var(--text-3); font-size: 11px; }
+.ai-via { color: var(--text-3); font-size: 11px; overflow-wrap: anywhere; }
+.ai-user { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ai-m.ai .ai-av { margin-top: 1px; }
+
+.ai-md { overflow-wrap: anywhere; min-width: 0; }
+.ai-md > p { margin: 0 0 8px; }
+.ai-md > :last-child { margin-bottom: 0; }
+.ai-md p.ai-h { margin: 6px 0 4px; color: var(--text); }
+.ai-md ul, .ai-md ol { margin: 0 0 8px; padding-left: 20px; display: grid; gap: 2px; }
+.ai-md li::marker { color: var(--text-3); }
+.ai-md blockquote { margin: 0 0 8px; padding: 2px 0 2px 12px; border-left: 2px solid var(--border-strong); color: var(--text-2); }
+.ai-md blockquote > :last-child { margin-bottom: 0; }
+.ai-md :not(pre) > code { font: 12px/18px var(--mono); padding: 1px 5px; border-radius: 4px; background: var(--bg-elev); color: var(--text); }
+.ai-md a { color: var(--accent-h); }
+.ai-caret { display: inline-block; width: 6px; height: 14px; margin-left: 2px; vertical-align: -2px; background: var(--accent); animation: blink 1s infinite; }
+
+.ai-code { margin: 0 0 8px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--bg-app); overflow: hidden; }
+.ai-code-h { display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 4px 0 10px; border-bottom: 1px solid var(--border); color: var(--text-3); font-size: 11px; }
+.ai-copy { height: 22px; padding: 0 8px; border-radius: 4px; color: var(--text-2); font-size: 11px; }
+.ai-copy:hover { background: var(--bg-elev); color: var(--text); }
+.ai-code pre { margin: 0; padding: 10px; font: 12px/18px var(--mono); color: var(--text); overflow-x: auto; white-space: pre; }
+
+/* Edit slots and proposal cards */
+.ai-edit-slot { display: grid; gap: 8px; margin: 0 0 8px; }
+.ai-edit-slot:empty { display: none; }
+.ai-edit-slot[hidden] { display: none; }
+.ai-drafting { display: flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 12px; }
+.ai-unread { color: var(--text-3); font-size: 12px; padding: 6px 10px; border: 1px dashed var(--border); border-radius: var(--r-sm); }
+.ai-prop { border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--bg-app); padding: 8px 10px; display: grid; gap: 8px; min-width: 0; }
+.ai-prop:focus { outline: none; }
+.ai-prop:focus-visible { outline: 2px solid var(--accent-h); outline-offset: 1px; }
+.ai-prop-h { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; }
+.ai-prop-path { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-prop-h > .badge { flex: none; }
+.ai-add { color: var(--online); flex: none; font-size: 12px; }
+.ai-del { color: var(--danger); flex: none; font-size: 12px; }
+.ai-chip { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 99px; font-size: 11px; font-weight: 500; white-space: nowrap; flex: none; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-2); }
+.ai-chip.pending { color: var(--accent-h); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
+.ai-chip.applied { color: var(--online); background: color-mix(in srgb, var(--online) 12%, transparent); border-color: color-mix(in srgb, var(--online) 30%, transparent); }
+.ai-chip.failed { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); border-color: color-mix(in srgb, var(--danger) 30%, transparent); }
+.ai-chip.rejected { color: var(--text-3); }
+.ai-diff summary { cursor: pointer; color: var(--text-2); font-size: 12px; border-radius: var(--r-sm); width: max-content; padding: 0 4px; }
+.ai-diff summary:hover { color: var(--text); }
+.ai-diff-pre { margin: 6px 0 0; max-height: 260px; overflow: auto; font: 12px/18px var(--mono); border: 1px solid var(--border); border-radius: var(--r-sm); padding: 4px 0; background: var(--bg-panel); }
+.ai-ln { display: block; padding: 0 8px; white-space: pre; color: var(--text-2); }
+.ai-ln.add { color: var(--online); background: color-mix(in srgb, var(--online) 10%, transparent); }
+.ai-ln.del { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.ai-ln.sep { color: var(--text-3); }
+.ai-prop-f { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 11px; color: var(--text-3); flex-wrap: wrap; }
+.ai-prop-note { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.ai-prop-acts { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+.ai-prop-acts .btn { height: 26px; }
+.ai-link { display: inline-flex; align-items: center; height: 24px; padding: 0 6px; border-radius: var(--r-sm); color: var(--accent-h); font-size: 12px; }
+.ai-link:hover { background: var(--bg-elev); text-decoration: underline; }
+
+/* Status, composer, note */
+.ai-status:empty { display: none; }
+.ai-busy { display: flex; align-items: center; gap: 8px; padding: 0 12px 8px; color: var(--text-2); font-size: 12px; }
+.ai-dock .composer { align-items: flex-end; }
+.ai-composer textarea:disabled { opacity: .6; cursor: not-allowed; }
+.ai-send { flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: var(--r-sm); background: var(--accent); color: var(--accent-ink); transition: background .12s var(--ease), border-color .12s var(--ease); }
+.ai-send:hover:not(:disabled) { background: var(--accent-h); }
+.ai-send.stop { background: var(--bg-elev); color: var(--text); border: 1px solid var(--border); }
+.ai-send.stop:hover { border-color: var(--border-strong); background: var(--bg-sel); }
+.ai-note:empty { display: none; }

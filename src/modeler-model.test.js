@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { defaults, normalize, diff, presets, heldKeys, throttleWait } from './modeler-model.js';
+import {
+  defaults, normalize, diff, presets, heldKeys, throttleWait,
+  copyName, selectionCentre, groundOffset, normalizeSnap, snapOn, effectiveSnap, SNAP_DEFAULTS, viewOffset, frameDistance,
+} from './modeler-model.js';
 
 test('defaults: plane lies flat, glb is named Model, material starts at Standard', () => {
   assert.deepEqual(defaults('plane').rotation, [-Math.PI / 2, 0, 0]);
@@ -81,4 +84,57 @@ test('throttleWait: waits out the rest of the 50 ms window, never negative', () 
   assert.equal(throttleWait(100, 120, 50), 30);
   assert.equal(throttleWait(100, 100, 50), 50);
   assert.equal(throttleWait(100, 90, 50), 60);
+});
+
+test('copyName: first free number after the base, replacing an existing number', () => {
+  assert.equal(copyName('Cube', new Set(['Cube'])), 'Cube 2');
+  assert.equal(copyName('Cube', new Set(['Cube', 'Cube 2'])), 'Cube 3');
+  assert.equal(copyName('Cube 2', new Set(['Cube', 'Cube 2'])), 'Cube 3');
+  assert.equal(copyName('Cube 2', new Set(['Cube 2', 'Cube 3', 'Cube 4'])), 'Cube 5');
+  assert.equal(copyName('Model', new Set(['Cube'])), 'Model 2');
+});
+
+test('selectionCentre: average of the positions, null for an empty selection', () => {
+  assert.deepEqual(selectionCentre([[0, 0, 0], [2, 4, -2]]), [1, 2, -1]);
+  assert.deepEqual(selectionCentre([[3, 1, 1]]), [3, 1, 1]);
+  assert.equal(selectionCentre([]), null);
+});
+
+test('groundOffset: lifts or sinks the lowest bottom to y = 0, zero when already there', () => {
+  assert.equal(groundOffset([0.5, 2]), -0.5);
+  assert.equal(groundOffset([-1, 3]), 1);
+  assert.equal(groundOffset([0.0000001]), 0);
+  assert.equal(groundOffset([]), 0);
+});
+
+test('normalizeSnap: keeps positive finite steps, everything else is off', () => {
+  assert.deepEqual(normalizeSnap({ translate: 0.5, rotateDeg: 45, scale: 0.1 }), { translate: 0.5, rotateDeg: 45, scale: 0.1 });
+  assert.deepEqual(normalizeSnap({ translate: 0, rotateDeg: -15, scale: NaN }), { translate: null, rotateDeg: null, scale: null });
+  assert.deepEqual(normalizeSnap(), { translate: null, rotateDeg: null, scale: null });
+  assert.equal(snapOn(normalizeSnap({ rotateDeg: 15 })), true);
+  assert.equal(snapOn(normalizeSnap({})), false);
+});
+
+test('effectiveSnap: Ctrl inverts each channel; without Ctrl the config is used as is', () => {
+  const on = { translate: 1, rotateDeg: null, scale: null };
+  assert.equal(effectiveSnap(on, false), on);
+  assert.deepEqual(effectiveSnap(on, true), { translate: null, rotateDeg: SNAP_DEFAULTS.rotateDeg, scale: SNAP_DEFAULTS.scale });
+  const off = { translate: null, rotateDeg: null, scale: null };
+  assert.deepEqual(effectiveSnap(off, true), SNAP_DEFAULTS);
+});
+
+test('viewOffset: unit axes for front, right and top, perspective angle for persp, null for unknown views', () => {
+  assert.deepEqual(viewOffset('front', 5), [0, 0, 5]);
+  assert.deepEqual(viewOffset('right', 2), [2, 0, 0]);
+  const top = viewOffset('top', 4);
+  assert.ok(Math.abs(Math.hypot(...top) - 4) < 1e-9 && top[1] > 3.99 && Math.abs(top[0]) < 1e-9);
+  const p = viewOffset('persp', 10);
+  assert.ok(Math.abs(Math.hypot(...p) - 10) < 1e-9);
+  assert.equal(viewOffset('constructor', 1), null);
+  assert.equal(viewOffset('back', 1), null);
+});
+
+test('frameDistance: grows with the radius and stays outside the sphere', () => {
+  assert.ok(frameDistance(2, 50) > frameDistance(1, 50));
+  assert.ok(frameDistance(1, 50) > 1);
 });

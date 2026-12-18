@@ -79,3 +79,52 @@ export function heldKeys(buffered = {}, changed = {}) {
 
 // Milliseconds to wait before the next throttled send (0 means send now).
 export const throttleWait = (last, now, ms) => Math.max(0, ms - (now - last));
+
+// Name for a duplicate: "Cube" -> "Cube 2", then "Cube 3". An existing trailing number is replaced, not stacked.
+export function copyName(name, taken) {
+  const base = name.replace(/ \d+$/, '');
+  for (let n = 2; ; n++) if (!taken.has(`${base} ${n}`)) return `${base} ${n}`;
+}
+
+// Average of the given [x, y, z] points: the pivot of a group transform. Empty list gives null.
+export function selectionCentre(points) {
+  if (!points.length) return null;
+  const c = [0, 0, 0];
+  for (const p of points) for (let i = 0; i < 3; i++) c[i] += p[i];
+  return c.map((v) => v / points.length);
+}
+
+// Y shift that puts the lowest bottom on y = 0. Float noise counts as already on the ground.
+export function groundOffset(bottoms) {
+  if (!bottoms.length) return 0;
+  const d = -Math.min(...bottoms);
+  return Math.abs(d) < 1e-6 ? 0 : d;
+}
+
+// Snap steps: positive finite numbers kept, anything else means snap off for that channel.
+export const SNAP_DEFAULTS = { translate: 0.25, rotateDeg: 15, scale: 0.1 };
+const step = (v) => (Number.isFinite(v) && v > 0 ? v : null);
+export function normalizeSnap(cfg = {}) {
+  return { translate: step(cfg.translate), rotateDeg: step(cfg.rotateDeg), scale: step(cfg.scale) };
+}
+export const snapOn = (cfg) => Object.values(cfg).some((v) => v != null);
+// Ctrl held while dragging inverts snapping: a snapping channel goes free, a free one snaps to its default step.
+export function effectiveSnap(cfg, invert) {
+  if (!invert) return cfg;
+  const out = {};
+  for (const k of Object.keys(SNAP_DEFAULTS)) out[k] = cfg[k] == null ? SNAP_DEFAULTS[k] : null;
+  return out;
+}
+
+// Camera offset from the orbit target for a named view at distance dist. Null for an unknown view.
+const VIEW_DIRS = { front: [0, 0, 1], right: [1, 0, 0], top: [0, 1, 0.001], persp: [4.5, 3.5, 5.5] };
+export const VIEWS = Object.keys(VIEW_DIRS);
+export function viewOffset(view, dist) {
+  if (!Object.hasOwn(VIEW_DIRS, view)) return null;
+  const d = VIEW_DIRS[view];
+  const l = Math.hypot(...d);
+  return d.map((v) => (v / l) * dist);
+}
+
+// Distance at which a sphere of this radius fills a vertical field of view, with a margin.
+export const frameDistance = (radius, fovDeg) => (1.2 * radius) / Math.sin((fovDeg * Math.PI) / 360);
