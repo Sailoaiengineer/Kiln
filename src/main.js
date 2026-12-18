@@ -1,6 +1,6 @@
 import './style.css';
 import { icon } from './icons.js';
-import { api, get, post, patch, del, getToken, setToken } from './api.js';
+import { api, get, post, patch, put, del, getToken, setToken } from './api.js';
 import * as rt from './realtime.js';
 import * as auth from './auth.js';
 import { openDoc, setLocalUser } from './sync/provider.js';
@@ -11,6 +11,9 @@ import { mountChannelView } from './chat/messages.js';
 import { mountThread } from './chat/thread.js';
 import { mountRunPanel } from './run/run-panel.js';
 import { mountPreview } from './run/preview.js';
+import { renderAiThread } from './ai/panel.js';
+import { renderScmPage } from './scm/scm-page.js';
+import { openImportDialog } from './scm/import-dialog.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -38,7 +41,7 @@ const S = {
   side: 'chat', sideOpen: true,
   model: 'off', pane: '3d', splitW: null, // model: off | split | full; pane: 3d | preview
   settingsTab: 'profile',
-  keys: [], grants: { given: [], received: [] }, sources: [], source: null, models: [], aiModel: null, aiBusy: false,
+  keys: [], grants: { given: [], received: [] }, sources: [], source: null, models: [], aiModel: null,
   notifs: [], members: [], invites: [], linkRole: 'Editor', lastInvite: null,
   libAssets: [], online: [],
 };
@@ -240,12 +243,16 @@ function modelerHtml() {
     </div>
     <button class="icon-btn" data-act="snap" title="Snap to grid" aria-label="Snap to grid" aria-pressed="false">${icon('magnet', 15)}</button>
     <div class="seg"><button data-act="space" data-v="world" class="on">World</button><button data-act="space" data-v="local">Local</button></div>
+    <button class="icon-btn" data-act="m-dup" title="Duplicate (Ctrl+D)" aria-label="Duplicate selection">${icon('copy-plus', 15)}</button>
+    <button class="icon-btn" data-act="m-ground" title="Drop to ground" aria-label="Drop selection to the ground">${icon('arrow-down-to-line', 15)}</button>
+    <button class="btn ghost" data-act="view-menu" aria-haspopup="menu" title="Camera views">${icon('video', 14)}<span class="lbl">View</span></button>
+    <button class="icon-btn" data-act="m-keys" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">${icon('keyboard', 15)}</button>
     <span class="sep"></span>
     <button class="icon-btn" data-act="m-undo" id="m-undo" title="Undo your last change (Ctrl+Z)" aria-label="Undo" disabled>${icon('undo-2', 15)}</button>
     <button class="icon-btn" data-act="m-redo" id="m-redo" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" disabled>${icon('redo-2', 15)}</button>
     <span class="grow"></span>
     <button class="btn ghost" data-act="save-asset">${icon('bookmark-plus', 14)}<span class="lbl">Save to library</span></button>
-    <button class="btn primary" data-act="download-glb">${icon('download', 14)}<span class="lbl">Download GLB</span></button>
+    <button class="btn primary" data-act="export-menu" aria-haspopup="menu">${icon('download', 14)}<span class="lbl">Export</span></button>
     <span class="sep"></span>
     <div class="seg"><button data-act="mview" data-v="split" title="Split with code">${icon('columns-2', 14)}</button><button data-act="mview" data-v="full" title="Full screen">${icon('maximize-2', 14)}</button></div>
     <button class="icon-btn" data-act="model-close" aria-label="Close side pane" title="Close">${icon('x', 15)}</button>
@@ -261,7 +268,7 @@ function modelerHtml() {
   <div class="drawer" id="drawer">
     <div class="drawer-head"><button class="icon-btn" data-act="drawer" aria-label="Toggle asset library" aria-expanded="true">${icon('chevron-down', 15)}</button><span class="label">Asset library</span>
       <input class="input" id="asset-q" placeholder="Search assets" aria-label="Search assets">
-      <label class="btn ghost" style="margin-left:8px" title="Upload a .glb model">${icon('upload', 14)} Upload GLB<input type="file" accept=".glb,model/gltf-binary" id="glb-up" hidden></label></div>
+      <label class="btn ghost" style="margin-left:8px" title="Upload a .glb, .gltf, .obj or .stl model">${icon('upload', 14)} Upload model<input type="file" accept=".glb,.gltf,.obj,.stl" id="glb-up" hidden></label></div>
     <div class="drawer-body" id="assets"></div>
   </div>`;
 }
@@ -278,6 +285,10 @@ async function loadModeler() {
     onLocalChange: (...a) => h.onLocalChange?.(...a),
     onLocalAdd: (o) => { h.onLocalAdd?.(o); renderOutliner(); },
     onLocalRemove: (id) => { h.onLocalRemove?.(id); renderOutliner(); },
+    onSelectionChange: (ids) => h.pres?.onSelection?.(ids),
+    onBlocked: (ids) => toast(`${ids.length === 1 ? 'An object is' : `${ids.length} objects are`} being edited by someone else and stayed put`, 'lock'),
+    onSnapChange: (c) => { const on = Object.values(c).some((v) => v != null); const b = $('[data-act=snap]'); b?.setAttribute('aria-pressed', on); b?.classList.toggle('on', on); },
+    canEdit,
     onDragStart: (id) => h.pres?.onDragStart(id),
     onDragEnd: () => h.pres?.onDragEnd(),
   });
@@ -415,46 +426,43 @@ function renderChatBadge() {
 
 // ---------- Shared AI ----------
 // The team thread lives in the project's Y.Doc (array 'ai'), so every member sees it live and it persists.
-const aiThread = () => (P ? P.proj.doc.getArray('ai') : null);
 const src = () => S.sources.find((s) => s.id === S.source);
-function aiMsgHtml(m) {
-  if (m.kind === 'user') return `<div class="msg">${av(m.who, '', false)}<div style="flex:1;min-width:0"><div class="who"><b>${esc(userOf(m.who).name)}</b><time>${esc(m.time)}</time></div><p style="white-space:pre-wrap">${esc(m.text)}</p></div></div>`;
-  return `<div class="ai-msg"><span class="ai-av">${icon('sparkles', 13)}</span><div style="flex:1;min-width:0"><div class="who"><b>Kiln AI</b><time>${esc(m.time)}</time></div>
-    <div class="via">Answered for ${esc(first(m.via))} · ${esc(m.src)} · ${esc(m.model)}${m.cost != null ? ` · $${Number(m.cost).toFixed(4)}` : ''}</div><p style="white-space:pre-wrap">${esc(m.text)}</p></div></div>`;
+// The thread UI lives in src/ai/panel.js; main.js only supplies context and mounts it in the page or the side panel.
+let aiView = null, aiHost = null;
+function aiCtx(compact) {
+  return {
+    doc: P.proj.doc, me: { id: D.me, name: ME().name }, userOf, canEdit: canEdit(),
+    sources: S.sources, models: S.models, sourceId: S.source, model: S.aiModel,
+    onSourceChange: (id) => { S.source = id; S.aiModel = null; loadAi().then(refreshAi); },
+    onModelChange: (id) => { S.aiModel = id; refreshAi(); },
+    activeFile: S.active,
+    listFiles: () => [...filesMap(P.proj.doc).keys()],
+    getFile: (path) => filesMap(P.proj.doc).get(path)?.toString() ?? null,
+    openFile: (path) => { if (!isWork()) location.hash = 'code'; openFile(path); },
+    projectName: project()?.name ?? '', toast, refreshSources: () => loadAi().then(refreshAi), compact,
+  };
 }
-function aiThreadHtml(compact) {
-  const s = src();
-  const pct = s?.capUsd ? Math.round((s.usedUsd / s.capUsd) * 100) : 0;
-  const blocked = !canEdit() ? 'Viewers can read the thread but cannot prompt.' : !s ? 'Connect a key or accept a grant to prompt.' : s.capUsd && s.usedUsd >= s.capUsd ? 'This grant hit its monthly cap.' : '';
-  const models = S.models.filter((m) => !s || m.provider === s.provider);
-  const msgs = aiThread()?.toArray() ?? [];
-  return `<div class="thread">
-    <div class="ai-head">
-      <div class="ai-src">${icon('key-round', 14, 'faint')}<select class="input" data-act="ai-src" aria-label="AI source">${S.sources.length ? S.sources.map((x) => `<option value="${esc(x.id)}" ${x.id === S.source ? 'selected' : ''}>${esc(x.ownerName ? `${x.ownerName}’s key · ${x.label}` : `Your key · ${x.label}`)}</option>`).join('') : '<option>No AI source yet</option>'}</select>
-        <select class="input" data-act="ai-model" aria-label="Model" ${s ? '' : 'disabled'}>${models.map((m) => `<option ${m.id === S.aiModel ? 'selected' : ''}>${esc(m.id)}</option>`).join('')}</select></div>
-      ${s ? `<div class="meter ${pct >= 80 ? 'warn' : ''}"><div style="display:flex;justify-content:space-between"><span>${s.capUsd ? 'Your share this month' : 'Spend on your key this month'}</span><span class="mono">$${s.usedUsd.toFixed(2)}${s.capUsd ? ` / $${s.capUsd}` : ''}</span></div>${s.capUsd ? `<div class="bar"><i style="width:${Math.min(pct, 100)}%"></i></div>` : ''}</div>` : ''}
-    </div>
-    <div class="msgs" id="ai-msgs-${compact ? 's' : 'p'}">${msgs.length ? msgs.map(aiMsgHtml).join('') : `<div class="empty">${icon('sparkles', 24)}<div class="title">Ask the team AI</div><div>Questions and answers here are visible to everyone in the project.</div></div>`}${S.aiBusy ? `<div class="ai-msg"><span class="ai-av">${icon('sparkles', 13)}</span><div class="thinking"><i></i><i></i><i></i></div></div>` : ''}</div>
-    <form class="composer" data-form="ai">
-      <textarea rows="1" name="t" placeholder="${blocked ? esc(blocked) : 'Ask the team AI… everyone in the project can see this thread'}" aria-label="Prompt the shared AI" ${blocked || S.aiBusy ? 'disabled' : ''}></textarea>
-      <button class="icon-btn" type="submit" aria-label="Send prompt" style="color:var(--accent)" ${blocked || S.aiBusy ? 'disabled' : ''}>${icon('send-horizontal', 16)}</button>
-    </form>
-    <div class="ai-note">The open file is sent as context. Usage is billed to the key’s owner, within your cap.</div></div>`;
+function mountAi(host, compact) {
+  disposeAi();
+  if (!P) return;
+  host.setAttribute('data-own-events', '');
+  aiHost = host; aiView = renderAiThread(host, aiCtx(compact));
 }
-function renderSideAi() { $('#side-body').innerHTML = aiThreadHtml(true); scrollMsgs(); }
+function disposeAi() { aiView?.dispose(); aiView = aiHost = null; }
+function renderSideAi() { const h = document.createElement('div'); h.className = 'ai-host'; $('#side-body').replaceChildren(h); mountAi(h, true); }
 function renderAiPage() {
-  $('#v-page').innerHTML = `<div class="ai-page">${aiThreadHtml(false)}
+  $('#v-page').innerHTML = `<div class="ai-page"><div class="ai-host" id="ai-main"></div>
     <aside class="ai-aside">
       <div><div class="sec-title" style="padding:0 0 8px">HOW SHARED AI WORKS</div><p class="muted" style="margin:0">Members connect their own provider API key and grant teammates access with a monthly cap. Keys are encrypted on the server and never shown again. Personal Pro or Plus plans can’t be shared: they’re licensed to one person.</p></div>
+      <div><div class="sec-title" style="padding:0 0 8px">FILE EDITS</div><p class="muted" style="margin:0">When Kiln AI suggests a change, it shows up as a card with a diff. Any Editor can apply or reject it, and everyone sees the result.</p></div>
       <div><div class="sec-title" style="padding:0 0 8px">IN THIS PROJECT</div><div style="display:grid;gap:10px">${Object.values(U).filter((u) => u.role).map((u) => `<div style="display:flex;gap:10px;align-items:center">${av(u.id, '')}<span>${esc(u.name)}</span><span class="badge" style="margin-left:auto">${esc(u.role)}</span></div>`).join('')}</div></div>
       <a class="btn ghost" href="#prefs" data-tab="ai">${icon('key-round', 14)} Manage keys and grants</a>
     </aside></div>`;
-  scrollMsgs();
+  mountAi($('#ai-main'), false);
 }
-const scrollMsgs = () => $$('.msgs').forEach((m) => (m.scrollTop = m.scrollHeight));
 function refreshAi() {
-  if (S.route === 'ai') renderAiPage();
-  if (S.sideOpen && S.side === 'ai' && isWork()) renderSideAi();
+  if (aiHost && !aiHost.isConnected) disposeAi();
+  aiView?.update(aiCtx(aiHost?.id !== 'ai-main'));
 }
 async function loadAi() {
   try {
@@ -464,29 +472,12 @@ async function loadAi() {
   const ok = S.models.filter((m) => m.provider === src()?.provider);
   if (!ok.some((m) => m.id === S.aiModel)) S.aiModel = ok[0]?.id ?? null;
 }
-async function askAi(text) {
-  const s = src(), arr = aiThread();
-  if (!s || !arr || S.aiBusy) return;
-  arr.push([{ kind: 'user', who: D.me, time: nowTime(), text }]);
-  S.aiBusy = true; refreshAi();
-  const history = arr.toArray().slice(-20).map((m) => ({ role: m.kind === 'user' ? 'user' : 'assistant', content: m.kind === 'user' ? `${userOf(m.who).name}: ${m.text}` : m.text }));
-  const file = S.active ? P.proj.doc.getMap('files').get(S.active)?.toString() : null;
-  const system = `You are Kiln AI, a coding assistant shared by a small game/3D dev team in the project "${project()?.name}". Answer concisely.` +
-    (file != null ? `\n\nThe asker has ${S.active} open:\n\`\`\`\n${file.slice(0, 20000)}\n\`\`\`` : '');
-  try {
-    const r = await post('/api/ai/chat', { sourceId: s.id, model: S.aiModel, messages: history, system, maxTokens: 1024 });
-    arr.push([{ kind: 'ai', via: D.me, src: s.label, model: S.aiModel, time: nowTime(), text: r.text, cost: r.costUsd }]);
-    if (s.capUsd && r.remainingUsd != null && r.remainingUsd / s.capUsd <= 0.2) toast(`You have $${r.remainingUsd.toFixed(2)} left on this grant this month`, 'triangle-alert');
-  } catch (e) { toast(e.message, 'triangle-alert'); }
-  S.aiBusy = false;
-  await loadAi(); refreshAi();
-}
 
 // ---------- Hub ----------
 function renderHub() {
   const mates = Object.values(U).filter((u) => u.id !== D.me && u.role);
   $('#v-page').innerHTML = `<div class="page"><div class="page-in">
-    <div class="page-head"><div><h1 class="display">Projects</h1><p>Your collaborative workspaces</p></div><button class="btn primary lg" data-act="new-project">${icon('plus', 16)} New project</button></div>
+    <div class="page-head"><div><h1 class="display">Projects</h1><p>Your collaborative workspaces</p></div><div style="display:flex;gap:8px"><button class="btn ghost lg" data-act="gh-import">${icon('github', 16)} Import from GitHub</button><button class="btn primary lg" data-act="new-project">${icon('plus', 16)} New project</button></div></div>
     ${D.projects.length ? `<div class="hub-grid">${D.projects.map((p) => `<div class="card pcard ${p.id === S.project ? 'cur' : ''}" data-act="open-project" data-id="${esc(p.id)}" role="button" tabindex="0" aria-label="Open ${esc(p.name)}">
       <div class="top"><span class="pi">${icon(p.icon || 'code-xml', 18)}</span><span class="title">${esc(p.name)}</span><span class="badge" style="margin-left:auto">${esc(p.role ?? '')}</span></div><p>${esc(p.desc ?? p.description ?? '')}</p>
       <div class="foot"><span class="stack">${(p.members ?? []).slice(0, 5).map((m) => av(m, 'sm', false)).join('')}</span><span class="dot" style="width:6px;height:6px"></span>${p.online ?? 0} online</div></div>`).join('')}</div>`
@@ -516,13 +507,23 @@ function renderSearch() {
   $('#sq').addEventListener('input', run); run();
 }
 
-// ---------- Source control: not in v2 ----------
+// ---------- Source control (GitHub sync) ----------
+let scmDispose = null;
+function disposeScm() { scmDispose?.(); scmDispose = null; }
 function renderScm() {
-  $('#v-page').innerHTML = `<div class="page"><div class="page-in" style="max-width:640px"><div class="empty card" style="padding:40px;margin-top:40px">${icon('github', 28)}<div class="title">GitHub sync is next</div><div class="muted">Files in Kiln save automatically and sync live to everyone in the project. Importing and committing to GitHub repos is planned for the next release.</div></div></div></div>`;
+  disposeScm();
+  const host = $('#v-page');
+  if (!P) {
+    host.innerHTML = `<div class="page"><div class="page-in" style="max-width:640px"><div class="empty card" style="padding:40px;margin-top:40px">${icon('github', 28)}<div class="title">Open a project to sync it with GitHub</div><div class="muted">Or bring a repository in as a new project.</div><button class="btn primary" data-act="gh-import" style="margin-top:12px">${icon('download', 14)} Import from GitHub</button></div></div></div>`;
+    return;
+  }
+  host.innerHTML = '<div class="scm-host" data-own-events style="height:100%"></div>';
+  scmDispose = renderScmPage(host.firstChild, {
+    projectId: P.id, role: ME().role, api: { get, post, put, del }, toast, openFile: (path) => { location.hash = 'code'; openFile(path); },
+    onRealtime: (fn) => rt.on('project.github', fn),
+  });
 }
 
-// ---------- Settings ----------
-const TABS = [['profile', 'user', 'Profile'], ['ai', 'key-round', 'AI and keys'], ['members', 'users', 'Members'], ['privacy', 'shield', 'Account']];
 function renderSettings() {
   $('#v-page').innerHTML = `<div class="settings">
     <nav class="set-nav" aria-label="Settings sections"><h2 class="display">Settings</h2>${TABS.map(([k, ic, t]) => `<button class="${S.settingsTab === k ? 'on' : ''}" data-act="set-tab" data-v="${k}">${icon(ic)}<span>${t}</span></button>`).join('')}</nav>
@@ -648,6 +649,7 @@ async function loadBootstrap(projectId) {
   setLocalUser({ id: D.me, name: ME().name, color: ME().color });
 }
 function disconnectProject() {
+  disposeAi(); disposeScm();
   if (!P) return;
   for (const off of P.offs) off();
   disposeChat('page'); disposeChat('side');
@@ -670,8 +672,6 @@ async function connectProject(id) {
   P.offs.push(observeFiles(proj.doc, () => { renderTree(); for (const p of [...S.openTabs]) if (!filesMap(proj.doc).has(p)) closeTab(p); }));
   const onAware = () => renderCrumbs();
   proj.awareness.on('change', onAware); P.offs.push(() => proj.awareness.off('change', onAware));
-  const onAi = () => refreshAi();
-  proj.doc.getArray('ai').observe(onAi); P.offs.push(() => proj.doc.getArray('ai').unobserve(onAi));
   P.offs.push(proj.onStatus((st) => { if (st === 'denied') toast('You no longer have access to this project', 'triangle-alert'); }));
   P.offs.push(chat.subscribe(() => { renderChatBadge(); if (S.sideOpen && S.side === 'chat' && isWork()) syncSideChatPicker(); }));
   rt.send({ t: 'presence.join', projectId: id });
@@ -698,6 +698,7 @@ function syncSideChatPicker() {
 const isWork = () => S.route === 'code' || S.route === 'modeler';
 function route() {
   let r = location.hash.slice(1) || 'hub';
+  if (r.startsWith('open=')) { const id = r.slice(5); history.replaceState(null, '', '#code'); if (getToken() && /^p_[A-Za-z0-9_-]{12}$/.test(id)) { connectProject(id).then(route).catch((e) => { toast(e.message, 'triangle-alert'); location.hash = 'hub'; }); return; } r = 'hub'; }
   if (r.startsWith('invite=')) { localStorage.setItem('kiln.invite', r.slice(7)); history.replaceState(null, '', location.pathname + location.search); return boot(); }
   if (!ROUTES.has(r)) r = 'hub';
   if (!getToken()) r = 'signin';
@@ -724,7 +725,9 @@ function route() {
   } else M?.pause(true);
   if (r === 'code' && S.model !== 'off' && S.pane === '3d') M?.pause(false);
   if (r === 'prefs') loadSettingsData();
+  if (r !== 'scm') disposeScm();
   ({ hub: renderHub, search: renderSearch, scm: renderScm, messages: renderMessages, ai: renderAiPage, prefs: renderSettings }[r])?.();
+  if (aiHost && !aiHost.isConnected) disposeAi();
 }
 function markRail() {
   const k = S.route === 'prefs' ? (S.settingsTab === 'profile' ? 'profile' : 'prefs') : S.route;
@@ -736,6 +739,7 @@ function renderSide() {
   $$('[data-act=side-tab]').forEach((b) => { b.classList.toggle('on', b.dataset.v === S.side); b.setAttribute('aria-selected', b.dataset.v === S.side); });
   disposeChat('side');
   if (S.sideOpen) S.side === 'chat' ? renderSideChat() : renderSideAi();
+  if (aiHost && !aiHost.isConnected) disposeAi();
 }
 
 // ---------- Sign in ----------
@@ -834,16 +838,28 @@ const A = {
       await loadLibrary(); toast(`${name || 'Untitled'} saved to the library`);
     });
   },
-  'download-glb': async () => {
+  'export-menu': (b) => popover(b, `<div class="menu" role="menu">${[['glb', 'GLB (glTF binary)'], ['obj', 'OBJ'], ['stl', 'STL']].map(([v, l]) => `<button data-act="export" data-v="${v}" role="menuitem">${icon('download', 15)} ${l}</button>`).join('')}${M?.getSelection?.().length ? `<button data-act="export" data-v="glb" data-sel="1" role="menuitem">${icon('mouse-pointer-2', 15)} Selection as GLB</button>` : ''}</div>`, 'right'),
+  export: async (b) => {
+    closeLayer();
     const m = await ensureModeler();
     if (!m.objects.length) return toast('Add something to the scene first', 'info');
-    const url = URL.createObjectURL(new Blob([await m.exportGlb()], { type: 'model/gltf-binary' }));
-    Object.assign(document.createElement('a'), { href: url, download: `${project()?.name ?? 'scene'}.glb` }).click();
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    try {
+      const { exportScene } = await import('./scene/io.js');
+      const { blob, filename } = await exportScene(m.objects, b.dataset.v, { projectName: project()?.name, ids: b.dataset.sel ? m.getSelection() : undefined });
+      const url = URL.createObjectURL(blob);
+      Object.assign(document.createElement('a'), { href: url, download: filename }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (err) { toast(err.message, 'info'); }
   },
+  'm-dup': async () => { if (!canEdit()) return toast('Viewers can’t edit the scene', 'info'); const m = await ensureModeler(); if (!m.getSelection().length) return toast('Select something to duplicate', 'info'); m.duplicate(); },
+  'm-ground': async () => { if (!canEdit()) return toast('Viewers can’t edit the scene', 'info'); const m = await ensureModeler(); if (!m.getSelection().length) return toast('Select something first', 'info'); m.dropToGround(); },
+  'view-menu': (b) => popover(b, `<div class="menu" role="menu">${[['front', 'Front', '1'], ['right', 'Right', '3'], ['top', 'Top', '7'], ['persp', 'Perspective', '']].map(([v, l, k]) => `<button data-act="m-view" data-v="${v}" role="menuitem">${l}${k ? `<kbd style="margin-left:auto">${k}</kbd>` : ''}</button>`).join('')}<button data-act="m-view" data-v="ortho" role="menuitem">Toggle orthographic<kbd style="margin-left:auto">5</kbd></button><button data-act="m-view" data-v="frame" role="menuitem">Frame selection<kbd style="margin-left:auto">F</kbd></button><button data-act="m-view" data-v="reset" role="menuitem">Reset camera<kbd style="margin-left:auto">0</kbd></button></div>`),
+  'm-view': async (b) => { closeLayer(); const m = await ensureModeler(); const v = b.dataset.v; if (v === 'ortho') m.toggleOrtho(); else if (v === 'frame') m.frameSelection(); else if (v === 'reset') m.resetCamera(); else m.setView(v); },
+  'm-keys': (b) => popover(b, `<div class="menu" role="dialog" aria-label="Keyboard shortcuts" style="min-width:260px;padding:8px 4px">${(M?.keymap ?? []).map((k) => `<div style="display:flex;gap:12px;padding:4px 10px;font-size:12px"><span class="muted">${esc(k.label)}</span><kbd style="margin-left:auto">${esc(k.key)}</kbd></div>`).join('')}<button data-act="close" style="margin-top:4px">Close</button></div>`, 'right'),
   'dm-go': async (b) => { try { const c = await P.chat.openDm(b.dataset.id); await P.chat.select(c.id); location.hash = 'messages'; } catch (e) { toast(e.message, 'triangle-alert'); } },
   copy: async (b) => { try { await navigator.clipboard.writeText(b.dataset.code); toast('Copied'); } catch { toast('Copy is blocked here, select the text instead', 'info'); } },
   'open-project': async (b) => { closeLayer(); try { await connectProject(b.dataset.id); location.hash = 'code'; route(); } catch (e) { toast(e.message, 'triangle-alert'); } },
+  'gh-import': () => openImportDialog({ api: { get, post, put, del }, toast, onCreated: async (id) => { await connectProject(id); location.hash = 'code'; route(); } }),
   'new-project': () => promptDialog('New project', 'Name', '', 'Create', async (name) => {
     const p = await post('/api/projects', { name });
     await connectProject(p.id); location.hash = 'code'; route();
@@ -881,7 +897,7 @@ function signOutLocal() {
 }
 
 document.addEventListener('click', (e) => {
-  const b = e.target.closest('[data-act]');
+  const b = e.target.closest('[data-own-events]') ? null : e.target.closest('[data-act]');
   if (b && b.tagName !== 'SELECT' && A[b.dataset.act] && !b.disabled) { if (b.tagName === 'A' && !b.getAttribute('href')) e.preventDefault(); A[b.dataset.act](b, e); }
   else if (!e.target.closest('.pop') && $('#layer .pop')) closeLayer();
   const tabLink = e.target.closest('a[data-tab]');
@@ -895,12 +911,12 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('#layer')?.innerHTML) { closeLayer(); return; }
   if (e.key === 'Enter' && e.target.matches('[role=button]')) { e.target.click(); return; }
+  if (e.target.closest?.('[data-own-events]')) return;
   if (e.key === 'Enter' && !e.shiftKey && e.target.matches('.composer textarea')) { e.preventDefault(); e.target.form.requestSubmit(); return; }
   if (M && e.target.closest?.('#modeler') && !e.target.matches('input, textarea, select')) {
     const k = e.key.toLowerCase();
     const map = { q: 'select', w: 'translate', e: 'rotate', r: 'scale' };
     if (map[k] && !e.ctrlKey && !e.metaKey) { $(`#tmode [data-v=${map[k]}]`).click(); }
-    if ((k === 'delete' || k === 'backspace') && M.selected && canEdit()) M.remove();
     if (k === 'z' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); A[e.shiftKey ? 'm-redo' : 'm-undo'](); }
   }
 });
@@ -911,11 +927,20 @@ document.addEventListener('change', async (e) => {
     catch (err) { toast(err.message, 'triangle-alert'); loadSettingsData(); }
   }
   if (t.dataset.act === 'link-role') { S.linkRole = t.value; S.lastInvite = null; loadSettingsData(); }
-  if (t.dataset.act === 'ai-src') { S.source = t.value; S.aiModel = null; await loadAi(); refreshAi(); }
-  if (t.dataset.act === 'ai-model') S.aiModel = t.value;
   if (t.dataset.act === 'side-channel') P?.chat.select(t.value);
   if (t.id === 'glb-up' && t.files[0]) {
-    try { await ensureModeler(); await assetClient.upload(t.files[0], t.files[0].name); await loadLibrary(); toast(`${t.files[0].name} uploaded`); }
+    try {
+      await ensureModeler();
+      const f = t.files[0];
+      if (/\.glb$/i.test(f.name)) await assetClient.upload(f, f.name); // GLB as-is: keeps compression and extensions
+      else {
+        const { importModelFile } = await import('./scene/io.js');
+        const { glb, stats } = await importModelFile({ name: f.name, data: await f.arrayBuffer() });
+        await assetClient.upload(new Blob([glb], { type: 'model/gltf-binary' }), f.name.replace(/\.[^.]+$/, '') + '.glb');
+        toast(`${stats.triangles.toLocaleString()} triangles converted to GLB`);
+      }
+      await loadLibrary(); toast(`${f.name} uploaded`);
+    }
     catch (err) { toast(err.message, 'triangle-alert'); }
     t.value = '';
   }
@@ -951,7 +976,6 @@ document.addEventListener('submit', async (e) => {
     } catch (err) { $('#si-err').textContent = err.message; btn.disabled = false; }
     return;
   }
-  if (kind === 'ai') { const v = f.t.value.trim(); if (!v) return; f.t.value = ''; askAi(v); return; }
   if (kind === 'profile') {
     try { await patch('/api/auth/me', { name: f.name.value.trim(), title: f.title.value.trim(), color: f.color.value }); await loadBootstrap(S.project); $('#rail-me').innerHTML = `${av(D.me, 'sm', false)}<span class="tip">Profile</span>`; renderSettings(); toast('Profile saved'); } catch (err) { fail(err); }
     return;
@@ -980,7 +1004,7 @@ rt.on('notification', (n) => { S.notifs.unshift(n); renderNotifs(); toast(n.text
 rt.on('project.member', async (m) => {
   if (m.projectId !== S.project) return;
   if (m.userId === D.me && !m.role) { toast('You were removed from this project', 'triangle-alert'); return afterProjectGone(); }
-  await loadBootstrap(S.project); ed?.setReadOnly(!canEdit()); renderOnline();
+  await loadBootstrap(S.project); ed?.setReadOnly(!canEdit()); M?.refreshEditable?.(); refreshAi(); renderOnline();
   if (S.route === 'prefs') loadSettingsData();
 });
 rt.onReconnect(() => { if (S.project) rt.send({ t: 'presence.join', projectId: S.project }); });

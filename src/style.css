@@ -294,6 +294,7 @@ select.input { appearance: none; padding-right: 28px; background-image: url("dat
 .ai-note { padding: 0 12px 10px; font-size: 11px; color: var(--text-3); }
 .thinking { display: flex; gap: 4px; padding: 6px 0; } .thinking i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: blink 1s infinite; } .thinking i:nth-child(2) { animation-delay: .15s; } .thinking i:nth-child(3) { animation-delay: .3s; }
 .ai-page { display: grid; grid-template-columns: minmax(0, 1fr) 300px; height: 100%; }
+.ai-host { display: contents; }
 .ai-page .thread { border-right: 1px solid var(--border); max-width: none; }
 .ai-aside { background: var(--bg-panel); padding: 16px; display: grid; gap: 20px; align-content: start; overflow: auto; }
 

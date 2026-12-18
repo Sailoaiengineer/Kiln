@@ -117,6 +117,7 @@ export function bindScenePresence({ awareness, modeler, host, me, nameOf }) {
   }
 
   function onSelect(id) { selection = id == null ? [] : [id]; publish(); }
+  function onSelection(ids) { selection = [...ids]; publish(); }
   function onDragStart(id) { dragging = id; publish(true); }
   function onDragEnd() { dragging = null; publish(true); }
 
@@ -134,5 +135,5 @@ export function bindScenePresence({ awareness, modeler, host, me, nameOf }) {
   awareness.on('change', sync);
   offFrame = modeler.addFrameListener(frame);
   sync();
-  return { onSelect, onDragStart, onDragEnd, dispose };
+  return { onSelect, onSelection, onDragStart, onDragEnd, dispose };
 }
