@@ -516,3 +516,27 @@ test('listing projects and bootstrapping costs the same number of queries howeve
     assert.ok(b.users[f.id('Editor')] && b.users[f.id('Owner')], 'activity authors are resolved in one batch');
   } finally { await t.close(); }
 });
+
+test('invite links carry the creator\'s current authority: dead once the creator leaves, dropped below Admin, capped after a transfer', async () => {
+  const t = await boot();
+  try {
+    const left = fixture(t);
+    const leftLink = (await left.call('Admin', 'POST', left.url('/invites'), { role: 'Editor' })).data.token;
+    assert.equal((await left.call('Owner', 'DELETE', left.url(`/members/${left.id('Admin')}`))).status, 200);
+    assert.equal((await t.api('GET', `/api/invites/${leftLink}`)).status, 410, 'a removed creator\'s link is dead');
+    assert.equal((await t.api('POST', `/api/invites/${leftLink}/accept`, {}, makeUser(t.ctx.db, 'Late A').token)).status, 410);
+
+    const demoted = fixture(t);
+    const demotedLink = (await demoted.call('Admin', 'POST', demoted.url('/invites'), { role: 'Editor' })).data.token;
+    assert.equal((await demoted.call('Owner', 'PATCH', demoted.url(`/members/${demoted.id('Admin')}`), { role: 'Viewer' })).status, 200);
+    const newcomer = makeUser(t.ctx.db, 'Late B');
+    assert.equal((await t.api('POST', `/api/invites/${demotedLink}/accept`, {}, newcomer.token)).status, 410, 'a creator who fell below Admin no longer adds anyone');
+    assert.equal(demoted.roleOf(newcomer.user.id), null);
+
+    const moved = fixture(t);
+    const adminLink = (await moved.call('Owner', 'POST', moved.url('/invites'), { role: 'Admin' })).data.token;
+    assert.equal((await moved.call('Owner', 'POST', moved.url('/transfer'), { userId: moved.id('Admin') })).status, 200);
+    const heirLink = await t.api('POST', `/api/invites/${adminLink}/accept`, {}, makeUser(t.ctx.db, 'Late C').token);
+    assert.equal(heirLink.data.role, 'Editor', 'the former Owner is now an Admin, so their Admin link grants Editor at most');
+  } finally { await t.close(); }
+});

@@ -52,6 +52,7 @@ const starterFiles = (name, description) => ({
 const clock = (at) => { const d = new Date(at), h = d.getHours(); return `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
 const ago = (at) => { const m = Math.floor((Date.now() - at) / 60000); return m < 60 ? `${Math.max(m, 1)}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
 const inviteStatus = (i, now = Date.now()) => (i.revokedAt ? 'revoked' : i.uses >= i.maxUses ? 'used up' : i.expiresAt <= now ? 'expired' : 'active');
+const INVITE_CEILING = { Owner: 'Admin', Admin: 'Editor' }; // highest role each inviter can grant
 
 export default {
   name: 'projects',
@@ -143,6 +144,12 @@ export default {
       const count = db.prepare('SELECT COUNT(*) AS n FROM members WHERE project_id = ?').get(projectId).n;
       if (count >= config.maxMembers) throw new HttpError(409, `This project has reached its ${config.maxMembers}-member limit`);
       db.prepare('INSERT INTO members (project_id, user_id, role, added_at) VALUES (?,?,?,?)').run(projectId, userId, role, at);
+    };
+    // A link has its creator's authority at redeem time: none once they left or fell below Admin, never above their current ceiling.
+    const inviteRole = (inv) => {
+      const ceiling = INVITE_CEILING[roleIn(db, inv.projectId, inv.createdBy)];
+      if (!ceiling) return null;
+      return rank(inv.role) <= rank(ceiling) ? inv.role : ceiling;
     };
     const findInvite = (token) => db.prepare(`SELECT i.id, i.project_id AS projectId, i.role, i.max_uses AS maxUses, i.uses,
       i.expires_at AS expiresAt, i.revoked_at AS revokedAt, i.created_by AS createdBy, p.name AS projectName, u.name AS inviterName
@@ -299,7 +306,9 @@ export default {
       if (!inv) throw new HttpError(404, 'Invite not found');
       const status = inviteStatus(inv);
       if (status !== 'active') throw new HttpError(410, `This invite is ${status}`);
-      return { projectName: inv.projectName, role: inv.role, inviter: inv.inviterName };
+      const role = inviteRole(inv);
+      if (!role) throw new HttpError(410, 'This invite is no longer valid');
+      return { projectName: inv.projectName, role, inviter: inv.inviterName };
     }, { public: true });
 
     r.post('/api/invites/:token/accept', ({ params, user }) => {
@@ -307,8 +316,10 @@ export default {
       if (!inv) throw new HttpError(404, 'Invite not found');
       const status = inviteStatus(inv);
       if (status !== 'active') throw new HttpError(410, `This invite is ${status}`);
+      const role = inviteRole(inv);
+      if (!role) throw new HttpError(410, 'This invite is no longer valid');
       const current = roleIn(db, inv.projectId, user.id);
-      if (current && rank(current) >= rank(inv.role)) return { projectId: inv.projectId, role: current };
+      if (current && rank(current) >= rank(role)) return { projectId: inv.projectId, role: current };
       const at = Date.now();
       tx(db, () => {
         // Counting the use and adding the member is one transaction, so two accepts cannot both take the last slot.
@@ -316,13 +327,13 @@ export default {
         if (!current && !db.prepare('UPDATE invites SET uses = uses + 1 WHERE id = ? AND uses < max_uses AND revoked_at IS NULL AND expires_at > ?').run(inv.id, at).changes) {
           throw new HttpError(410, 'This invite is no longer valid');
         }
-        if (current) db.prepare('UPDATE members SET role = ? WHERE project_id = ? AND user_id = ?').run(inv.role, inv.projectId, user.id);
-        else addMember(inv.projectId, user.id, inv.role, at);
+        if (current) db.prepare('UPDATE members SET role = ? WHERE project_id = ? AND user_id = ?').run(role, inv.projectId, user.id);
+        else addMember(inv.projectId, user.id, role, at);
       });
-      logActivity(inv.projectId, user.id, current ? 'Changed a member role' : 'Joined the project', `${user.name}: ${inv.role}`);
-      notify(inv.createdBy, { icon: 'user-plus', type: 'invite', text: `${user.name} joined ${inv.projectName} as ${inv.role}` });
-      pushMember(inv.projectId, user.id, inv.role);
-      return { projectId: inv.projectId, role: inv.role };
+      logActivity(inv.projectId, user.id, current ? 'Changed a member role' : 'Joined the project', `${user.name}: ${role}`);
+      notify(inv.createdBy, { icon: 'user-plus', type: 'invite', text: `${user.name} joined ${inv.projectName} as ${role}` });
+      pushMember(inv.projectId, user.id, role);
+      return { projectId: inv.projectId, role };
     });
 
     // Activity and notifications
