@@ -217,6 +217,7 @@ export default {
         logActivity(params.id, user.id, 'Changed a member role', `${userName(params.userId)}: ${current} to ${role}`);
         notify(params.userId, { icon: 'shield', type: 'member', text: `Your role in ${project.name} is now ${role}` });
         pushMember(params.id, params.userId, role);
+        if (rank(role) < rank('Editor')) fire(hooks.memberRemoved, params.id, params.userId); // terminals need Editor
       }
       return { userId: params.userId, role };
     });

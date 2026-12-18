@@ -154,3 +154,31 @@ test('exit closes the terminal; at most 2 per user; viewers cannot open one', as
     c.close(); v.close();
   } finally { await t.close(); }
 });
+
+test('a member demoted below Editor or removed loses the open terminal', async () => {
+  const { t, owner, projectId } = await setup();
+  try {
+    const editor = makeUser(t.ctx.db, 'Editor');
+    addMember(t.ctx.db, projectId, editor.user.id, 'Editor');
+    const c = connect(t.port, editor.token); await c.opened;
+    const open = async () => {
+      const { termId } = await c.request({ t: 'term.open', projectId, cols: 80, rows: 24 });
+      await until(() => screen(c, termId)().includes('kiln:/project$ '));
+      return termId;
+    };
+    const patch = (role) => t.api('PATCH', `/api/projects/${projectId}/members/${editor.user.id}`, { role }, owner.token);
+    const remove = () => t.api('DELETE', `/api/projects/${projectId}/members/${editor.user.id}`, undefined, owner.token);
+
+    const demoted = await open();
+    assert.equal((await patch('Viewer')).status, 200);
+    assert.equal((await c.next((m) => m.t === 'term.exit' && m.termId === demoted)).code, 1);
+    assert.equal((await c.request({ t: 'term.input', termId: demoted, data: 'ls\r' })).status, 404);
+
+    assert.equal((await patch('Editor')).status, 200);
+    const removed = await open();
+    assert.equal((await remove()).status, 200);
+    assert.equal((await c.next((m) => m.t === 'term.exit' && m.termId === removed)).code, 1);
+    assert.equal((await c.request({ t: 'term.input', termId: removed, data: 'ls\r' })).status, 404);
+    c.close();
+  } finally { await t.close(); }
+});

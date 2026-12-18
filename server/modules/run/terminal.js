@@ -206,6 +206,10 @@ export function initTerminal(ctx, runner) {
   });
 
   ctx.hub.onClose((client) => { for (const t of [...terms.values()]) if (t.client === client) closeTerm(t); });
+  // A removed member, or one demoted below Editor, loses their terminals: a shell reads live project files.
+  ctx.services.projects?.onMemberRemoved((projectId, userId) => {
+    for (const t of [...terms.values()]) if (t.projectId === projectId && t.userId === userId) closeTerm(t, 1);
+  });
 
   return {
     closeAll: () => {
