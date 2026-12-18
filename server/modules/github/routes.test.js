@@ -291,6 +291,36 @@ test('teammate push: commit is refused until the project pulls; pull merges, the
   } finally { await t.close(); }
 });
 
+test('pull: text typed while the pull fetches remote files is kept, and the pull is refused so it can run again', async () => {
+  const { t, gh, pid, owner } = await setup();
+  try {
+    await connect(t, owner, OWNER_TOKEN);
+    assert.equal((await t.api('PUT', `/api/projects/${pid}/github`, LINK, owner.token)).status, 200);
+    gh.push('octocat', 'hello', 'main', { 'README.md': '# Hello\n\nremote change\n' });
+    const sync = t.ctx.services.sync;
+    const origFetch = t.ctx.fetch;
+    let typed = false;
+    t.ctx.fetch = async (url, init) => {
+      // The user types into README.md while the pull reads the remote blob.
+      if (!typed && String(url).includes('/git/blobs/')) {
+        typed = true;
+        const doc = await sync.getDoc(`project:${pid}`);
+        doc.transact(() => doc.getMap('files').get('README.md').insert(0, 'TYPED-DURING-PULL '), 'client');
+      }
+      return origFetch(url, init);
+    };
+    const p = await t.api('POST', `/api/projects/${pid}/github/pull`, undefined, owner.token);
+    t.ctx.fetch = origFetch;
+    assert.equal(p.status, 409, JSON.stringify(p.data));
+    assert.equal((await sync.getProjectFiles(pid)).get('README.md'), 'TYPED-DURING-PULL # Hello\n\nA demo repo.\n');
+
+    const again = await t.api('POST', `/api/projects/${pid}/github/pull`, undefined, owner.token);
+    assert.equal(again.status, 200, JSON.stringify(again.data));
+    assert.deepEqual(again.data.conflicts, []);
+    assert.equal((await sync.getProjectFiles(pid)).get('README.md'), 'TYPED-DURING-PULL # Hello\n\nremote change\n');
+  } finally { await t.close(); }
+});
+
 test('pull: the same line changed on both sides becomes a conflict with markers in the file', async () => {
   const { t, gh, pid, owner } = await setup();
   try {

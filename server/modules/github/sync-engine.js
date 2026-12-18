@@ -228,6 +228,11 @@ export function createEngine({ db, sync, clientFor }) {
           else if (m.text !== ours) updated.push(p);
         }
 
+        // Text typed while the remote files were fetched would be overwritten by the merged text, so nothing is written.
+        const now = await sync.getProjectFiles(projectId);
+        if ([...writes.keys(), ...removes].some((p) => now.get(p) !== local.get(p))) {
+          throw new HttpError(409, 'Files changed while the pull was running, so nothing was pulled. Pull again.');
+        }
         for (const [p, text] of writes) await sync.writeFile(projectId, p, text);
         for (const p of removes) await sync.deleteFile(projectId, p);
         tx(db, () => {
