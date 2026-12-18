@@ -1,0 +1,16 @@
+{
+  "name": "kiln-desktop",
+  "version": "0.3.0",
+  "description": "Kiln desktop app",
+  "private": true,
+  "type": "module",
+  "main": "main.js",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test \"test/**/*.test.js\""
+  },
+  "devDependencies": {
+    "electron": "45.8.1"
+  }
+}

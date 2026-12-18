@@ -16,7 +16,7 @@ Read `docs/V2-ARCHITECTURE.md` first: every v2 contract still holds. This file a
 ## Group 1: GitHub sync (`server/modules/github/`, `src/scm/`)
 Users connect GitHub with a fine-grained **personal access token** (or OAuth when `GITHUB_CLIENT_ID` is set, scope `repo`). Tokens are encrypted with `keyBox(config.secretKey)` from `server/modules/ai/crypto.js`, never returned to clients.
 
-Tables (migrations `github-001`...):
+Tables (migrations `github-001`... exported from `schema.js`):
 - `github_accounts(user_id PK → users, login, enc_token, scopes, created_at)`
 - `github_links(project_id PK → projects ON DELETE CASCADE, owner, repo, branch, base_sha, linked_by, linked_at)`
 - `github_base(project_id, path, sha, PRIMARY KEY(project_id, path))` — git blob sha of each file at `base_sha`.
@@ -24,7 +24,7 @@ Tables (migrations `github-001`...):
 `client.js` exports `createGitHub({ token, fetch, apiBase = 'https://api.github.com' })` with async methods:
 `me()`, `getRepo(owner, repo)`, `listRepos({ page })`, `listBranches(owner, repo)`, `getBranchHead(owner, repo, branch) → sha`,
 `getTree(owner, repo, sha) → [{ path, sha, size, type }]` (recursive, blobs only), `getBlob(owner, repo, sha) → Buffer`,
-`createBlob(owner, repo, content: string) → sha`, `createTree(owner, repo, baseTree, entries: [{ path, sha|null }]) → sha`,
+`getCommit(owner, repo, sha) → { sha, tree, parents }`, `createBlob(owner, repo, content: string) → sha`, `createTree(owner, repo, baseTree, entries: [{ path, sha|null }]) → sha`,
 `createCommit(owner, repo, { message, tree, parents }) → sha`, `updateRef(owner, repo, branch, sha)` (no force; GitHub 422 → `HttpError(409, ...)`).
 Errors become `HttpError` with a clear message (401 → token invalid, 403 rate limit → message with reset time, 404 → not found). `gitBlobSha(text)` helper = sha1 of `blob <len>\0<content>`.
 

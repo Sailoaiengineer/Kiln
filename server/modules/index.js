@@ -6,4 +6,5 @@ import ai from './ai/index.js';
 import run from './run/index.js';
 import chat from './chat/index.js';
 import scene from './scene/index.js';
-export const modules = [auth, projects, sync, ai, run, chat, scene];
+import github from './github/index.js';
+export const modules = [auth, projects, sync, ai, run, chat, scene, github];
