@@ -643,11 +643,16 @@ function shareDialog() {
 }
 
 // ---------- Projects: connect, switch, bootstrap ----------
+// Bumped by every connectProject. A bootstrap that returns after a newer switch started is dropped, so it cannot set the old project's roles.
+let connectGen = 0;
 async function loadBootstrap(projectId) {
+  const gen = connectGen;
   const b = await get('/api/bootstrap' + (projectId ? `?project=${encodeURIComponent(projectId)}` : ''));
+  if (gen !== connectGen) return false;
   D.me = b.me; D.users = U = b.users; D.projects = b.projects; D.activity = b.activity; D.notifications = b.notifications;
   S.notifs = b.notifications ?? [];
   setLocalUser({ id: D.me, name: ME().name, color: ME().color });
+  return true;
 }
 function disconnectProject() {
   disposeAi(); disposeScm();
@@ -663,10 +668,11 @@ function disconnectProject() {
 }
 async function connectProject(id) {
   if (P?.id === id) return;
+  const gen = ++connectGen;
   disconnectProject();
   S.project = id; localStorage.setItem('kiln.project', id);
   S.openTabs = []; S.active = null; S.openDirs = new Set(['src']);
-  await loadBootstrap(id);
+  if (!await loadBootstrap(id)) return; // a newer switch started while this one was loading
   const proj = openDoc('project:' + id);
   const chat = createChatStore({ api: { get, post, patch, del }, rt, meId: D.me });
   P = { id, proj, scene: null, chat, offs: [] };
@@ -682,6 +688,7 @@ async function connectProject(id) {
   chat.loadProject(id).then(() => { const c = chat.state.channels.find((x) => x.name === 'general') ?? chat.state.channels[0]; if (c && !chat.state.activeId) chat.select(c.id); if (S.route === 'messages') renderMessages(); if (isWork()) renderSide(); }).catch((e) => toast(e.message, 'triangle-alert'));
   loadAi().then(refreshAi);
   await proj.whenSynced;
+  if (gen !== connectGen) return;
   renderTree();
   const firstFile = ['main.py', 'README.md', 'index.html'].find((p) => filesMap(proj.doc).has(p)) ?? [...filesMap(proj.doc).keys()][0];
   if (firstFile && isWork()) openFile(firstFile);
