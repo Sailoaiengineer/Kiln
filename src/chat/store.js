@@ -57,7 +57,11 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
     emit('messages', at.m.channelId);
   }
   const markRead = (channelId) => api.post(`/api/chat/channels/${channelId}/read`).catch(() => {});
-  const subscribeAll = () => rt.request({ t: 'chat.subscribe', channelIds: [...state.channels, ...state.dms].map((c) => c.id) });
+  // The server takes at most 200 ids per chat.subscribe, and DMs are account-wide, so subscribe in batches of 200.
+  const subscribeAll = () => {
+    const ids = [...state.channels, ...state.dms].map((c) => c.id);
+    return Promise.all(Array.from({ length: Math.ceil(ids.length / 200) }, (_, i) => rt.request({ t: 'chat.subscribe', channelIds: ids.slice(i * 200, i * 200 + 200) })));
+  };
 
   function putChannel(ch) {
     const dm = ch.kind === 'dm';

@@ -352,6 +352,18 @@ test('createChannel adds the channel and opens it', async () => {
   assert.equal(store.state.activeId, 'c9');
 });
 
+test('more than 200 channels and DMs are subscribed in batches of 200, so live chat still works', async () => {
+  const { store, rt, base } = setup();
+  base.channels = Array.from({ length: 150 }, (_, i) => ({ id: `c${i + 1}`, projectId: PROJECT, kind: 'channel', name: `ch-${i}`, isPrivate: false, memberIds: [], unread: 0 }));
+  base.dms = Array.from({ length: 80 }, (_, i) => ({ id: `d${i}`, projectId: null, kind: 'dm', memberIds: [], unread: 0 }));
+  await store.loadProject(PROJECT);
+  const subs = rt.requests.filter((r) => r.t === 'chat.subscribe');
+  assert.deepEqual(subs.map((r) => r.channelIds.length), [200, 30]);
+  const subscribed = subs.flatMap((r) => r.channelIds);
+  assert.equal(new Set(subscribed).size, 230);
+  assert.ok(subscribed.includes('d79'));
+});
+
 test('subscribe returns an unsubscribe and dispose stops realtime updates', async () => {
   const { store, rt } = setup();
   await store.loadProject(PROJECT);
