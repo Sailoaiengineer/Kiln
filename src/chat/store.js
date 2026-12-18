@@ -308,8 +308,9 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
       swap(list, { ...parent, replyCount, lastReplyAt });
       emit('messages', channelId);
     }),
-    rt.on('chat.typing', ({ channelId, userId }) => {
-      if (userId === meId) return;
+    // Thread typing (parentId set) has no indicator of its own, so it must not show in the channel's typing line.
+    rt.on('chat.typing', ({ channelId, userId, parentId }) => {
+      if (userId === meId || parentId) return;
       if (!state.typing.has(channelId)) state.typing.set(channelId, new Map());
       state.typing.get(channelId).set(userId, now() + TYPING_TTL);
       setTimer(expireTyping, TYPING_TTL);

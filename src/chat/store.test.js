@@ -244,6 +244,16 @@ test('typing shows other users for 4 s and ignores my own typing', async () => {
   assert.equal(store.state.typing.has('c1'), false);
 });
 
+test('typing in a thread does not show in the channel typing line', async () => {
+  const { store, rt } = setup();
+  await store.loadProject(PROJECT);
+  await store.select('c1');
+  rt.push('chat.typing', { channelId: 'c1', parentId: 'm1', userId: 'alex' });
+  assert.deepEqual(store.typingUsers('c1'), []);
+  rt.push('chat.typing', { channelId: 'c1', parentId: null, userId: 'alex' });
+  assert.deepEqual(store.typingUsers('c1'), ['alex']);
+});
+
 test('typing signals are sent at most once every 2 s per channel', async () => {
   const { store, rt, advance } = setup();
   await store.loadProject(PROJECT);
