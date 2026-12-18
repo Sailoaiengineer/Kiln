@@ -41,7 +41,10 @@ export function branchError(name) {
   if (!b) return 'Enter a branch name.';
   if (b.length > 255) return 'Branch names are at most 255 characters.';
   if (/[\s~^:?*[\\\x00-\x1f\x7f]/.test(b) || b.includes('..') || b.includes('@{') || b.includes('//')) return 'Branch names cannot contain spaces, "..", "//", "@{" or any of ~ ^ : ? * [ \\.';
+  // The server takes only these characters (github module BRANCH_RE), so a name it would refuse is caught before a project is created.
+  if (!/^[A-Za-z0-9._/-]+$/.test(b)) return 'Branch names can only use letters, digits, and . _ - /';
   if (b.startsWith('/') || b.startsWith('-') || b.endsWith('/') || b.endsWith('.') || b.endsWith('.lock')) return 'This branch name is not valid.';
+  if (b.split('/').some((seg) => seg.startsWith('.') || seg.endsWith('.lock'))) return 'This branch name is not valid.';
   return '';
 }
 
