@@ -2,15 +2,129 @@
   "name": "kiln-desktop",
   "version": "0.3.0",
   "description": "Kiln desktop app",
+  "author": "Kiln",
+  "homepage": "https://kiln.invalid",
+  "desktopName": "kiln.desktop",
   "private": true,
   "type": "module",
   "main": "main.js",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "test": "node --test \"test/**/*.test.js\""
+    "test": "node --test \"test/**/*.test.js\"",
+    "icon": "node scripts/render-icon.mjs",
+    "build:web": "npm --prefix .. run build",
+    "dist": "npm run build:web && electron-builder",
+    "dist:mac": "npm run build:web && electron-builder --mac",
+    "dist:win": "npm run build:web && electron-builder --win",
+    "dist:linux": "npm run build:web && electron-builder --linux"
+  },
+  "build": {
+    "appId": "dev.kiln.app",
+    "productName": "Kiln",
+    "copyright": "Copyright (c) Kiln contributors",
+    "protocols": [
+      {
+        "name": "Kiln",
+        "schemes": [
+          "kiln"
+        ]
+      }
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "icon": "build/icon.png",
+    "files": [
+      "main.js",
+      "menu.js",
+      "server-host.js",
+      "settings.js",
+      "security.js",
+      "preload.cjs",
+      "picker-preload.cjs",
+      "deeplink.js",
+      "window-state.js",
+      "picker/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../dist",
+        "to": "dist",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../server",
+        "to": "server",
+        "filter": [
+          "**/*",
+          "!test/**",
+          "!data/**",
+          "!**/*.test.js",
+          "!**/*.db",
+          "!**/*.db-*"
+        ]
+      },
+      {
+        "from": "../server/node_modules",
+        "to": "server/node_modules",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "hardenedRuntime": true,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ]
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "linux": {
+      "category": "Development",
+      "synopsis": "Collaborative workspace for small game and 3D teams",
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "maintainer": "Kiln contributors <noreply@kiln.invalid>",
+      "executableName": "kiln"
+    },
+    "publish": null
   },
   "devDependencies": {
-    "electron": "45.8.1"
+    "electron": "45.8.1",
+    "electron-builder": "^26.18.0"
   }
 }

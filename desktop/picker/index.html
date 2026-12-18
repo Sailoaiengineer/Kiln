@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kiln · Choose where to work</title>
+  <link rel="stylesheet" href="picker.css">
+</head>
+<body>
+  <main class="wrap">
+    <header>
+      <h1 class="display">Choose where to work</h1>
+      <p class="muted">Pick this computer, or a Kiln server your team runs.</p>
+    </header>
+
+    <section class="block" aria-labelledby="local-h">
+      <h2 id="local-h" class="label muted">This computer</h2>
+      <button type="button" class="choice" id="use-local">
+        <span class="choice-title">Work locally</span>
+        <span class="choice-sub">Everything stays on this machine. Data lives in the app's data folder.</span>
+        <span class="badge accent" id="local-badge" hidden>Current</span>
+      </button>
+    </section>
+
+    <section class="block" aria-labelledby="servers-h">
+      <h2 id="servers-h" class="label muted">Team servers</h2>
+      <p class="empty" id="empty" hidden>No team servers saved yet.</p>
+      <ul class="servers" id="servers"></ul>
+
+      <form class="add" id="add-form" novalidate>
+        <label class="field">
+          <span>Name</span>
+          <input class="input" name="name" type="text" autocomplete="off" maxlength="80" placeholder="Acme team">
+        </label>
+        <label class="field">
+          <span>Server address</span>
+          <input class="input" name="url" type="url" autocomplete="off" required placeholder="https://kiln.example.com" aria-describedby="form-error">
+        </label>
+        <p class="error" id="form-error" role="alert" hidden></p>
+        <button type="submit" class="btn primary lg" id="add-btn">Add and connect</button>
+      </form>
+    </section>
+
+    <p class="error" id="page-error" role="alert" hidden></p>
+  </main>
+  <script src="picker.js" defer></script>
+</body>
+</html>
