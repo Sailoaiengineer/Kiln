@@ -9,6 +9,13 @@ const PAD = 12;
 const MAX_H = LINE * 8 + PAD;
 let seq = 0;
 
+// The text a picked mention inserts. The server resolves @first-name, or @full-name when another member shares the first name. Ids never resolve.
+export function mentionToken(user, people) {
+  const first = (p) => p.name.trim().split(/\s+/)[0] || p.id;
+  const shared = people.some((o) => o.id !== user.id && first(o).toLowerCase() === first(user).toLowerCase());
+  return shared && user.name.trim() ? user.name.trim() : first(user);
+}
+
 // Message composer: autosizing textarea, Enter sends, code snippet mode, @mention autocomplete.
 // users: { [id]: { id, name } }. Returns { focus, dispose }.
 export function mountComposer(host, { onSend, onTyping, users = {}, placeholder = 'Message' }) {
@@ -83,7 +90,7 @@ export function mountComposer(host, { onSend, onTyping, users = {}, placeholder 
   const pick = (i) => {
     const mq = mentionAt();
     if (!mq || !items[i]) return close();
-    const ins = `@${items[i].id} `;
+    const ins = `@${mentionToken(items[i], people)} `;
     const head = ta.value.slice(0, mq.at) + ins;
     ta.value = head + ta.value.slice(ta.selectionStart);
     ta.setSelectionRange(head.length, head.length);
