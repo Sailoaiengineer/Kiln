@@ -374,7 +374,7 @@ export default {
       const authors = [...new Set(activity.map((a) => a.who))].filter((id) => !users[id]);
       if (authors.length) {
         const marks = authors.map(() => '?').join(',');
-        for (const u of db.prepare(`SELECT id, name, title, email, color FROM users WHERE id IN (${marks})`).all(...authors)) show(u);
+        for (const u of db.prepare(`SELECT id, name, title, '' AS email, color FROM users WHERE id IN (${marks})`).all(...authors)) show(u); // former members: name only
       }
       const projects = myProjects(user.id).map(({ role, description, ...p }) => ({ ...p, desc: description }));
       const notifications = db.prepare('SELECT id, type, icon, text, at, read_at FROM notifications WHERE user_id = ? ORDER BY at DESC, rowid DESC LIMIT 20').all(user.id).map(notifView);

@@ -349,6 +349,7 @@ test('bootstrap: v1 UI shapes, roles scoped to the project, activity authors who
     assert.ok(after.activity.some((a) => a.who === f.id('Viewer') && a.text === 'Left the project'));
     assert.equal(after.users[f.id('Viewer')].role, null);
     assert.equal(after.users[f.id('Viewer')].name, 'Vi Viewer');
+    assert.equal(after.users[f.id('Viewer')].email, '', 'a former member\'s email is not served to the members who remain');
   } finally { await t.close(); }
 });
 
