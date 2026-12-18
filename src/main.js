@@ -915,7 +915,8 @@ document.addEventListener('click', (e) => {
 });
 // Capture phase: Monaco handles Ctrl+Enter itself (insert line below) and stops propagation.
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && isWork() && P) { e.preventDefault(); e.stopPropagation(); ensureRunPanel().run(); }
+  // Chat (.ch-cmp) and AI (.composer) composers send on Enter, so Ctrl+Enter stays theirs.
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && isWork() && P && !e.target.closest?.('.composer, .ch-cmp')) { e.preventDefault(); e.stopPropagation(); ensureRunPanel().run(); }
 }, true);
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('#layer')?.innerHTML) { closeLayer(); return; }
