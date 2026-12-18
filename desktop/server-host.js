@@ -1,0 +1,121 @@
+// Runs the Kiln server inside the desktop app (local mode). Plain Node, no electron import, so node:test runs it.
+import { randomBytes } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import net from 'node:net';
+import { pathToFileURL } from 'node:url';
+import { join, resolve } from 'node:path';
+
+const HOST = '127.0.0.1';
+const KEY_RE = /^[0-9a-f]{64}$/;
+
+// The server keeps its database in node:sqlite. Electron 45 ships a Node that has it.
+async function checkSqlite() {
+  try {
+    await import('node:sqlite');
+  } catch (e) {
+    throw new Error(`Kiln needs node:sqlite, which this runtime does not have (${e.code ?? e.message}). Use Electron 45 or newer, or Node 22.13 or newer.`);
+  }
+}
+
+// 'docker' only when `docker info` answers within timeoutMs. execFile runs the command without a shell.
+export function detectSandbox({ command = 'docker', timeoutMs = 3000 } = {}) {
+  return new Promise((done) => {
+    execFile(command, ['info'], { timeout: timeoutMs }, (err) => done(err ? 'process' : 'docker'));
+  });
+}
+
+// Reads dataRoot/secret.key, or creates it once (mode 0600). A corrupt file is an error: regenerating it
+// would make every saved API key unreadable.
+export async function loadOrCreateSecretKey(dataRoot) {
+  const file = join(dataRoot, 'secret.key');
+  const read = async () => {
+    const key = (await readFile(file, 'utf8')).trim();
+    if (!KEY_RE.test(key)) {
+      throw new Error(`The Kiln secret key file is corrupt: ${file} must hold 64 hex characters. Restore it from a backup. Do not delete it, or saved API keys become unreadable.`);
+    }
+    return key;
+  };
+  try {
+    return await read();
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  const key = randomBytes(32).toString('hex');
+  try {
+    await writeFile(file, key, { flag: 'wx', mode: 0o600 });
+    return key;
+  } catch (e) {
+    if (e.code === 'EEXIST') return read(); // another start created it between our read and write
+    throw e;
+  }
+}
+
+// A port that is free right now. The server then listens on it; startLocalServer retries if another process takes it first.
+function freePort() {
+  return new Promise((done, fail) => {
+    const probe = net.createServer();
+    probe.once('error', fail);
+    probe.listen(0, HOST, () => {
+      const { port } = probe.address();
+      probe.close(() => done(port));
+    });
+  });
+}
+
+// app.listen() never rejects, and an unhandled 'error' event would crash Electron, so listen on the HTTP server directly.
+function listen(server, port) {
+  return new Promise((done, fail) => {
+    const onError = (e) => fail(e);
+    server.once('error', onError);
+    server.listen(port, HOST, () => {
+      server.off('error', onError);
+      done();
+    });
+  });
+}
+
+// Starts the Kiln server on 127.0.0.1 with a random port. Resolves { url, port, sandbox, close }.
+// serverDir: folder holding the server's app.js (packaged builds pass process.resourcesPath/server).
+export async function startLocalServer({ dataRoot, distDir, log, sandbox, serverDir } = {}) {
+  if (!dataRoot || !distDir) throw new Error('startLocalServer needs dataRoot and distDir.');
+  if (sandbox !== undefined && sandbox !== 'docker' && sandbox !== 'process') {
+    throw new Error(`sandbox must be 'docker' or 'process', got '${sandbox}'.`);
+  }
+  await checkSqlite();
+  const dist = resolve(distDir);
+  const indexFile = join(dist, 'index.html');
+  if (!(await stat(indexFile).catch(() => null))?.isFile()) {
+    throw new Error(`The web app is not built: ${indexFile} is missing. Run "npm run build" in the project folder first.`);
+  }
+  const root = resolve(dataRoot);
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  await chmod(root, 0o700);
+  const secretKey = await loadOrCreateSecretKey(root);
+  const chosenSandbox = sandbox ?? (await detectSandbox());
+  const { createApp } = await import(serverDir ? pathToFileURL(join(resolve(serverDir), 'app.js')).href : '../server/app.js');
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const port = await freePort();
+    const url = `http://${HOST}:${port}`;
+    const app = await createApp({
+      dbPath: join(root, 'kiln.db'),
+      dataDir: join(root, 'data'),
+      secretKey,
+      sandbox: chosenSandbox,
+      publicUrl: url,
+      distDir: dist,
+      log,
+    });
+    try {
+      await listen(app.server, port);
+    } catch (e) {
+      await app.close();
+      if (e.code === 'EADDRINUSE' && attempt < 2) continue;
+      throw e;
+    }
+    let closing;
+    return { url, port, sandbox: chosenSandbox, close: () => (closing ??= app.close()) };
+  }
+  throw new Error('Could not find a free port for the Kiln server.');
+}
