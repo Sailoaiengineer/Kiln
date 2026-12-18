@@ -437,3 +437,45 @@ test('awareness changes made within one 50 ms window reach a client in one frame
     a.close(); b.close();
   } finally { await t.close(); }
 });
+
+test('presence and file counts are bounded independently of text size', { timeout: 10000 }, async () => {
+  const t = await boot();
+  try {
+    const { name, viewer, editor } = setupProject(t.ctx);
+    const v = connectY(t.port, viewer.token, name);
+    await v.synced;
+    const closed = closeCode(v.ws);
+    v.awareness.setLocalState({ note: 'x'.repeat(8192) });
+    assert.equal(await closed, 1009);
+    const e = connectY(t.port, editor.token, name);
+    await e.synced;
+    const refused = closeCode(e.ws);
+    e.doc.transact(() => {
+      for (let i = 0; i < 2001; i++) files(e).set('empty' + i, new Y.Text());
+    });
+    assert.equal(await refused, 1009);
+    assert.equal((await t.ctx.services.sync.getDoc(name)).getMap('files').size, 0);
+  } finally { await t.close(); }
+});
+
+test('a transient autosave failure retries without another edit', { timeout: 15000 }, async () => {
+  const t = await boot();
+  try {
+    const { name, editor } = setupProject(t.ctx);
+    const e = connectY(t.port, editor.token, name);
+    await e.synced;
+    const db = t.ctx.db;
+    const prepare = db.prepare.bind(db);
+    let failed = false;
+    db.prepare = sql => {
+      if (!failed && sql.startsWith('INSERT INTO yjs_docs')) {
+        failed = true;
+        throw new Error('temporary test failure');
+      }
+      return prepare(sql);
+    };
+    files(e).set('saved.js', new Y.Text('ok'));
+    await until(() => storedDoc(db, name)?.getMap('files').get('saved.js')?.toString() === 'ok', 12000);
+    assert.equal(failed, true);
+  } finally { await t.close(); }
+});

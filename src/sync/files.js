@@ -57,7 +57,7 @@ export function createFile(doc, path, content = '') {
   m.set(path, new Y.Text(content));
 }
 
-// Moves a file, keeping its content. Both steps happen in one transaction, so observers see one change.
+// Rename the existing shared text in place so concurrent edits retain their target.
 export function renameFile(doc, from, to) {
   checkPath(from); checkPath(to);
   if (from === to) return;
