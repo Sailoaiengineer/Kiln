@@ -65,9 +65,10 @@ function blocks(lines) {
 // `info` and `body` are already escaped.
 function fence(info, body) {
   const word = info.split(/\s+/)[0];
-  if (word === 'edit') {
-    const path = (/path=(\S+)/.exec(info)?.[1] ?? '').replace(/^&quot;|^&#39;|&quot;$|&#39;$/g, '');
-    return `<div class="ai-edit-slot" data-path="${path}"></div>`;
+  if (/^edit\b/.test(info)) { // same test and path rules as edits.js, so every proposal has a slot
+    const v = (/(?:^|\s)path\s*=\s*(.*)$/.exec(info)?.[1] ?? '').trim();
+    const q = /^(&quot;|&#39;)(.*)\1$/.exec(v);
+    return `<div class="ai-edit-slot" data-path="${(q ? q[2] : v).trim()}"></div>`;
   }
   const lang = /^[\w.+#-]{1,24}$/.test(word) ? word : '';
   return `<div class="ai-code"><div class="ai-code-h"><span>${lang || 'text'}</span>`

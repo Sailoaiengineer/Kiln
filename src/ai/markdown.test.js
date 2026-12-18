@@ -97,6 +97,13 @@ test('tilde and longer backtick edit fences give a slot, and only a matching clo
   assert.equal(renderMarkdown('````\nx\n```\n~~~\ny\n````'), '<div class="ai-code"><div class="ai-code-h"><span>text</span><button type="button" class="ai-copy" data-act="copy-code" aria-label="Copy code">Copy</button></div><pre><code>x\n```\n~~~\ny</code></pre></div>');
 });
 
+test('an edit path with spaces gets the same slot path the parser proposes', () => {
+  const body = '\n<<<<<<< SEARCH\nx\n=======\ny\n>>>>>>> REPLACE\n```';
+  assert.equal(renderMarkdown('```edit path=Assets/My Scene.json' + body), '<div class="ai-edit-slot" data-path="Assets/My Scene.json"></div>');
+  assert.equal(renderMarkdown('```edit path="Assets/My Scene.json"' + body), '<div class="ai-edit-slot" data-path="Assets/My Scene.json"></div>');
+  assert.equal(renderMarkdown('```edit-notes path=a.txt' + body), '<div class="ai-edit-slot" data-path="a.txt"></div>', 'edits.js also reads edit-notes as an edit fence');
+});
+
 test('an edit fence still streaming (unclosed) gives a slot, not code', () => {
   const out = renderMarkdown('```edit path=src/b.js\n<<<<<<< SEARCH\nlet a');
   assert.equal(out, '<div class="ai-edit-slot" data-path="src/b.js"></div>');
