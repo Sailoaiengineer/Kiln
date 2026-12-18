@@ -284,8 +284,8 @@ export const LANGUAGES = [
   },
   {
     // A program ends with `:- initialization(main, main).`, so swipl runs main/0 and exits instead of waiting at a toplevel.
-    // '.P' is listed as '.p' because ext() lowercases.
-    id: 'prolog', name: 'Prolog', extensions: ['.prolog', '.p'], image: 'swipl:10.0.0', probe: ['swipl', '--version'],
+    // Only .prolog: ext() lowercases, so '.P' would also catch Pascal's '.p'.
+    id: 'prolog', name: 'Prolog', extensions: ['.prolog'], image: 'swipl:10.0.0', probe: ['swipl', '--version'],
     plan: (entry, _files, args) => ({ steps: [step('run', ['swipl', '-q', entry, ...args], RUN_MS, RUN_MB)], env: {} }),
   },
 ];

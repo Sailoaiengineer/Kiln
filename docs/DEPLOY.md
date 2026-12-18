@@ -219,7 +219,7 @@ The entry file is the file the user runs (Run button). Each language's image is 
 | Fortran | `gcc:14` | `.f90`, `.f95`, `.f03`, `.f08`, `.f`, `.for`; one file, built with `gfortran` |
 | PowerShell | `mcr.microsoft.com/powershell:lts-7.4-debian-12` | `.ps1`, run with `pwsh -File` |
 | Racket | `racket/racket:8.14-full` | `.rkt`, run with `racket` |
-| Prolog | `swipl:10.0.0` | `.prolog` or `.p` (`.P` too); ends with `:- initialization(main, main).` so it exits after `main/0` |
+| Prolog | `swipl:10.0.0` | `.prolog`; ends with `:- initialization(main, main).` so it exits after `main/0` |
 
 The Problems tab only gets parsed diagnostics for Python, JavaScript, TypeScript, Rust, C, C++, Go, Java, Ruby, PHP and Bash.
 The other languages show their compiler and runtime output as it is.

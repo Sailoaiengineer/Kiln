@@ -33,7 +33,7 @@ describe('detectLanguage', () => {
     assert.equal(detectLanguage('Makefile'), null);
   });
 
-  test('maps the added languages, lowercasing the extension (so .R and .P are .r and .p)', () => {
+  test('maps the added languages, lowercasing the extension (so .R is .r)', () => {
     assert.equal(detectLanguage('Program.cs'), 'csharp');
     assert.equal(detectLanguage('script.fsx'), 'fsharp');
     assert.equal(detectLanguage('App.kt'), 'kotlin');
@@ -60,7 +60,7 @@ describe('detectLanguage', () => {
     assert.equal(detectLanguage('x.ps1'), 'powershell');
     assert.equal(detectLanguage('x.rkt'), 'racket');
     assert.equal(detectLanguage('x.prolog'), 'prolog');
-    assert.equal(detectLanguage('x.P'), 'prolog');
+    assert.equal(detectLanguage('x.p'), null); // Pascal, not Prolog
   });
 
   test('no extension belongs to two languages', () => {

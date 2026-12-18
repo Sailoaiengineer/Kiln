@@ -4,21 +4,26 @@
 import { extname } from 'node:path';
 import { requireRole } from '../../lib/access.js';
 import { HttpError, str } from '../../lib/http.js';
+import { LANGUAGES } from './languages.js';
 
 const MAX_TEXT = 1024 * 1024;
 const TIMEOUT_MS = 10_000;
 const MINUTE = 60_000;
 
-// Formatters that read stdin and write stdout, with the image that has them. Images are named here, not taken from languages.js.
-export const FORMATTERS = {
-  go: { image: 'golang:1.24', extensions: ['.go'], cmd: ['gofmt'] },
-  dart: { image: 'dart:stable', extensions: ['.dart'], cmd: ['dart', 'format', '--output=show', '--summary=none'] },
-  swift: { image: 'swift:6.0', extensions: ['.swift'], cmd: ['swift', 'format'] },
-  elixir: { image: 'elixir:1.17', extensions: ['.ex', '.exs'], cmd: ['elixir', '-e', 'IO.write([Code.format_string!(IO.read(:stdio, :eof)), "\\n"])'] },
-  zig: { image: 'euantorano/zig:latest', extensions: ['.zig'], cmd: ['fmt', '--stdin'] }, // this image's entrypoint is zig
-  crystal: { image: 'crystallang/crystal:1.13', extensions: ['.cr'], cmd: ['crystal', 'tool', 'format', '-'] },
-  nim: { image: 'nimlang/nim:latest', extensions: ['.nim'], cmd: ['nimpretty', '--stdin'] },
+// Formatters that read stdin and write stdout. Each runs in its language's run image, so pull-images.sh covers them.
+const CMDS = {
+  go: ['gofmt'],
+  dart: ['dart', 'format', '--output=show', '--summary=none'],
+  swift: ['swift', 'format'],
+  elixir: ['elixir', '-e', 'IO.write([Code.format_string!(IO.read(:stdio, :eof)), "\\n"])'],
+  zig: ['zig', 'fmt', '--stdin'],
+  crystal: ['crystal', 'tool', 'format', '-'],
+  nim: ['nimpretty', '--stdin'],
 };
+export const FORMATTERS = Object.fromEntries(Object.entries(CMDS).map(([id, cmd]) => {
+  const { image, extensions } = LANGUAGES.find((l) => l.id === id);
+  return [id, { image, extensions, cmd }];
+}));
 
 // Same rule as languages.js isProjectPath: relative, no empty, '.' or '..' segments.
 const isProjectPath = (p) =>
