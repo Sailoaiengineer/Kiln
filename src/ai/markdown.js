@@ -6,8 +6,9 @@ const ENT = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;
 const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 const HOLD = /\u0001(\d+)\u0002/g;
 
-const FENCE_OPEN = /^\s*```(.*)$/;
-const FENCE_CLOSE = /^\s*```\s*$/;
+const FENCE_OPEN = /^\s*(`{3,}|~{3,})(.*)$/;
+// A fence closes only with the same character, and at least as many of them as opened it (as in edits.js).
+const closesFence = (line, mark) => { const m = /^\s*(`{3,}|~{3,})\s*$/.exec(line); return !!m && m[1][0] === mark[0] && m[1].length >= mark.length; };
 const HEADING = /^\s*(#{1,3})\s+(.*)$/;
 const QUOTE = /^\s*&gt;\s?(.*)$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
@@ -35,9 +36,9 @@ function blocks(lines) {
       i++;
     } else if ((m = FENCE_OPEN.exec(line))) {
       const body = [];
-      for (i++; i < lines.length && !FENCE_CLOSE.test(lines[i]); i++) body.push(lines[i]);
+      for (i++; i < lines.length && !closesFence(lines[i], m[1]); i++) body.push(lines[i]);
       i++; // the closing fence, or past the end while the fence is still open
-      out += fence(m[1].trim(), body);
+      out += fence(m[2].trim(), body);
     } else if ((m = HEADING.exec(line))) {
       out += `<p class="ai-h"><strong>${inline(m[2].trim())}</strong></p>`;
       i++;

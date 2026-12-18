@@ -87,6 +87,16 @@ test('edit fences are not rendered as code: they become a slot with the path', (
   assert.doesNotMatch(out, /SEARCH|REPLACE|x = 1/);
 });
 
+test('tilde and longer backtick edit fences give a slot, and only a matching closer ends them', () => {
+  const body = '<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE';
+  const slot = '<div class="ai-edit-slot" data-path="src/a.txt"></div>';
+  assert.equal(renderMarkdown(`~~~edit path=src/a.txt\n${body}\n~~~\nAfter.`), `${slot}<p>After.</p>`);
+  assert.equal(renderMarkdown(`~~~~edit path=src/a.txt\n${body}\n~~~~`), slot);
+  assert.equal(renderMarkdown(`\`\`\`\`edit path=src/a.txt\n${body}\n\`\`\`\`\n\nAfter.`), `${slot}<p>After.</p>`);
+  // a shorter or other-character line does not close a longer fence
+  assert.equal(renderMarkdown('````\nx\n```\n~~~\ny\n````'), '<div class="ai-code"><div class="ai-code-h"><span>text</span><button type="button" class="ai-copy" data-act="copy-code" aria-label="Copy code">Copy</button></div><pre><code>x\n```\n~~~\ny</code></pre></div>');
+});
+
 test('an edit fence still streaming (unclosed) gives a slot, not code', () => {
   const out = renderMarkdown('```edit path=src/b.js\n<<<<<<< SEARCH\nlet a');
   assert.equal(out, '<div class="ai-edit-slot" data-path="src/b.js"></div>');
