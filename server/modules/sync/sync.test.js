@@ -401,6 +401,25 @@ test('an Editor update that would push the project past its text cap is refused 
   } finally { await t.close(); }
 });
 
+test('the cap counts the whole doc: nested maps in a project doc and any scene doc are refused with 1009', async () => {
+  const t = await boot({ realtime: { maxDocText: 3_500_000 } });
+  try {
+    const { pid, editor, name } = setupProject(t.ctx);
+    const big = 'a'.repeat(1_000_000);
+    const e = connectY(t.port, editor.token, name);
+    await e.synced;
+    const code = closeCode(e.ws);
+    for (let i = 0; i < 4; i++) e.doc.transact(() => files(e).set(`blob${i}`, new Y.Map([['body', big]])));
+    assert.equal(await code, 1009);
+    assert.equal((await t.ctx.services.sync.getDoc(name)).getMap('files').size, 3, 'the refused update is not applied');
+    const s = connectY(t.port, editor.token, `scene:${pid}`);
+    await s.synced;
+    const scode = closeCode(s.ws);
+    for (let i = 0; i < 4; i++) s.doc.transact(() => s.doc.getMap('objects').set(`o${i}`, new Y.Map([['blob', big]])));
+    assert.equal(await scode, 1009);
+  } finally { await t.close(); }
+});
+
 test('awareness changes made within one 50 ms window reach a client in one frame, with the final state', async () => {
   const t = await boot();
   try {
