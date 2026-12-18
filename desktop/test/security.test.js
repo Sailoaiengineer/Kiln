@@ -197,18 +197,18 @@ describe('hardenWebContents', () => {
     }
     assert.deepEqual(contents.windowOpen(undefined), { action: 'deny' });
     assert.deepEqual(contents.windowOpen({}), { action: 'deny' });
-    assert.deepEqual(shell.calls, ['https://example.org/']);
+    assert.deepEqual(shell.calls, ['https://example.org/', 'https://kiln.example.com/p/1']);
   });
 
-  test('window open of https external opens in the browser; app-origin and dangerous URLs do not', () => {
+  test('window open of http(s) opens in the browser, same origin included; dangerous URLs do not', () => {
     const { contents, shell } = setup();
     contents.windowOpen({ url: 'https://example.org/x' });
-    contents.windowOpen({ url: 'https://kiln.example.com/p/1' });
+    contents.windowOpen({ url: 'https://kiln.example.com/preview/abc' });
     contents.windowOpen({ url: 'javascript:alert(1)' });
     contents.windowOpen({ url: 'file:///etc/passwd' });
     contents.windowOpen({ url: 'data:text/html,hi' });
     contents.windowOpen({ url: 'https://user:pw@example.org/' });
-    assert.deepEqual(shell.calls, ['https://example.org/x']);
+    assert.deepEqual(shell.calls, ['https://example.org/x', 'https://kiln.example.com/preview/abc']);
   });
 
   test('will-navigate: same origin is left alone', () => {
@@ -287,6 +287,79 @@ describe('hardenWebContents', () => {
     const main = { url: 'https://evil.example.com/', isMainFrame: true, preventDefault() { this.prevented = true; } };
     contents.emit('will-frame-navigate', main);
     assert.equal(main.prevented, undefined);
+  });
+
+  describe('OAuth sign-in in the app window', () => {
+    const callback = `${APP}/api/auth/oauth/github/callback`;
+    const authorize = (redirect = callback) =>
+      `https://github.com/login/oauth/authorize?client_id=abc&state=s&redirect_uri=${encodeURIComponent(redirect)}`;
+    const redirect = (contents, url) => {
+      const ev = navEvent();
+      contents.emit('will-redirect', ev, url, false, true, 1, 2);
+      return ev.prevented;
+    };
+    const navigate = (contents, url) => {
+      const ev = navEvent();
+      contents.emit('will-navigate', ev, url);
+      return ev.prevented;
+    };
+
+    test('the authorize URL for our callback loads, and the provider pages follow until the flow returns', () => {
+      const { contents, shell } = setup();
+      assert.equal(navigate(contents, `${APP}/api/auth/oauth/github/start`), false);
+      assert.equal(redirect(contents, authorize()), false);
+      assert.equal(redirect(contents, 'https://github.com/login?return_to=%2Flogin%2Foauth'), false);
+      assert.equal(navigate(contents, 'https://accounts.google.com/signin'), true, 'Google is not armed by GitHub');
+      assert.equal(redirect(contents, callback + '?code=c&state=s'), false);
+      assert.equal(redirect(contents, 'https://github.com/login'), true, 'the flow is over once the app is reached');
+      assert.deepEqual(shell.calls, ['https://accounts.google.com/signin', 'https://github.com/login']);
+    });
+
+    test('a provider page alone, or an authorize URL for someone else, is blocked and opened in the browser', () => {
+      const { contents, shell } = setup();
+      assert.equal(navigate(contents, 'https://github.com/login'), true);
+      assert.equal(redirect(contents, authorize('https://evil.example.com/callback')), true);
+      assert.equal(redirect(contents, authorize('https://kiln.example.com.evil.com/callback')), true);
+      assert.equal(redirect(contents, 'https://github.com/login'), true);
+      assert.deepEqual(shell.calls, [
+        'https://github.com/login',
+        authorize('https://evil.example.com/callback'),
+        authorize('https://kiln.example.com.evil.com/callback'),
+        'https://github.com/login',
+      ]);
+    });
+
+    test('provider pages need https and no credentials, even during the flow', () => {
+      const { contents } = setup();
+      assert.equal(redirect(contents, authorize()), false);
+      assert.equal(redirect(contents, 'http://github.com/login'), true);
+      assert.equal(redirect(contents, 'https://user:pw@github.com/login'), true);
+      assert.equal(redirect(contents, 'https://github.com.evil.com/login'), true);
+      assert.equal(redirect(contents, 'https://gist.github.com/x'), true);
+    });
+
+    test('the flow closes after 10 minutes', (t) => {
+      const { contents } = setup();
+      let now = 1_000_000;
+      t.mock.method(Date, 'now', () => now);
+      assert.equal(redirect(contents, authorize()), false);
+      now += 9 * 60e3;
+      assert.equal(redirect(contents, 'https://github.com/login'), false);
+      now += 2 * 60e3;
+      assert.equal(redirect(contents, 'https://github.com/login'), true);
+    });
+
+    test('provider subframes load only during the flow', () => {
+      const { contents } = setup();
+      const frame = (url) => ({ url, isMainFrame: false, preventDefault() { this.prevented = true; } });
+      const before = frame('https://github.com/login/frame');
+      contents.emit('will-frame-navigate', before);
+      assert.equal(before.prevented, true);
+      redirect(contents, authorize());
+      const during = frame('https://github.com/login/frame');
+      contents.emit('will-frame-navigate', during);
+      assert.equal(during.prevented, undefined);
+    });
   });
 
   test('will-attach-webview is always prevented', () => {
