@@ -8,6 +8,8 @@ Kiln is a collaborative workspace for small game and 3D teams. You code together
 ![3D modeler beside the code, synced live between two browsers](docs/modeler.png)
 ![Channels and threads](docs/chat.png)
 ![Live preview of the project's index.html](docs/preview.png)
+![Source control: connect GitHub with a fine-grained token](docs/scm.png)
+![Shared AI with file context and edit proposals](docs/ai.png)
 
 ## What works
 
