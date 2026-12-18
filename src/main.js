@@ -176,7 +176,7 @@ function ensureEditor() { return (edP ??= loadEditor()); }
 async function loadEditor() {
   ed = await import('./editor.js');
   ed.mountEditor($('#monaco'));
-  if (P) ed.attachProject(P.proj.doc, P.proj.awareness);
+  if (P) ed.attachProject(P.proj.doc, P.proj.awareness, P.id);
   ed.setReadOnly(!canEdit());
   return ed;
 }
@@ -672,7 +672,7 @@ async function connectProject(id) {
   P.offs.push(proj.onStatus((st) => { if (st === 'denied') toast('You no longer have access to this project', 'triangle-alert'); }));
   P.offs.push(chat.subscribe(() => { renderChatBadge(); if (S.sideOpen && S.side === 'chat' && isWork()) syncSideChatPicker(); }));
   rt.send({ t: 'presence.join', projectId: id });
-  ed?.attachProject(proj.doc, proj.awareness);
+  ed?.attachProject(proj.doc, proj.awareness, id);
   ed?.setReadOnly(!canEdit());
   if (M) M.reattach();
   chat.loadProject(id).then(() => { const c = chat.state.channels.find((x) => x.name === 'general') ?? chat.state.channels[0]; if (c && !chat.state.activeId) chat.select(c.id); if (S.route === 'messages') renderMessages(); if (isWork()) renderSide(); }).catch((e) => toast(e.message, 'triangle-alert'));

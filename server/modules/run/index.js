@@ -10,6 +10,7 @@ import { LANGUAGES, detectLanguage, planRun, availability } from './languages.js
 import { parseDiagnostics } from './diagnostics.js';
 import { createSandbox, blockedAncestor, missingImages } from './sandbox.js';
 import { initPreview } from './preview.js';
+import { initFormat } from './format.js';
 import { initTerminal } from './terminal.js';
 
 const MAX_RUNS_PER_USER = 2;
@@ -69,7 +70,7 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
 
   const finish = (result) => {
     runs.delete(runId);
-    listener.exit(runId, { ...result, diagnostics: parseDiagnostics(language, kept) });
+    listener.exit(runId, { ...result, diagnostics: parseDiagnostics(language, kept, handle.workdir) });
     ctx.hub.publish(`project:${projectId}`, { t: 'run.finished', projectId, userId: user.id, runId, entry, code: result.code ?? null, signal: result.signal ?? null, timedOut: !!result.timedOut });
   };
   handle.done.then(finish, (e) => {
@@ -200,6 +201,7 @@ export default {
     ctx.router.get('/api/run/languages', () => languages(ctx, sandbox));
     ctx.services.run = { languages: () => languages(ctx, sandbox), detectLanguage };
     initPreview(ctx);
+    initFormat(ctx, sandbox, LIMITS);
     states.set(ctx, { runs, terminals, sandbox });
     if (ctx.config.sandbox === 'docker') checkDocker(ctx, sandbox).catch((e) => ctx.log('error', e));
   },

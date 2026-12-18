@@ -65,6 +65,18 @@ test('a C compile error comes back as a diagnostic on its line', async () => {
   } finally { await t.close(); }
 });
 
+test('a Node runtime error prints the absolute workdir path; the diagnostic still names the project file and line', async () => {
+  const { t, owner, projectId } = await setup({ 'main.js': 'function f() {\n  throw new Error("boom");\n}\nf();\n' });
+  try {
+    const c = wsClient(t.port, owner.token); await c.opened;
+    const started = await c.request({ t: 'run.start', projectId, entry: 'main.js' });
+    assert.equal(started.language, 'javascript');
+    const exit = await c.next((m) => m.t === 'run.exit' && m.runId === started.runId, 15000);
+    assert.deepEqual(exit.diagnostics.find((d) => d.file === 'main.js'), { file: 'main.js', line: 2, column: 3, severity: 'error', message: 'Error: boom' }, JSON.stringify(exit.diagnostics));
+    c.close();
+  } finally { await t.close(); }
+});
+
 test('stdin reaches the program and its answer streams back', async () => {
   const { t, owner, projectId } = await setup({ 'ask.py': 'name = input("name? ")\nprint("hi " + name)\n' });
   try {
