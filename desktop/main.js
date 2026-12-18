@@ -174,9 +174,13 @@ function main() {
   }
 
   function ensureLocal() {
-    localStarting ??= startLocalServer({ dataRoot: join(app.getPath('userData'), 'kiln'), distDir, serverDir, log }).then(
+    localStarting ??= startLocalServer({ dataRoot: join(app.getPath('userData'), 'kiln'), distDir, serverDir, log, port: settings.localPort }).then(
       (server) => {
         localServer = server;
+        if (settings.localPort !== server.port) {
+          settings.localPort = server.port;
+          if (hasChoice) persist();
+        }
         return server;
       },
       (err) => {

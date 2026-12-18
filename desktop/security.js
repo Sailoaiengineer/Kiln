@@ -62,8 +62,25 @@ export function windowWebPreferences(preloadPath) {
   };
 }
 
+// Sign-in with GitHub or Google runs in the app window, because the state cookie lives in this window's session.
+// Only the provider's own hosts may load, and only after the app has sent the window to an authorize URL that returns to the app.
+const OAUTH_HOSTS = new Set(['github.com', 'accounts.google.com']);
+const OAUTH_FLOW_MS = 10 * 60e3;
+
+function isOAuthProviderUrl(url) {
+  const parsed = parseUrl(url);
+  return !!parsed && parsed.protocol === 'https:' && OAUTH_HOSTS.has(parsed.hostname) && !hasCredentials(parsed);
+}
+
+// The provider authorize URL for a sign-in the app started: its redirect_uri points back at the app.
+function isOAuthAuthorize(app, url) {
+  if (!isOAuthProviderUrl(url)) return false;
+  return appOriginOf(parseUrl(url).searchParams.get('redirect_uri')) === app;
+}
+
 export function hardenWebContents(contents, { appOrigin, shell, log = () => {} }) {
   const app = requireAppOrigin(appOrigin, 'hardenWebContents');
+  let oauthUntil = 0, oauthHost = null; // while a sign-in flow is open, that provider's pages may load (see isOAuthAuthorize)
 
   // Fire and forget; a failed open is logged without the URL, since URLs can carry invite tokens.
   const openExternally = (url) => {
@@ -74,14 +91,24 @@ export function hardenWebContents(contents, { appOrigin, shell, log = () => {} }
     }
   };
 
+  // Same-origin pop-ups (e.g. a preview in a new tab) open in the system browser too; nothing opens in a new Electron window.
   contents.setWindowOpenHandler((details) => {
     const url = details?.url;
-    if (!isAllowedNavigation(app, url) && externalUrlAction(url) === 'open') openExternally(url);
+    if (externalUrlAction(url) === 'open') openExternally(url);
     return { action: 'deny' };
   });
 
+  const oauthOpen = (url) => Date.now() < oauthUntil && isOAuthProviderUrl(url) && parseUrl(url).hostname === oauthHost;
   const guardNavigation = (event, url) => {
-    if (isAllowedNavigation(app, url)) return;
+    if (isAllowedNavigation(app, url)) {
+      oauthUntil = 0; // back on the app: the sign-in flow is over
+      return;
+    }
+    if (isOAuthAuthorize(app, url)) {
+      oauthUntil = Date.now() + OAUTH_FLOW_MS;
+      oauthHost = parseUrl(url).hostname;
+    }
+    if (oauthOpen(url)) return;
     event.preventDefault();
     if (externalUrlAction(url) === 'open') openExternally(url);
   };
@@ -92,7 +119,7 @@ export function hardenWebContents(contents, { appOrigin, shell, log = () => {} }
   // Main-frame navigation is left to will-navigate above.
   contents.on('will-frame-navigate', (details) => {
     if (details?.isMainFrame) return;
-    if (!isAllowedNavigation(app, details?.url)) details?.preventDefault?.();
+    if (!isAllowedNavigation(app, details?.url) && !oauthOpen(details?.url)) details?.preventDefault?.();
   });
 
   contents.on('will-attach-webview', (event) => event.preventDefault());

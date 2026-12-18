@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import net from 'node:net';
 import { detectSandbox, startLocalServer } from '../server-host.js';
 
 const isWindows = process.platform === 'win32';
@@ -100,6 +101,35 @@ test('two running servers get different random ports', () => withTemp(async (roo
     assert.equal((await fetch(`${b.url}/api/health`)).status, 200);
   } finally {
     await Promise.all([a.close(), b.close()]);
+  }
+}));
+
+test('the preferred port is reused when free, and a busy one falls back to another port', () => withTemp(async (root) => {
+  const distDir = await fakeDist(root);
+  const dataRoot = join(root, 'kiln');
+  const first = await startLocalServer({ dataRoot, distDir, sandbox: 'process', log: () => {} });
+  const port = first.port;
+  await first.close();
+  const again = await startLocalServer({ dataRoot, distDir, sandbox: 'process', port, log: () => {} });
+  try {
+    assert.equal(again.port, port);
+    assert.equal(again.url, `http://127.0.0.1:${port}`);
+  } finally {
+    await again.close();
+  }
+
+  const busy = net.createServer();
+  await new Promise((done, fail) => { busy.once('error', fail); busy.listen(port, '127.0.0.1', done); });
+  try {
+    const fallback = await startLocalServer({ dataRoot, distDir, sandbox: 'process', port, log: () => {} });
+    try {
+      assert.notEqual(fallback.port, port);
+      assert.equal((await fetch(`${fallback.url}/api/health`)).status, 200);
+    } finally {
+      await fallback.close();
+    }
+  } finally {
+    await new Promise((done) => busy.close(done));
   }
 }));
 

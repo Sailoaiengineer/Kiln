@@ -1049,4 +1049,6 @@ async function boot() {
   }
 }
 addEventListener('hashchange', route);
+// Desktop: a kiln:// link while the app is open arrives as '#invite=…' or '#open=…', the same as typing it in the address bar.
+window.kilnDesktop?.onDeepLink((r) => { location.hash = r; });
 boot();

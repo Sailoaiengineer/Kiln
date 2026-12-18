@@ -109,7 +109,9 @@ The web app runs in a sandboxed renderer and talks to the desktop shell only thr
 - `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, `nodeIntegrationInWorker: false`, `webviewTag: false`, `webSecurity: true`. The page has no `require` or `process`.
 - The preload (`preload.cjs`) exposes `isDesktop`, `platform`, `version()`, `openServerPicker()` and `onDeepLink(fn)`. It does not expose `ipcRenderer` or a generic channel. IPC handlers accept calls only from the expected window and frame.
 - Navigation stays on the app's origin. Other `http(s)` and `mailto:` links open in the system browser. Everything else is denied.
-- Pop-ups (`window.open`) never create an Electron window. Only the external-browser rule above applies.
+- Pop-ups (`window.open`) never create an Electron window. Every `http(s)` pop-up opens in the system browser, including a same-origin one such as a preview in a new tab.
+- Sign-in with GitHub or Google runs in the app window, because the server's state cookie is stored in that window's session. The app window may load the provider's pages only after it has been sent to the provider's authorize URL whose `redirect_uri` is the app's own callback. Only that provider's host is allowed (`github.com` or `accounts.google.com`), only over https without credentials, and only for 10 minutes or until the flow returns to the app. Any other provider page still opens in the system browser. The provider's pages run with the same preload as the app, but the preload's IPC handlers accept calls only from the app origin, so they do nothing for the provider page.
+- The GitHub import (`Connect with GitHub` in Source control) uses the same rule, because it starts from the same authorize URL.
 - Permissions: the app grants `clipboard-sanitized-write`, `notifications` and `fullscreen`, and only to its own origin. All other permissions and device access (USB, HID, serial) are denied. Permission checks use the same rule.
 - Webviews are blocked, and `will-attach-webview` is cancelled.
 - The picker window is a local file page with its own preload and channels.
