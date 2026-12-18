@@ -327,3 +327,19 @@ test('monthly cap: a non-English prompt cannot overspend a grant in one request 
     assert.equal(spent, 0);
   } finally { await s.close(); }
 });
+
+test('a grant stops working once grantee and key owner no longer share a project', async () => {
+  const s = await setup();
+  try {
+    const key = await s.addKey();
+    s.t.ctx.fetch = fakeFetch(claudeOk).f;
+    await s.accept((await s.grant(key.id, s.grantee.user.id, 20)).data.id);
+    const body = { sourceId: key.id, model: 'claude-opus-5-5', messages: [{ role: 'user', content: 'hi' }], maxTokens: 10 };
+    assert.equal((await s.chat(s.grantee.token, body)).status, 200);
+    s.db.prepare('DELETE FROM members WHERE user_id = ?').run(s.grantee.user.id);
+    assert.deepEqual((await s.api('GET', '/api/ai/sources', undefined, s.grantee.token)).data, []);
+    assert.equal((await s.chat(s.grantee.token, body)).status, 404);
+    assert.equal(s.t.ctx.services.ai.sourcesFor(s.grantee.user.id).length, 0);
+    assert.equal(s.t.ctx.services.ai.sourcesFor(s.owner.user.id).length, 1, 'the owner keeps their own key');
+  } finally { await s.close(); }
+});

@@ -85,9 +85,10 @@ export default {
     const sourcesFor = (userId) => {
       const own = db.prepare('SELECT id, provider, label FROM ai_keys WHERE owner_id = ? ORDER BY created_at').all(userId)
         .map((k) => ({ id: k.id, label: k.label, provider: k.provider, usedUsd: spent(k.id) / MICRO, capUsd: null })); // own key: spend by everyone on it
-      const granted = db.prepare(`SELECT k.id, k.provider, k.label, ow.name AS ownerName, g.monthly_cap_cents AS cents
+      const granted = db.prepare(`SELECT k.id, k.provider, k.label, k.owner_id AS ownerId, ow.name AS ownerName, g.monthly_cap_cents AS cents
         FROM ai_grants g JOIN ai_keys k ON k.id = g.key_id JOIN users ow ON ow.id = k.owner_id
         WHERE g.grantee_id = ? AND g.status = 'accepted' ORDER BY g.created_at`).all(userId)
+        .filter((k) => sharesProject(userId, k.ownerId)) // a grant ends with the shared project
         .map((k) => ({ id: k.id, label: k.label, provider: k.provider, ownerName: k.ownerName, usedUsd: spent(k.id, userId) / MICRO, capUsd: k.cents / 100 }));
       return [...own, ...granted];
     };
@@ -249,7 +250,7 @@ export default {
       const src = db.prepare(`SELECT k.id, k.owner_id, k.provider, k.enc_key, g.monthly_cap_cents AS cents
         FROM ai_keys k LEFT JOIN ai_grants g ON g.key_id = k.id AND g.grantee_id = ? AND g.status = 'accepted'
         WHERE k.id = ? AND (k.owner_id = ? OR g.id IS NOT NULL)`).get(user.id, sourceId, user.id);
-      if (!src) throw new HttpError(404, 'AI source not found');
+      if (!src || (src.owner_id !== user.id && !sharesProject(user.id, src.owner_id))) throw new HttpError(404, 'AI source not found');
       if (PRICES[model].provider !== src.provider) throw new HttpError(400, `${model} is not a ${PROVIDERS[src.provider]} model`);
 
       // Worst case before the call: UTF-8 bytes as input tokens (a token is at least one byte, so this bounds the
