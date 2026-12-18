@@ -135,6 +135,9 @@ export function createEngine({ db, sync, clientFor }) {
         const only = paths && new Set(paths);
         const picked = changes(baseOf(projectId), local, gitBlobSha).filter((c) => !only || only.has(c.path));
         if (!picked.length) throw new HttpError(400, 'Nothing to commit');
+        // Pull cannot merge a file over 1 MB (import skips them too), so a commit of one would break every later pull.
+        const big = picked.find((c) => c.status !== 'deleted' && Buffer.byteLength(local.get(c.path)) > MAX_FILE_BYTES);
+        if (big) throw new HttpError(413, `${big.path} is larger than 1 MB. Kiln does not commit files that size, so nothing was committed.`);
 
         const { owner, repo, branch } = link;
         const gh = clientFor(userId);

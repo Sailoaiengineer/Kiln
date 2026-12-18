@@ -142,6 +142,17 @@ test('commit with paths commits only those files and leaves the rest as changes'
   assert.deepEqual((await h.engine.status(P)).changes, []);
 });
 
+test('commit refuses a file over 1 MB, names it, and commits nothing', async () => {
+  const h = await linked({ 'a.txt': 'one\n' });
+  const before = h.gh.head();
+  h.store.set('a.txt', 'two\n');
+  h.store.set('big.txt', LONG);
+  await assert.rejects(h.engine.commit(P, { message: 'big' }, U), (e) => e.status === 413 && /^big\.txt is larger than 1 MB/.test(e.message));
+  assert.equal(h.gh.head(), before);
+  const r = await h.engine.commit(P, { message: 'small only', paths: ['a.txt'] }, U);
+  assert.deepEqual(r.committed, ['a.txt']);
+});
+
 test('commit refuses an empty change set and a bad message or paths', async () => {
   const h = await linked({ 'a.txt': 'one\n' });
   const before = h.gh.head();
