@@ -538,10 +538,10 @@ function settingsBody() {
   if (t === 'ai') return aiSettings();
   if (t === 'members') return membersBody();
   return `<div class="set-sec"><h2 class="title">Sign out</h2><p>Signs you out on this device.</p><div><button class="btn ghost lg" data-act="sign-out">${icon('log-out', 15)} Sign out</button></div></div>
-    <form class="set-sec" data-form="password"><h2 class="title">Change password</h2><p>Signs you out everywhere else.</p>
-      <label class="set-row"><span>Current password</span><input class="input" type="password" name="current" autocomplete="current-password" required></label>
+    <form class="set-sec" data-form="password"><h2 class="title">${S.hasPassword === false ? 'Set a password' : 'Change password'}</h2><p>${S.hasPassword === false ? 'Also lets you sign in with your email. ' : ''}Signs you out everywhere else.</p>
+      ${S.hasPassword === false ? '' : '<label class="set-row"><span>Current password</span><input class="input" type="password" name="current" autocomplete="current-password" required></label>'}
       <label class="set-row"><span>New password</span><input class="input" type="password" name="next" minlength="10" autocomplete="new-password" required></label>
-      <div class="save-bar"><button class="btn primary lg" type="submit">Change password</button></div></form>`;
+      <div class="save-bar"><button class="btn primary lg" type="submit">${S.hasPassword === false ? 'Set password' : 'Change password'}</button></div></form>`;
 }
 const PROVIDERS = [['anthropic', 'Anthropic API'], ['openai', 'OpenAI API']];
 function aiSettings() {
@@ -586,6 +586,7 @@ function membersBody() {
 async function loadSettingsData() {
   const t = S.settingsTab;
   try {
+    S.hasPassword = (await auth.me()).hasPassword;
     if (t === 'ai') { [S.keys, S.grants] = await Promise.all([get('/api/ai/keys'), get('/api/ai/grants')]); if (S.project) S.members = await get(`/api/projects/${S.project}/members`); }
     if (t === 'members' && S.project) { S.members = await get(`/api/projects/${S.project}/members`); S.invites = isAdmin() ? await get(`/api/projects/${S.project}/invites`) : []; }
   } catch (e) { toast(e.message, 'triangle-alert'); }
@@ -978,7 +979,7 @@ document.addEventListener('submit', async (e) => {
     return;
   }
   if (kind === 'password') {
-    try { await post('/api/auth/password', { current: f.current.value, next: f.next.value }); f.reset(); toast('Password changed. Other sessions were signed out.'); } catch (err) { fail(err); }
+    try { await post('/api/auth/password', { current: f.current?.value, next: f.next.value }); f.reset(); toast('Password saved. Other sessions were signed out.'); loadSettingsData(); } catch (err) { fail(err); }
     return;
   }
   if (kind === 'key') {

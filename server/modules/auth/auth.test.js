@@ -394,3 +394,21 @@ test('an OAuth identity keeps its account when the provider email changes; an OA
   assert.equal(app.ctx.db.prepare('SELECT COUNT(*) AS n FROM users WHERE email = ?').get('renamed@example.com').n, 0, 'no account was created for the new address');
   assert.equal(app.ctx.db.prepare('SELECT COUNT(*) AS n FROM oauth_identities WHERE user_id = ?').get(firstId).n, 2, 'GitHub and Google are both linked to it');
 }));
+
+test('an OAuth-only account sets its first password without a current one; after that the current password is required', () => withApp(OAUTH, async (t) => {
+  const { base } = t;
+  t.app.ctx.fetch = providerFetch({
+    'https://github.com/login/oauth/access_token': () => ({ access_token: 'gho_pw' }),
+    'https://api.github.com/user': () => ({ id: 909, login: 'pwless', name: 'Pwless' }),
+    'https://api.github.com/user/emails': () => [{ email: 'pwless@example.com', primary: true, verified: true }],
+  });
+  const s = await oauthStart(base, 'github');
+  const loc = await oauthCallback(base, 'github', { code: 'c', state: s.state }, s.cookie);
+  const token = new URLSearchParams(loc.hash.slice(1)).get('auth');
+  assert.equal((await t.api('GET', '/api/auth/me', undefined, token)).data.user.hasPassword, false);
+  assert.equal((await t.api('POST', '/api/auth/password', { next: NEW_PW }, token)).status, 200, 'there is no current password to give');
+  assert.equal((await t.api('GET', '/api/auth/me', undefined, token)).data.user.hasPassword, true);
+  assert.equal((await t.api('POST', '/api/auth/password', { next: 'another-pass-7' }, token)).status, 400, 'the current password is required now');
+  assert.equal((await t.api('POST', '/api/auth/password', { current: 'wrong-wrong', next: 'another-pass-7' }, token)).status, 403);
+  assert.equal((await t.api('POST', '/api/auth/login', { email: 'pwless@example.com', password: NEW_PW })).status, 200, 'the new password signs in by email');
+}));

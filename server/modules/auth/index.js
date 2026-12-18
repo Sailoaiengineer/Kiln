@@ -128,7 +128,7 @@ export default {
       return { ok: true };
     });
 
-    router.get('/api/auth/me', ({ user }) => ({ user }));
+    router.get('/api/auth/me', ({ user }) => ({ user: { ...user, hasPassword: !!db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id)?.password_hash } }));
 
     router.patch('/api/auth/me', ({ body, user }) => {
       const name = body.name === undefined ? null : str(trim(body.name), 'name', { max: 80 });
@@ -144,12 +144,15 @@ export default {
     });
 
     router.post('/api/auth/password', async ({ req, res, body, user }) => {
-      const current = str(body.current, 'current', { max: 200 });
       const next = str(body.next, 'next', { min: 10, max: 200 });
       gate(res, passwordFailures, user.id);
       const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id);
-      if (!(await services.verifyPassword(current, row?.password_hash))) { passwordFailures.take(user.id); throw new HttpError(403, 'Current password is incorrect'); }
-      passwordFailures.reset(user.id);
+      // An OAuth-only account has no password to confirm: the signed-in session is the proof for its first one.
+      if (row?.password_hash) {
+        const current = str(body.current, 'current', { max: 200 });
+        if (!(await services.verifyPassword(current, row.password_hash))) { passwordFailures.take(user.id); throw new HttpError(403, 'Current password is incorrect'); }
+        passwordFailures.reset(user.id);
+      }
       const hash = await hashPassword(next);
       const t = bearer(req);
       const keep = t ? sha256(t) : ''; // the session making the change stays signed in; every other session is revoked
