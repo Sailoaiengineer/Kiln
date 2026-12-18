@@ -80,6 +80,17 @@ test('import is refused with a clear error when the text would pass the project 
   assert.equal(h.db.prepare('SELECT 1 FROM github_links WHERE project_id = ?').get(P), undefined);
 });
 
+test('binary files do not use up the 2000-file limit, so text files after them are imported', async () => {
+  const remote = {};
+  for (let i = 0; i < 1500; i++) remote[`assets/img${String(i).padStart(4, '0')}.bin`] = Buffer.from([0x89, 0x00, 0x47]);
+  for (let i = 0; i < 1000; i++) remote[`docs/n${String(i).padStart(4, '0')}.md`] = `# note ${i}\n`;
+  const h = harness(remote);
+  const r = await h.engine.importRepo(P, TARGET, U);
+  assert.equal(r.imported, 1000);
+  assert.equal(r.skipped.filter((s) => s.reason === 'Binary file').length, 1500);
+  assert.equal(r.skipped.filter((s) => s.reason === 'Over the 2000-file limit').length, 0);
+});
+
 test('import overwrites same-path project files and keeps the others', async () => {
   const h = await linked({ 'README.md': 'from repo\n' }, { 'README.md': 'local draft\n', 'notes.txt': 'mine\n' });
   assert.equal(h.store.get('README.md'), 'from repo\n');

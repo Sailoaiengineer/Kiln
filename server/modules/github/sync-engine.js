@@ -81,15 +81,20 @@ export function createEngine({ db, sync, clientFor }) {
           const reason = skipByPath(b.path) ?? (b.size > MAX_FILE_BYTES ? 'Larger than 1 MB' : null);
           if (reason) skipped.push({ path: b.path, reason }); else candidates.push(b);
         }
-        // splice returns everything past the limit; those are not fetched at all.
-        for (const b of candidates.splice(MAX_FILES)) skipped.push({ path: b.path, reason: 'Over the 2000-file limit' });
-
-        const decoded = await mapLimit(candidates, CONCURRENCY, async (b) => ({ b, ...decode(await gh.getBlob(owner, repo, b.sha)) }));
+        // Binary and non-UTF-8 files do not use up the 2000-file budget: each round reads only as many blobs as are left in it.
         const imported = [];
-        for (const { b, text, reason } of decoded) {
-          if (reason) skipped.push({ path: b.path, reason });
-          else imported.push({ path: b.path, sha: b.sha, text });
+        let next = 0;
+        while (next < candidates.length && imported.length < MAX_FILES) {
+          const batch = candidates.slice(next, next + MAX_FILES - imported.length);
+          next += batch.length;
+          const decoded = await mapLimit(batch, CONCURRENCY, async (b) => ({ b, ...decode(await gh.getBlob(owner, repo, b.sha)) }));
+          for (const { b, text, reason } of decoded) {
+            if (reason) skipped.push({ path: b.path, reason });
+            else imported.push({ path: b.path, sha: b.sha, text });
+          }
         }
+        // The rest are not fetched at all.
+        for (const b of candidates.slice(next)) skipped.push({ path: b.path, reason: 'Over the 2000-file limit' });
 
         // Over the doc cap, every edit would be refused, so the whole import is refused instead.
         const incoming = new Set(imported.map((f) => f.path));
