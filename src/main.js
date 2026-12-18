@@ -520,6 +520,7 @@ function renderScm() {
   });
 }
 
+const TABS = [['profile', 'user', 'Profile'], ['ai', 'key-round', 'AI and keys'], ['members', 'users', 'Members'], ['privacy', 'shield', 'Account']];
 function renderSettings() {
   $('#v-page').innerHTML = `<div class="settings">
     <nav class="set-nav" aria-label="Settings sections"><h2 class="display">Settings</h2>${TABS.map(([k, ic, t]) => `<button class="${S.settingsTab === k ? 'on' : ''}" data-act="set-tab" data-v="${k}">${icon(ic)}<span>${t}</span></button>`).join('')}</nav>
