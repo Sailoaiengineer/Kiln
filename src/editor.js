@@ -74,7 +74,10 @@ export const modelFor = (path) => {
 let editor, binding, current, doc, awareness;
 const viewStates = {};
 
+// Called again when the shell is re-rendered (sign out, then sign in): the old host is gone, so drop its editor and binding first.
 export function mountEditor(el) {
+  binding?.destroy(); binding = null; current = null;
+  editor?.dispose();
   editor = monaco.editor.create(el, {
     model: null, theme: 'kiln-dark',
     fontFamily: "'JetBrains Mono', ui-monospace, monospace", fontSize: 13, lineHeight: 20,

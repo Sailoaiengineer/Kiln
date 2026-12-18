@@ -170,8 +170,12 @@ function renderCrumbs() {
     `<span class="viewers">${uniq.length ? `<span class="stack">${uniq.slice(0, 3).map((id) => av(id, 'sm', false)).join('')}</span><span>${esc(uniq.map(first).join(' and '))} ${uniq.length > 1 ? 'are' : 'is'} here</span>` : ''}</span>`;
 }
 
-let ed = null, edP = null;
-function ensureEditor() { return (edP ??= loadEditor()); }
+let ed = null, edP = null, edHost = null;
+function ensureEditor() {
+  // Sign-out and sign-in re-render the shell, so #monaco is a new element and the editor must be mounted again.
+  if (edHost !== $('#monaco')) { edHost = $('#monaco'); edP = null; }
+  return (edP ??= loadEditor());
+}
 async function loadEditor() {
   ed = await import('./editor.js');
   ed.mountEditor($('#monaco'));
