@@ -547,7 +547,7 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .45; cu
   width: 328px;
   flex-shrink: 0;
   border-right: 1px solid var(--border);
-  background: var(--bg-1);
+  background: var(--bg-panel);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -565,6 +565,51 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .45; cu
   color: var(--text-2);
 }
 .ai-ext-title svg { color: var(--accent); }
+/* View header: title, Agent / Runs view tabs, then view actions. Same 35px rhythm as Explorer. */
+.ai-ext .panel-head.ai-view-head { height: 35px; gap: 4px; padding: 0 4px 0 10px; }
+.ai-view-title {
+  font-size: 11px;
+  line-height: 13px;
+  text-transform: uppercase;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: none;
+}
+.ai-view-tabs {
+  display: flex;
+  align-items: stretch;
+  height: 35px;
+  margin-left: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+.ai-view-tabs button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  font-size: 11px;
+  text-transform: uppercase;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.ai-view-tabs button:hover { color: var(--text); }
+.ai-view-tabs button.on { color: var(--text); }
+.ai-view-tabs button.on::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--accent);
+}
+.ai-view-tabs .runs-dot { margin: 0 0 0 2px; }
+.ai-view-acts { margin-left: auto; display: flex; align-items: center; flex: none; }
+.ai-view-acts .icon-btn { width: 22px; height: 22px; }
 .ai-ext-body {
   flex: 1;
   min-height: 0;
@@ -572,6 +617,7 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .45; cu
   flex-direction: column;
   overflow: hidden;
 }
+.ai-ext-body .thread { flex: 1; min-height: 0; }
 .rail-runs-dot {
   position: absolute;
   top: 7px;
@@ -580,39 +626,31 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .45; cu
 }
 
 /* ---------- Real-time AI code writing in Monaco ---------- */
+/* Slim info bar across the top of the editor, like VS Code's notification bar. */
 .ai-live-banner {
   position: absolute;
-  top: 10px;
-  right: 14px;
+  top: 0;
+  left: 0;
+  right: 0;
   z-index: 6;
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 10px;
-  border-radius: 999px;
-  background: rgba(20, 20, 22, 0.92);
-  border: 1px solid rgba(232, 106, 42, 0.55);
-  color: var(--text-1);
+  gap: 6px;
+  height: 26px;
+  padding: 0 6px 0 10px;
+  background: var(--bg-widget);
+  border-left: 2px solid var(--accent);
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
   font-size: 12px;
-  font-weight: 500;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  line-height: 18px;
   pointer-events: none;
 }
 .ai-live-banner[hidden] { display: none; }
-.ai-live-banner .pulse {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 8px var(--accent);
-  animation: ai-live-pulse 1.2s ease-in-out infinite;
-}
-@keyframes ai-live-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.45; transform: scale(0.85); }
-}
+.ai-live-ico { display: inline-grid; flex: none; color: var(--accent); }
+#ai-live-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .monaco-editor .ai-live-line {
-  background: rgba(232, 106, 42, 0.14) !important;
+  background: rgba(0, 120, 212, 0.12) !important;
 }
 .monaco-editor .ai-live-gutter {
   border-left: 2px solid var(--accent) !important;
@@ -620,18 +658,21 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .45; cu
 }
 
 .ai-live-follow {
-  border: 1px solid var(--border);
-  background: var(--bg-2);
+  flex: none;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
   color: var(--text-2);
-  border-radius: 999px;
-  padding: 2px 8px;
   font-size: 11px;
-  cursor: pointer;
+  pointer-events: auto;
 }
+.ai-live-follow:hover { color: var(--text); }
 .ai-live-follow.on {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: rgba(232, 106, 42, 0.14);
+  border-color: var(--accent-border);
+  color: var(--text);
+  background: var(--accent-soft);
 }
 
 .rail-ext-btn {

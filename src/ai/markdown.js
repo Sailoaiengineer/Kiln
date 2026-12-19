@@ -72,7 +72,8 @@ function fence(info, body) {
   }
   const lang = /^[\w.+#-]{1,24}$/.test(word) ? word : '';
   return `<div class="ai-code"><div class="ai-code-h"><span>${lang || 'text'}</span>`
-    + `<button type="button" class="ai-copy" data-act="copy-code" aria-label="Copy code">Copy</button></div>`
+    + `<span class="ai-code-acts"><button type="button" class="ai-copy" data-act="copy-code" aria-label="Copy code">Copy</button>`
+    + `<button type="button" class="ai-copy" data-act="insert-code" aria-label="Insert code into the editor">Insert</button></span></div>`
     + `<pre><code${lang ? ` class="language-${lang}"` : ''}>${body.join('\n')}</code></pre></div>`;
 }
 

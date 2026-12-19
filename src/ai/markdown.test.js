@@ -38,7 +38,7 @@ test('inline code is literal: markers and HTML inside stay as typed', () => {
 test('fenced code keeps its language label, a Copy button and escaped content', () => {
   const out = renderMarkdown('```js\nconst a = 1 < 2;\n```');
   assert.match(out, /<div class="ai-code"><div class="ai-code-h"><span>js<\/span>/);
-  assert.match(out, /<button type="button" class="ai-copy" data-act="copy-code" aria-label="Copy code">Copy<\/button>/);
+  assert.match(out, /<button type="button" class="ai-copy" data-act="copy-code" aria-label="Copy code">Copy<\/button><button type="button" class="ai-copy" data-act="insert-code"/);
   assert.match(out, /<pre><code class="language-js">const a = 1 &lt; 2;<\/code><\/pre>/);
   assert.doesNotMatch(out, /onclick/);
 });
@@ -94,7 +94,7 @@ test('tilde and longer backtick edit fences give a slot, and only a matching clo
   assert.equal(renderMarkdown(`~~~~edit path=src/a.txt\n${body}\n~~~~`), slot);
   assert.equal(renderMarkdown(`\`\`\`\`edit path=src/a.txt\n${body}\n\`\`\`\`\n\nAfter.`), `${slot}<p>After.</p>`);
   // a shorter or other-character line does not close a longer fence
-  assert.equal(renderMarkdown('````\nx\n```\n~~~\ny\n````'), '<div class="ai-code"><div class="ai-code-h"><span>text</span><button type="button" class="ai-copy" data-act="copy-code" aria-label="Copy code">Copy</button></div><pre><code>x\n```\n~~~\ny</code></pre></div>');
+  assert.equal(renderMarkdown('````\nx\n```\n~~~\ny\n````'), '<div class="ai-code"><div class="ai-code-h"><span>text</span><span class="ai-code-acts"><button type="button" class="ai-copy" data-act="copy-code" aria-label="Copy code">Copy</button><button type="button" class="ai-copy" data-act="insert-code" aria-label="Insert code into the editor">Insert</button></span></div><pre><code>x\n```\n~~~\ny</code></pre></div>');
 });
 
 test('an edit path with spaces gets the same slot path the parser proposes', () => {
