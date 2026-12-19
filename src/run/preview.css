@@ -1,15 +1,16 @@
-/* Live preview panel: toolbar, stage with the iframe, console strip. Colours come from the tokens in style.css. */
+/* Live preview pane (editor area), styled like VS Code's Simple Browser: thin toolbar, white page. Tokens from style.css. */
 .pv { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg-app); }
 
-.pv-bar { height: 40px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 8px; background: var(--bg-panel); border-bottom: 1px solid var(--border); }
+.pv-bar { height: 35px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 6px; background: var(--bg-panel); border-bottom: 1px solid var(--border); }
+.pv-bar .icon-btn { width: 24px; height: 24px; }
 .pv-bar .icon-btn:disabled { opacity: .35; cursor: default; }
 .pv-flip { transform: rotate(180deg); }
 .pv-ne { transform: rotate(-45deg); }
 
-.pv-addr { position: relative; flex: 1; min-width: 0; height: 28px; display: flex; align-items: center; margin: 0 6px; padding: 0 10px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--r-sm); transition: border-color .12s, box-shadow .12s; }
-.pv-addr:hover { border-color: var(--border-strong); }
-.pv-addr:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.pv-input { flex: 1; min-width: 0; height: 100%; background: none; border: 0; outline: none; font-size: 12px; color: var(--text); }
+.pv-addr { position: relative; flex: 1; min-width: 0; height: 24px; display: flex; align-items: center; margin: 0 6px; padding: 0 8px; background: var(--bg-input); border: 1px solid var(--border-strong); border-radius: 2px; transition: border-color .12s; }
+.pv-addr:hover { border-color: var(--text-3); }
+.pv-addr:focus-within { border-color: var(--accent); }
+.pv-input { flex: 1; min-width: 0; height: 100%; background: none; border: 0; outline: none; font: 12px var(--font); color: var(--text); }
 
 .pv-switch { flex: none; display: inline-flex; align-items: center; gap: 7px; height: 24px; padding: 0 9px 0 6px; margin-left: 4px; border: 1px solid var(--border); border-radius: 99px; font-size: 11px; font-weight: 500; color: var(--text-2); white-space: nowrap; transition: color .12s, border-color .12s; }
 .pv-switch:hover { color: var(--text); border-color: var(--border-strong); }
@@ -25,8 +26,8 @@
 .pv-frame.pv-sized { position: absolute; left: 50%; top: 50%; max-width: none; box-shadow: 0 0 0 1px var(--border); }
 .pv-dims { position: absolute; right: 8px; bottom: 8px; padding: 0 6px; border-radius: var(--r-sm); font: 11px/18px var(--mono); color: var(--text-2); background: var(--bg-panel); pointer-events: none; }
 .pv-dims[hidden] { display: none; }
-.pv-size { flex: none; height: 24px; max-width: 150px; margin-left: 4px; padding: 0 6px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--bg-elev); font-size: 11px; color: var(--text); cursor: pointer; }
-.pv-size:hover { border-color: var(--border-strong); }
+.pv-size { flex: none; height: 22px; max-width: 150px; margin-left: 4px; padding: 0 4px; border: 1px solid var(--border-strong); border-radius: 2px; background: var(--bg-input); font-size: 11px; color: var(--text); cursor: pointer; }
+.pv-size:hover { border-color: var(--text-3); }
 .pv-state { position: absolute; inset: 0; padding: 24px; gap: 8px; background: var(--bg-app); }
 .pv-state[hidden] { display: none; }
 .pv-state .ic { margin: 0 auto 4px; color: var(--text-3); }

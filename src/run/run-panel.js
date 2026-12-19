@@ -1,5 +1,6 @@
-// Bottom run panel for the code workspace: Run/Stop, Output (program stdio), Terminal (term.* session), Problems,
-// plus a Watch tab for each teammate terminal the user opens (shared terminals, see watch.js).
+// Bottom panel (VS Code style) in the #panel slot of the workspace: Problems, Output (program stdio), Debug Console
+// (the live preview's console, see preview.js), Terminal (term.* session), plus a Watch tab for each teammate terminal
+// the user opens (shared terminals, see watch.js).
 import { on, request, send } from '../realtime.js';
 import { get } from '../api.js';
 import { icon } from '../icons.js';
@@ -8,52 +9,66 @@ import { SHARE_MODES, teammateTerminals, peopleLine } from './sharing.js';
 import { openWatch } from './watch.js';
 import './run.css';
 
-const HEIGHT_KEY = 'kiln.run.height';
-const MIN_H = 120;
+const HEIGHT_KEY = 'kiln.panelH';
+const DEFAULT_H = 240;
+const MIN_H = 100;
+const MAX_FRAC = 0.8; // of the editor area (#main)
 const DIM = (s) => `\x1b[90m${s}\x1b[39m`;
 const RED = (s) => `\x1b[31m${s}\x1b[39m`;
 const SEV_ICON = { error: 'circle-alert', warning: 'triangle-alert', info: 'info', hint: 'info' };
 const extOf = (p) => (/\.([^./]+)$/.exec(p)?.[1] ?? '').toLowerCase();
 
-// me() -> { id, role } of the signed-in user in the open project.
+// me() -> { id, role } of the signed-in user in the open project. host is the #panel slot; this module fills it.
 export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocation, onDiagnostics, onPreview, me }) {
-  const panel = document.createElement('section');
-  panel.className = 'run-panel';
-  panel.setAttribute('aria-label', 'Run panel');
+  const panel = host;
+  const main = host.parentElement; // #main: the height of the panel is a share of it
+  panel.classList.add('run-panel');
+  panel.setAttribute('aria-label', 'Panel');
   panel.hidden = true;
   panel.innerHTML = `
-    <div class="run-resize" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="Resize run panel" aria-valuemin="${MIN_H}" title="Drag to resize"></div>
+    <div class="run-resize" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="Resize panel" aria-valuemin="${MIN_H}" title="Drag to resize"></div>
     <div class="run-head">
-      <div class="tabs" role="tablist" aria-label="Run views">
-        <button class="tab" role="tab" id="run-tab-output" aria-controls="run-view-output" data-tab="output" aria-selected="true" tabindex="0">Output</button>
-        <button class="tab" role="tab" id="run-tab-terminal" aria-controls="run-view-terminal" data-tab="terminal" aria-selected="false" tabindex="-1">Terminal</button>
+      <div class="run-tabs" role="tablist" aria-label="Panel views">
         <button class="tab" role="tab" id="run-tab-problems" aria-controls="run-view-problems" data-tab="problems" aria-selected="false" tabindex="-1">Problems <span class="badge accent" hidden>0</span></button>
+        <button class="tab" role="tab" id="run-tab-output" aria-controls="run-view-output" data-tab="output" aria-selected="true" tabindex="0">Output</button>
+        <button class="tab" role="tab" id="run-tab-debug" aria-controls="run-view-debug" data-tab="debug" aria-selected="false" tabindex="-1">Debug Console</button>
+        <button class="tab" role="tab" id="run-tab-terminal" aria-controls="run-view-terminal" data-tab="terminal" aria-selected="false" tabindex="-1">Terminal</button>
       </div>
-      <span class="run-status" role="status" aria-live="polite"></span>
-      <button class="icon-btn" data-act="close" aria-label="Hide run panel" title="Hide run panel">${icon('x', 14)}</button>
-    </div>
-    <div class="run-bar">
-      <span class="badge run-lang" hidden></span>
-      <input class="input run-args" type="text" aria-label="Program arguments" placeholder="Arguments" spellcheck="false" autocomplete="off">
-      <button class="btn ghost" data-act="preview" title="Open live preview">${icon('monitor', 14)} Preview</button>
-      <button class="btn primary run-go" data-act="run" aria-keyshortcuts="Control+Enter" title="Run (Ctrl+Enter)"></button>
+      <div class="run-acts">
+        <span class="run-status" role="status" aria-live="polite"></span>
+        <span class="run-act-output">
+          <select class="run-channel" aria-label="Output channel"><option>Kiln Run</option></select>
+        </span>
+        <span class="run-act-terminal" hidden>
+          <select class="run-picker" aria-label="Choose terminal"><option value="">Your terminal</option></select>
+          <button class="icon-btn" data-act="run-term-new" aria-label="New terminal" title="New Terminal">${icon('plus', 14)}</button>
+          <label class="run-share-label"><span class="sr">Share this terminal</span><select class="run-share" aria-label="Share this terminal" disabled>${SHARE_MODES.map((m) => `<option value="${m.id}">${m.label}</option>`).join('')}</select></label>
+          <button class="icon-btn" data-act="run-term-kill" aria-label="Kill terminal" title="Kill the Terminal" disabled>${icon('trash-2', 14)}</button>
+        </span>
+        <button class="icon-btn" data-act="run-max" aria-label="Maximize panel" title="Maximize Panel Size">${icon('chevron-up', 14)}</button>
+        <button class="icon-btn" data-act="close" aria-label="Close panel" title="Close Panel">${icon('x', 14)}</button>
+      </div>
     </div>
     <div class="run-views">
-      <div class="run-view" role="tabpanel" id="run-view-output" aria-labelledby="run-tab-output"><div class="run-xterm run-out"></div></div>
-      <div class="run-view" role="tabpanel" id="run-view-terminal" aria-labelledby="run-tab-terminal" hidden>
-        <div class="run-share-bar">
-          <label class="run-share-label">Share <select class="input run-share" aria-label="Share this terminal" disabled>${SHARE_MODES.map((m) => `<option value="${m.id}">${m.label}</option>`).join('')}</select></label>
-          <span class="run-people" aria-live="polite"></span>
-          <div class="run-shared" role="group" aria-label="Teammates' shared terminals"></div>
-        </div>
-        <div class="run-xterm run-pty"></div>
-      </div>
       <div class="run-view run-problems" role="tabpanel" id="run-view-problems" aria-labelledby="run-tab-problems" hidden>
         <ul></ul>
         <p class="run-empty">No problems</p>
       </div>
+      <div class="run-view" role="tabpanel" id="run-view-output" aria-labelledby="run-tab-output">
+        <div class="run-bar">
+          <span class="badge run-lang" hidden></span>
+          <input class="input run-args" type="text" aria-label="Program arguments" placeholder="Arguments" spellcheck="false" autocomplete="off">
+          <button class="btn ghost" data-act="preview" title="Open live preview">${icon('monitor', 14)} Preview</button>
+          <button class="btn primary run-go" data-act="run" aria-keyshortcuts="Control+Enter" title="Run (Ctrl+Enter)"></button>
+        </div>
+        <div class="run-xterm run-out"></div>
+      </div>
+      <div class="run-view run-dbg" role="tabpanel" id="run-view-debug" aria-labelledby="run-tab-debug" hidden></div>
+      <div class="run-view" role="tabpanel" id="run-view-terminal" aria-labelledby="run-tab-terminal" hidden>
+        <div class="run-share-bar"><span class="run-people" aria-live="polite"></span></div>
+        <div class="run-xterm run-pty"></div>
+      </div>
     </div>`;
-  host.appendChild(panel);
 
   const $ = (s) => panel.querySelector(s);
   const tabs = $('[role=tablist]');
@@ -67,10 +82,15 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   const problemsBadge = $('#run-tab-problems .badge');
   const outHost = $('.run-out');
   const ptyHost = $('.run-pty');
+  const dbgHost = $('.run-dbg');
+  const picker = $('.run-picker');
   const shareSel = $('.run-share');
+  const killBtn = $('[data-act=run-term-kill]');
+  const maxBtn = $('[data-act=run-max]');
   const sharePeople = $('.run-share-bar .run-people');
-  const sharedEl = $('.run-shared');
   const viewsEl = $('.run-views');
+  const actsOutput = $('.run-act-output');
+  const actsTerm = $('.run-act-terminal');
 
   let out = null; // program output xterm, created on first show
   let pty = null; // terminal-tab xterm, created on first view
@@ -81,9 +101,12 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   let termId = null, opening = false, heldPty = [];
   let shareMode = 'off'; // mode of our own terminal, as the server last confirmed it
   const watches = new Map(); // termId -> { watch, tab, view } for each open Watch tab
+  let teamTerms = new Map(); // termId -> teammate terminal, for the picker
   let listedFor = null; // project the shared-terminal list was last fetched for
   let typed = ''; // stdin line being typed in the Output tab; sent on Enter
   let diags = [];
+  const collapsedFiles = new Set(); // problem files the user folded
+  let maximized = false;
 
   const setStatus = (text, tone = '') => { statusEl.textContent = text; statusEl.className = `run-status ${tone}`; };
 
@@ -196,23 +219,52 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     request({ t: 'run.kill', runId }).catch((e) => setStatus(e.message, 'err'));
   }
 
-  // ---------- Problems tab ----------
+  // ---------- Problems tab: a tree of files, each with its problems ----------
   function renderProblems() {
-    problemsList.replaceChildren(...diags.map((d) => {
+    const groups = new Map();
+    for (const d of diags) {
+      if (!groups.has(d.file)) groups.set(d.file, []);
+      groups.get(d.file).push(d);
+    }
+    problemsList.replaceChildren(...[...groups].map(([file, list]) => {
       const li = document.createElement('li');
-      const b = document.createElement('button');
-      b.className = `run-prob sev-${d.severity}`;
-      b.innerHTML = icon(SEV_ICON[d.severity] ?? 'info', 14);
-      const loc = Object.assign(document.createElement('span'), { className: 'run-loc mono', textContent: `${d.file}:${d.line}:${d.column}` });
-      const msg = Object.assign(document.createElement('span'), { className: 'run-msg', textContent: d.message });
-      b.append(loc, msg);
-      b.addEventListener('click', () => onOpenLocation?.(d.file, d.line, d.column));
-      li.append(b);
+      const folded = collapsedFiles.has(file);
+      const head = document.createElement('button');
+      head.className = 'run-file';
+      head.setAttribute('aria-expanded', String(!folded));
+      head.innerHTML = icon('chevron-down', 14, 'run-chev');
+      head.append(
+        Object.assign(document.createElement('span'), { className: 'run-file-name', textContent: file }),
+        Object.assign(document.createElement('span'), { className: 'badge run-file-count', textContent: list.length }),
+      );
+      head.addEventListener('click', () => { if (!collapsedFiles.delete(file)) collapsedFiles.add(file); renderProblems(); });
+      const ul = document.createElement('ul');
+      ul.hidden = folded;
+      ul.replaceChildren(...list.map((d) => {
+        const row = document.createElement('li');
+        const b = document.createElement('button');
+        b.className = `run-prob sev-${d.severity}`;
+        b.title = `${d.file}:${d.line}:${d.column}`;
+        b.innerHTML = icon(SEV_ICON[d.severity] ?? 'info', 14);
+        const msg = Object.assign(document.createElement('span'), { className: 'run-msg', textContent: d.message });
+        const loc = Object.assign(document.createElement('span'), { className: 'run-loc mono', textContent: `[Ln ${d.line}, Col ${d.column}]` });
+        b.append(msg, loc);
+        b.addEventListener('click', () => onOpenLocation?.(d.file, d.line, d.column));
+        row.append(b);
+        return row;
+      }));
+      li.append(head, ul);
       return li;
     }));
     problemsBadge.hidden = !diags.length;
     problemsBadge.textContent = diags.length;
     problemsEmpty.hidden = diags.length > 0;
+    window.dispatchEvent(new CustomEvent('kiln:problems', {
+      detail: {
+        errors: diags.filter((d) => d.severity === 'error').length,
+        warnings: diags.filter((d) => d.severity === 'warning').length,
+      },
+    }));
   }
 
   // ---------- Terminal tab: term.* session ----------
@@ -253,10 +305,29 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     else if (m.t === 'term.exit') { termId = null; shareMode = 'off'; syncShare(); pty.write(`\r\n${DIM('Session ended, press Enter to restart')}\r\n`); }
   }
 
+  // Drops our session on the client and asks the server to close it.
+  function endTerm() {
+    const id = termId;
+    if (!id) return;
+    termId = null;
+    shareMode = 'off';
+    syncShare();
+    request({ t: 'term.close', termId: id }).catch((e) => setStatus(e.message, 'err'));
+  }
+
+  function newTerminal() {
+    const hadPty = !!pty;
+    endTerm();
+    if (panel.hidden) toggle(true);
+    select('terminal'); // the first visit creates the xterm and opens a session
+    if (hadPty && !opening) { pty.clear(); openTerm(); }
+  }
+
   // ---------- Sharing our terminal, and teammates' shared terminals ----------
   function syncShare() {
     shareSel.disabled = !termId;
     shareSel.value = shareMode;
+    killBtn.disabled = !termId;
     if (!termId) sharePeople.textContent = '';
   }
 
@@ -272,26 +343,45 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     }
   });
 
-  // Lists the teammates' shared terminals of the open project as buttons that open a Watch tab.
+  killBtn.addEventListener('click', () => {
+    if (!termId) return;
+    endTerm();
+    pty.write(`\r\n${DIM('Terminal killed, press Enter to start a new one')}\r\n`);
+  });
+  $('[data-act=run-term-new]').addEventListener('click', () => newTerminal());
+
+  // The picker lists our terminal and the teammates' shared terminals; a teammate's opens a Watch tab.
+  picker.addEventListener('change', () => {
+    const t = teamTerms.get(picker.value);
+    if (t) openWatchTab(t);
+    else select('terminal');
+  });
+
+  function syncPicker() {
+    const name = view.startsWith('watch-') ? view.slice(6) : '';
+    if ([...picker.options].some((o) => o.value === name)) picker.value = name;
+  }
+
+  // Lists the teammates' shared terminals of the open project in the picker.
   async function refreshShared() {
     const projectId = getProjectId();
     listedFor = projectId;
-    if (!projectId) return sharedEl.replaceChildren();
-    try {
-      const { terminals } = await request({ t: 'term.list', projectId });
-      if (getProjectId() !== projectId) return; // the project changed while listing
-      sharedEl.replaceChildren(...teammateTerminals(terminals, me().id).map((t) => {
-        const b = document.createElement('button');
-        b.className = 'btn ghost run-watch-btn';
-        const mode = SHARE_MODES.find((m) => m.id === t.mode)?.label ?? '';
-        b.textContent = `${t.owner.name}'s terminal`;
-        b.title = `${t.owner.name}'s terminal: ${mode}`;
-        b.addEventListener('click', () => openWatchTab(t));
-        return b;
-      }));
-    } catch {
-      sharedEl.replaceChildren();
+    let list = [];
+    if (projectId) {
+      try {
+        const { terminals } = await request({ t: 'term.list', projectId });
+        if (getProjectId() === projectId) list = teammateTerminals(terminals, me().id); // else the project changed while listing
+        else return;
+      } catch {
+        list = [];
+      }
     }
+    teamTerms = new Map(list.map((t) => [t.termId, t]));
+    picker.replaceChildren(
+      new Option('Your terminal', ''),
+      ...list.map((t) => new Option(`${t.owner.name}'s terminal`, t.termId)),
+    );
+    syncPicker();
   }
 
   // One Watch tab per teammate terminal; opening it again just selects the tab.
@@ -339,7 +429,10 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
       b.setAttribute('aria-selected', on);
       b.tabIndex = on ? 0 : -1;
     }
-    for (const v of panel.querySelectorAll('.run-view')) v.hidden = v.id !== `run-view-${name}`;
+    for (const v of viewsEl.querySelectorAll(':scope > .run-view')) v.hidden = v.id !== `run-view-${name}`;
+    actsOutput.hidden = name !== 'output';
+    actsTerm.hidden = name !== 'terminal';
+    syncPicker();
     if (name === 'output') ensureOut();
     if (name === 'terminal') refreshShared();
     if (name === 'terminal' && !pty) {
@@ -370,23 +463,33 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     select(list[j].dataset.tab);
   });
 
-  // ---------- Visibility, height ----------
+  // ---------- Visibility, height, maximize ----------
   function toggle(open = panel.hidden) {
     panel.hidden = !open;
     if (open) { select(view); refresh(); refreshShared(); }
   }
+  const show = (name) => { if (panel.hidden) toggle(true); select(name); };
 
   const clampH = (h) => {
-    const H = host.clientHeight;
-    return Math.round(Math.min(Math.max(h, MIN_H), H > 0 ? H * 0.7 : Infinity));
+    const H = main.clientHeight;
+    return Math.round(Math.min(Math.max(h, MIN_H), H > 0 ? H * MAX_FRAC : Infinity));
   };
   const setH = (h) => {
     const v = clampH(h);
-    panel.style.height = `${v}px`;
+    main.style.setProperty('--panel-h', `${v}px`); // .bottom-panel reads it
     handle.setAttribute('aria-valuenow', v);
     return v;
   };
-  let height = setH(Number(localStorage.getItem(HEIGHT_KEY)) || 260);
+  let height = setH(Number(localStorage.getItem(HEIGHT_KEY)) || DEFAULT_H);
+
+  function setMax(on) {
+    maximized = on;
+    panel.classList.toggle('maximized', on);
+    maxBtn.innerHTML = icon(on ? 'chevron-down' : 'chevron-up', 14);
+    const label = on ? 'Restore Panel Size' : 'Maximize Panel Size';
+    maxBtn.title = label;
+    maxBtn.setAttribute('aria-label', label);
+  }
 
   handle.addEventListener('pointerdown', (e) => {
     e.preventDefault();
@@ -415,13 +518,14 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     localStorage.setItem(HEIGHT_KEY, height);
   });
 
-  const hostRo = new ResizeObserver(() => { height = setH(height); });
-  hostRo.observe(host);
+  const mainRo = new ResizeObserver(() => { height = setH(height); });
+  mainRo.observe(main);
 
   // ---------- Controls ----------
   runBtn.addEventListener('click', () => (running ? stop() : run()));
   $('[data-act=preview]').addEventListener('click', () => onPreview?.());
   $('[data-act=close]').addEventListener('click', () => toggle(false));
+  maxBtn.addEventListener('click', () => setMax(!maximized));
   argsEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); run(); } });
 
   // ---------- Realtime ----------
@@ -456,21 +560,28 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   ];
 
   setRunning(false);
+  renderProblems();
 
   return {
     run,
     stop,
     toggle,
+    show,
+    newTerminal,
     refresh,
+    debugHost: dbgHost, // the Debug Console tab; the preview mounts its console here
+    toggleTerminal() { if (!panel.hidden && view === 'terminal') toggle(false); else show('terminal'); },
     dispose() {
       offs.forEach((off) => off());
-      hostRo.disconnect();
+      mainRo.disconnect();
       if (runId) request({ t: 'run.kill', runId }).catch(() => {});
       if (termId) request({ t: 'term.close', termId }).catch(() => {});
       for (const id of [...watches.keys()]) closeWatchTab(id);
       out?.dispose();
       pty?.dispose();
-      panel.remove();
+      panel.classList.remove('run-panel', 'maximized');
+      panel.innerHTML = '';
+      panel.hidden = true;
     },
   };
 }

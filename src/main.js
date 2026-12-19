@@ -10,6 +10,7 @@ import { createChatStore } from './chat/store.js';
 import { mountChatSidebar } from './chat/sidebar.js';
 import { mountChannelView } from './chat/messages.js';
 import { mountThread } from './chat/thread.js';
+import { registerCommands } from './shell/commands.js';
 import { mountRunPanel } from './run/run-panel.js';
 import { mountPreview } from './run/preview.js';
 import { renderAiThread } from './ai/panel.js';
@@ -292,7 +293,7 @@ function ensureHistory() {
 // Opens a file at a line and column (run problems, preview console links).
 async function openLocation(file, line, column) { await openFile(file); ed?.reveal(line, column); }
 function ensureRunPanel() {
-  runPanel ??= mountRunPanel($('#editor-col'), {
+  runPanel ??= mountRunPanel($('#panel'), {
     getProjectId: () => S.project,
     getActivePath: () => S.active,
     onOpenLocation: openLocation,
@@ -306,7 +307,9 @@ let preview = null;
 function openPreview() {
   if (!P) return;
   S.pane = 'preview';
-  if (!preview) preview = mountPreview($('#m-prev'), { projectId: P.id, doc: P.proj.doc, onOpenLocation: openLocation });
+  const run = ensureRunPanel();
+  if (!preview) preview = mountPreview($('#m-prev'), { projectId: P.id, doc: P.proj.doc, onOpenLocation: openLocation, consoleHost: run.debugHost });
+  run.show('debug'); // the preview's console lives in the Debug Console tab
   if (S.model === 'off') setModel('split'); else showPane();
   if (location.hash !== '#code') location.hash = 'code';
 }
@@ -315,6 +318,15 @@ function showPane() {
   $('#m-prev').hidden = S.pane !== 'preview';
   if (S.pane === '3d') ensureModeler().then((m) => { m.pause(false); m.resize(); }); else M?.pause(true);
 }
+// Panel and preview commands (src/shell/commands.js): menu bar, keys and palette read them from there.
+registerCommands([
+  { id: 'workbench.action.togglePanel', title: 'View: Toggle Panel', category: 'View', keys: 'Ctrl+J', when: () => !!P, run: () => ensureRunPanel().toggle() },
+  { id: 'workbench.action.terminal.toggleTerminal', title: 'Terminal: Toggle Terminal', category: 'Terminal', keys: 'Ctrl+`', when: () => !!P, run: () => ensureRunPanel().toggleTerminal() },
+  { id: 'workbench.action.terminal.new', title: 'Terminal: Create New Terminal', category: 'Terminal', keys: 'Ctrl+Shift+`', when: () => !!P, run: () => ensureRunPanel().newTerminal() },
+  { id: 'workbench.actions.view.problems', title: 'View: Show Problems', category: 'View', keys: 'Ctrl+Shift+M', when: () => !!P, run: () => ensureRunPanel().show('problems') },
+  { id: 'kiln.run', title: 'Run: Start Running', category: 'Run', keys: 'F5', when: () => !!P, run: () => ensureRunPanel().run() },
+  { id: 'kiln.preview.open', title: 'Kiln: Open Preview', category: 'Kiln', when: () => !!P, run: () => openPreview() },
+]);
 
 // ---------- 3D modeler (group 4) ----------
 const PRIMS = [['cube', 'box'], ['sphere', 'circle'], ['cylinder', 'cylinder'], ['cone', 'cone'], ['plane', 'square'], ['torus', 'torus']];
