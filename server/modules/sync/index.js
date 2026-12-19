@@ -16,7 +16,7 @@ const NAME_RE = /^(project|scene):[A-Za-z0-9_-]{1,64}$/;
 const MAX_MSG = 2 * 1024 * 1024;
 const RATE = { windowMs: 1000, max: 100 }; // Yjs and awareness frames per socket per second (awareness bursts are normal)
 const AWARENESS_FLUSH_MS = 50; // awareness changes in one window go to each client as one frame
-const MAX_DOC_TEXT = 50 * 1024 * 1024; // file text per project doc (UTF-16 units of content, plus update bytes checked before apply)
+const MAX_DOC_TEXT = 50 * 1024 * 1024; // stored state bytes per doc (encodeStateAsUpdate), enforced in applyEdit
 const SAVE_DEBOUNCE_MS = 500;
 const SAVE_MAX_WAIT_MS = 5000; // under constant editing, at most one save per 5 s per doc
 const HOLD_MS = 60_000; // getDoc keeps a doc in memory this long
@@ -36,8 +36,98 @@ const checkPath = (path) => {
 const validPath = (p) => { try { checkPath(p); return true; } catch { return false; } };
 // Keys of `files` that an update adds. Only an item with no origin carries its key on the wire, and a key is
 // first added with no origin, so checking these covers every new key (overwrites reuse a key checked when added).
-const addsBadFileKey = (update) => Y.decodeUpdate(update).structs.some((s) => s.parent === 'files' && s.parentSub != null && !validPath(s.parentSub));
+const addsBadFileKey = (structs) => structs.some((s) => s.parent === 'files' && s.parentSub != null && !validPath(s.parentSub));
 const MAX_FILES = 2000; // same as GitHub import and Run
+
+// Index of the first struct that ends after clock (structs are sorted by clock and do not overlap).
+const lowerBound = (structs, clock) => {
+  let lo = 0; let hi = structs.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; const s = structs[mid]; if (s.id.clock + s.length <= clock) lo = mid + 1; else hi = mid; }
+  return lo;
+};
+const structAt = (structs, clock) => { if (!structs) return null; const s = structs[lowerBound(structs, clock)]; return s && s.id.clock <= clock ? s : null; };
+
+// Upper bound on the bytes an update adds to the stored state (encodeStateAsUpdate length). The update's own bytes
+// hold its items and delete set. Integrating a struct can split one existing item (an origin or rightOrigin inside it,
+// one extra item header of at most ~32 bytes) and start a client run (one run header of at most ~16 bytes); a delete
+// range can split two items. Checked by the fuzz test in sync.test.js.
+const STRUCT_ALLOWANCE = 80;
+const RANGE_ALLOWANCE = 64;
+export function growthOf(update, dec) {
+  let ranges = 0;
+  for (const r of dec.ds.clients.values()) ranges += r.length;
+  return update.byteLength + STRUCT_ALLOWANCE * dec.structs.length + RANGE_ALLOWANCE * ranges;
+}
+
+// Lower bound on the bytes a delete set frees: GC keeps a deleted text item as its length, so its utf8 bytes go.
+// Only ContentString items count, each once (ranges may overlap), and the walk stops after WALK_BUDGET items:
+// the rest is simply not credited, and the exact measure in applyEdit covers it.
+const WALK_BUDGET = 10_000;
+export function freedBytes(doc, ds) {
+  if (!doc.gc) return 0;
+  let freed = 0; let budget = WALK_BUDGET;
+  for (const [client, ranges] of ds.clients) {
+    const structs = doc.store.clients.get(client);
+    if (!structs) continue;
+    ranges.sort((a, b) => a.clock - b.clock);
+    let done = 0;
+    for (const { clock, len } of ranges) {
+      const from = Math.max(clock, done); const end = clock + len;
+      if (from >= end) continue;
+      done = end;
+      for (let i = lowerBound(structs, from); i < structs.length && structs[i].id.clock < end; i++) {
+        if (--budget < 0) return freed;
+        const s = structs[i];
+        if (!(s instanceof Y.Item) || s.deleted || s.keep || !(s.content instanceof Y.ContentString)) continue;
+        const a = Math.max(from, s.id.clock) - s.id.clock; const b = Math.min(end, s.id.clock + s.length) - s.id.clock;
+        if (b > a) freed += Buffer.byteLength(s.content.str.slice(a, b));
+      }
+    }
+  }
+  return freed;
+}
+
+// Items Yjs holds back in store.pendingStructs (a V2 update) until a missing clock or origin arrives.
+export const pendingItemCount = (doc) => (doc.store.pendingStructs ? Y.decodeUpdateV2(doc.store.pendingStructs.update).structs.filter((s) => s instanceof Y.Item).length : 0);
+// How many items of an update are still pending after it was applied (their start clock is not in the store).
+export const unintegrated = (doc, structs) => structs.reduce((n, s) => n + (s instanceof Y.Item && !structAt(doc.store.clients.get(s.id.client), s.id.clock) ? 1 : 0), 0);
+
+// Upper bound on how many keys of the `files` map an update makes live. A new key carries its name on the wire
+// (origin-less item); an overwrite or re-add does not, so its origin is followed to the item that holds the key.
+// An origin not in the doc yet counts as one key. Pending items that unlock later are counted by room.pendingItems.
+export function newFileKeys(doc, files, structs) {
+  const local = new Map(); // client -> this update's structs, sorted by clock
+  for (const s of structs) { const a = local.get(s.id.client); if (a) a.push(s); else local.set(s.id.client, [s]); }
+  for (const a of local.values()) a.sort((x, y) => x.id.clock - y.id.clock);
+  const memo = new Map(); // struct -> key, null (not a file entry) or undefined (unknown)
+  const keyOf = (first) => {
+    const chain = [];
+    let s = first; let key;
+    for (;;) {
+      if (memo.has(s)) { key = memo.get(s); break; }
+      if (!(s instanceof Y.Item)) { key = null; break; }
+      if (s.parent !== null) { key = s.parent === 'files' ? s.parentSub : null; break; }
+      if (!s.origin) { key = null; break; }
+      memo.set(s, undefined); chain.push(s); // set first: a cycle inside the update stays unknown
+      const o = s.origin;
+      const inUpdate = structAt(local.get(o.client), o.clock);
+      if (inUpdate) { s = inUpdate; continue; }
+      const inDoc = structAt(doc.store.clients.get(o.client), o.clock);
+      if (!inDoc) { key = undefined; break; }
+      key = inDoc instanceof Y.Item && inDoc.parent === files ? inDoc.parentSub : null;
+      break;
+    }
+    for (const c of chain) memo.set(c, key);
+    return key;
+  };
+  const keys = new Set(); let unknown = 0;
+  for (const s of structs) {
+    const k = keyOf(s);
+    if (k === undefined) unknown++;
+    else if (k !== null && !files.has(k)) keys.add(k);
+  }
+  return keys.size + unknown;
+}
 // Legacy project docs can hold keys the sandbox refuses. Rebuild from the valid files only: the deleted items are gone,
 // so no later update can point at them to re-add a bad key.
 function rebuildWithoutBadKeys(doc) {
@@ -81,7 +171,7 @@ export default {
       try {
         const state = Y.encodeStateAsUpdate(room.doc);
         db.prepare(UPSERT).run(room.name, state, Date.now());
-        room.bytes = state.byteLength;
+        room.bytes = state.byteLength; room.exact = true;
         room.dirtySince = null;
         return true;
       } catch (e) { ctx.log('error', e); return false; }
@@ -133,7 +223,8 @@ export default {
           if (repaired) doc = repaired;
           const awareness = new awarenessProtocol.Awareness(doc);
           awareness.setLocalState(null); // the server holds no presence of its own
-          const room = { name, doc, bytes: Y.encodeStateAsUpdate(doc).byteLength, awareness, conns: new Set(), dirtySince: null, saveTimer: null, unloadTimer: null, holdUntil: 0, awarePending: new Set(), awareTimer: null };
+          // bytes bounds the stored state from above; exact says it equals the state's size (see applyEdit).
+          const room = { name, doc, bytes: Y.encodeStateAsUpdate(doc).byteLength, exact: true, applying: false, pendingItems: pendingItemCount(doc), awareness, conns: new Set(), dirtySince: null, saveTimer: null, unloadTimer: null, holdUntil: 0, awarePending: new Set(), awareTimer: null };
           // Relay awareness changes; a connection that changed a client's state owns it until it closes.
           awareness.on('update', ({ added, updated, removed }, origin) => {
             if (origin?.controlled) {
@@ -144,7 +235,8 @@ export default {
             room.awareTimer ??= setTimeout(() => flushAwareness(room), AWARENESS_FLUSH_MS);
           });
           doc.on('update', (update, origin) => {
-            room.bytes += update.byteLength;
+            // Client updates are charged in applyEdit (it also sees pending structs, which emit no update event).
+            if (!room.applying) { room.bytes += growthOf(update, Y.decodeUpdate(update)); room.exact = false; }
             const msg = frame(MSG_SYNC, (e) => syncProtocol.writeUpdate(e, update));
             for (const c of room.conns) if (c !== origin) send(c, msg);
             markDirty(room);
@@ -183,25 +275,28 @@ export default {
     }
 
     // Editors' updates are checked before they are applied, so a refused update is never stored or relayed.
+    // The stored state is never measured per edit: room.bytes is an upper bound on it (growthOf adds, freedBytes
+    // subtracts only what GC surely frees), so an update is accepted while the bound stays under the cap. Only when the
+    // bound says the cap may be crossed is the state measured once (room.exact), and the update is refused if the exact
+    // size plus its growth still crosses. So a delete on a full doc is allowed when it frees the bytes it adds, and
+    // a delete that only adds range overhead is refused, as it would grow the stored state past the cap.
     function applyEdit(room, conn, update) {
       if (conn.refused) return;
-      // The last snapshot plus subsequent updates bounds all roots, including scenes.
-      // Near a limit, evaluate on a disposable copy so deletes can still shrink a full doc.
+      const dec = Y.decodeUpdate(update);
+      const refuse = () => { conn.refused = true; return conn.ws.close(1009, 'Document size or file count exceeded'); };
       const files = room.name.startsWith('project:') ? room.doc.getMap('files') : null;
-      if (room.bytes + update.byteLength > lim.maxDocText ||
-          (files && files.size + Y.decodeUpdate(update).structs.length > MAX_FILES)) {
-        const trial = new Y.Doc();
-        try {
-          Y.applyUpdate(trial, Y.encodeStateAsUpdate(room.doc));
-          Y.applyUpdate(trial, update);
-          if ((files && trial.getMap('files').size > MAX_FILES) || Y.encodeStateAsUpdate(trial).byteLength > lim.maxDocText) {
-            conn.refused = true;
-            return conn.ws.close(1009, 'Document size or file count exceeded');
-          }
-        } finally { trial.destroy(); }
+      // pendingItems: an update can unlock items that arrived earlier, so they count too (an upper bound while any are pending).
+      if (files && files.size + newFileKeys(room.doc, files, dec.structs) + room.pendingItems > MAX_FILES) return refuse();
+      const delta = growthOf(update, dec) - freedBytes(room.doc, dec.ds);
+      if (room.bytes + delta > lim.maxDocText) {
+        if (!room.exact) { room.bytes = Y.encodeStateAsUpdate(room.doc).byteLength; room.exact = true; }
+        if (room.bytes + delta > lim.maxDocText) return refuse();
       }
-      if (addsBadFileKey(update)) { conn.refused = true; return conn.ws.close(1003, 'Invalid file path'); }
-      Y.applyUpdate(room.doc, update, conn);
+      if (addsBadFileKey(dec.structs)) { conn.refused = true; return conn.ws.close(1003, 'Invalid file path'); }
+      room.bytes += delta; room.exact = false;
+      room.applying = true; // the doc 'update' listener would charge this update a second time
+      try { Y.applyUpdate(room.doc, update, conn); } finally { room.applying = false; }
+      if (files) room.pendingItems = room.doc.store.pendingStructs ? room.pendingItems + unintegrated(room.doc, dec.structs) : 0;
     }
 
     // Sync step 1 is answered for everyone; viewers' step 2 and updates are dropped, never applied or relayed.
