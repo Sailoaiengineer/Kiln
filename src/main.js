@@ -1,4 +1,6 @@
 import './style.css';
+import '@vscode/codicons/dist/codicon.css';
+import './icons.css';
 import './theme.js';
 import { icon } from './icons.js';
 import { languageForPath } from './languages/registry.js';
