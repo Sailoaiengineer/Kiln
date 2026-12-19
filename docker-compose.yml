@@ -36,6 +36,10 @@ services:
       # Required. 64 hex characters, e.g. `openssl rand -hex 32`. Encrypts every saved provider API key.
       KILN_SECRET_KEY: ${KILN_SECRET_KEY:?set KILN_SECRET_KEY in .env (openssl rand -hex 32)}
       KILN_PUBLIC_URL: ${KILN_PUBLIC_URL:?set KILN_PUBLIC_URL to the public https address, e.g. https://kiln.example.com}
+      # Verification and password-reset mail through Resend (docs/DEPLOY.md). KILN_MAIL_FROM must be a sender Resend has verified.
+      KILN_MAIL_TRANSPORT: ${KILN_MAIL_TRANSPORT:-resend}
+      KILN_RESEND_API_KEY: ${KILN_RESEND_API_KEY:-}
+      KILN_MAIL_FROM: ${KILN_MAIL_FROM:-}
       # Set to 1 only when exactly one reverse proxy (see docs/DEPLOY.md) sits in front of Kiln.
       KILN_TRUST_PROXY: ${KILN_TRUST_PROXY:-0}
       # Optional --runtime for run containers (runsc, sysbox-runc). Empty means the daemon's default runtime.

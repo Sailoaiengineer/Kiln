@@ -412,3 +412,58 @@ test('an OAuth-only account sets its first password without a current one; after
   assert.equal((await t.api('POST', '/api/auth/password', { current: 'wrong-wrong', next: 'another-pass-7' }, token)).status, 403);
   assert.equal((await t.api('POST', '/api/auth/login', { email: 'pwless@example.com', password: NEW_PW })).status, 200, 'the new password signs in by email');
 }));
+
+// Signs an account up and verifies its address through the mailed link, as a user would.
+async function signupVerified(t, e, password) {
+  const { user } = (await signup(t, e, password)).data;
+  const link = t.app.ctx.services.mailer.outbox.at(-1).text.match(/#verify=([\w-]+)/)[1];
+  assert.equal((await t.api('POST', '/api/auth/verify', { token: link })).status, 200);
+  return user;
+}
+
+test('an OAuth-created account reports a verified email', () => withApp(OAUTH, async (t) => {
+  t.app.ctx.fetch = providerFetch({
+    'https://github.com/login/oauth/access_token': () => ({ access_token: 'gho_ver' }),
+    'https://api.github.com/user': () => ({ id: 606, login: 'ver', name: 'Ver' }),
+    'https://api.github.com/user/emails': () => [{ email: 'ver@example.com', primary: true, verified: true }],
+  });
+  const s = await oauthStart(t.base, 'github');
+  const loc = await oauthCallback(t.base, 'github', { code: 'c', state: s.state }, s.cookie);
+  const token = new URLSearchParams(loc.hash.slice(1)).get('auth');
+  assert.equal((await t.api('GET', '/api/auth/me', undefined, token)).data.user.emailVerified, true);
+}));
+
+test('a verified password account links to a provider-verified email of the same address and keeps its password', () => withApp(OAUTH, async (t) => {
+  const { base, app } = t;
+  const e = 'linked.owner@corp.test';
+  const owner = await signupVerified(t, e, 'owner-pw-1');
+  app.ctx.fetch = providerFetch({
+    'https://github.com/login/oauth/access_token': () => ({ access_token: 'gho_owner' }),
+    'https://api.github.com/user': () => ({ id: 31337, login: 'owner', name: 'Owner' }),
+    'https://api.github.com/user/emails': () => [{ email: e, primary: true, verified: true }],
+  });
+  const s = await oauthStart(base, 'github');
+  const loc = await oauthCallback(base, 'github', { code: 'c', state: s.state }, s.cookie);
+  const token = new URLSearchParams(loc.hash.slice(1)).get('auth');
+  assert.ok(token, loc.href);
+  const me = await t.api('GET', '/api/auth/me', undefined, token);
+  assert.equal(me.data.user.id, owner.id, 'the sign-in is the existing account');
+  assert.equal(me.data.user.hasPassword, true);
+  assert.equal((await t.api('POST', '/api/auth/login', { email: e, password: 'owner-pw-1' })).data.user.id, owner.id, 'the password still works');
+  assert.equal(app.ctx.db.prepare('SELECT COUNT(*) AS n FROM oauth_identities WHERE user_id = ?').get(owner.id).n, 1);
+}));
+
+test('a verified password account is refused when the provider did not verify the email', () => withApp(OAUTH, async (t) => {
+  const { base, app } = t;
+  const e = 'unverified.provider@corp.test';
+  await signupVerified(t, e, 'owner-pw-2');
+  app.ctx.fetch = providerFetch({
+    'https://oauth2.googleapis.com/token': () => ({ access_token: 'ya29.unv' }),
+    'https://openidconnect.googleapis.com/v1/userinfo': () => ({ sub: 'g-unv', email: e, email_verified: false, name: 'X' }),
+  });
+  const s = await oauthStart(base, 'google');
+  const loc = await oauthCallback(base, 'google', { code: 'c', state: s.state }, s.cookie);
+  assert.equal(loc.hash, '#auth-error=email_unverified');
+  assert.equal(new URLSearchParams(loc.hash.slice(1)).get('auth'), null);
+  assert.equal(app.ctx.db.prepare('SELECT COUNT(*) AS n FROM oauth_identities').get().n, 0, 'no identity is recorded');
+}));

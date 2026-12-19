@@ -66,13 +66,16 @@ Put these in `.env` next to `docker-compose.yml`. `chmod 600 .env`, and never co
 | Variable | Required | What it does |
 | --- | --- | --- |
 | `KILN_SECRET_KEY` | **yes** | 64 hex characters, e.g. `openssl rand -hex 32`. Encrypts every saved provider API key. The server refuses to start without it. Back it up separately from the database. |
-| `KILN_PUBLIC_URL` | **yes** | The public address users open, e.g. `https://kiln.example.com`. Used in invite links and OAuth redirects. |
+| `KILN_PUBLIC_URL` | **yes** | The public address users open, e.g. `https://kiln.example.com`. Used in invite links, OAuth redirects and email links. |
 | `DOCKER_GID` | **yes** | Host docker group id, see step 3 above. |
 | `KILN_TRUST_PROXY` | recommended | `1` when exactly one reverse proxy that appends to `X-Forwarded-For` sits in front of Kiln. Without it, rate limits see the proxy's address for every user. Leave it unset with no proxy. |
 | `KILN_DOCKER_RUNTIME` | no | `--runtime` for run containers, e.g. `runsc`. Empty means the daemon's default. |
 | `KILN_MAX_MEMBERS` | no | Members per project (default 50). |
 | `KILN_RATE_IP_PER_MIN`, `KILN_RATE_USER_PER_MIN`, `KILN_RATE_WRITES_PER_MIN` | no | Request limits (600, 600 and 240 per minute by default). |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | no | Turn on OAuth sign-in. |
+| `KILN_MAIL_TRANSPORT` | no | `resend` (the default in production) or `console`. `console` (the default elsewhere) writes each mail, links included, to the log and sends nothing. Production with `console` logs a warning at startup. |
+| `KILN_RESEND_API_KEY` | with `resend` | Resend API key. The server refuses to start with `resend` and no key. |
+| `KILN_MAIL_FROM` | with `resend` | Sender, e.g. `Kiln <no-reply@kiln.example.com>`, from a domain verified in Resend. The default `Kiln <no-reply@localhost>` is not a verified sender, so set this. |
 
 The container already sets `NODE_ENV=production`, `KILN_SANDBOX=docker`, `KILN_DATA=/var/lib/kiln` and
 `KILN_DB=/var/lib/kiln/kiln.db`. Do not change `KILN_SANDBOX` to `process` in production: the process driver has no

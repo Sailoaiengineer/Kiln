@@ -7,6 +7,7 @@ import { createSession, newId, revokeSession, sha256 } from '../../lib/access.js
 import { tx } from '../../lib/db.js';
 import { createLimiter } from '../../lib/ratelimit.js';
 import { mountOAuth, providerConfigured } from './oauth.js';
+import { mountEmail } from './email.js';
 
 const scryptAsync = promisify(scrypt);
 const SCRYPT = { N: 16384, r: 8, p: 1 };
@@ -64,6 +65,17 @@ export default {
       created_at INTEGER NOT NULL,
       PRIMARY KEY (provider, subject)
     );`,
+  }, {
+    id: 'auth-002',
+    sql: `ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0;
+      -- Accounts without a password were created by OAuth, and the provider verified their email.
+      UPDATE users SET email_verified = 1 WHERE password_hash IS NULL;
+      CREATE TABLE auth_tokens (
+        token_hash TEXT PRIMARY KEY,    -- sha256 of the emailed token; the raw token is never stored
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('verify', 'reset')),
+        expires_at INTEGER NOT NULL
+      );`,
   }],
   init(ctx) {
     const { db, router, config } = ctx;
@@ -72,9 +84,16 @@ export default {
     // Handlers call through this object, so a test can wrap verifyPassword and see every check.
     const services = {
       hashPassword, verifyPassword,
-      close: () => { emailFailures.close(); passwordFailures.close(); },
+      close: () => { emailFailures.close(); passwordFailures.close(); mailFlows.close(); },
     };
     ctx.services.auth = services;
+
+    // The signed-in user as the client sees it. /me and /verify answer with this same shape.
+    const meOf = (id) => {
+      const r = db.prepare('SELECT id, email, name, title, color, password_hash, email_verified FROM users WHERE id = ?').get(id);
+      return { id: r.id, email: r.email, name: r.name, title: r.title, color: r.color, hasPassword: !!r.password_hash, emailVerified: !!r.email_verified };
+    };
+    const mailFlows = mountEmail(ctx, { hashPassword, meOf });
 
     const insertUser = ({ email, name, passwordHash }) => {
       const user = { id: newId('u_'), email, name, title: '', color: PALETTE[randomInt(PALETTE.length)] };
@@ -88,15 +107,16 @@ export default {
       return user;
     };
     // OAuth sign-in. A stored identity (provider + the provider's account id) always resolves to its account.
-    // A new verified email links only to an OAuth-only account. Signup never verifies email, so a password account with
-    // that address may belong to someone else: it is never linked, and null is returned (the caller refuses the sign-in).
+    // A provider-verified email links to an OAuth-only account, or to a password account whose own email is verified.
+    // An unverified password account may belong to a stranger, so it is never linked: null is returned and the caller refuses.
     const findOrCreateUser = ({ provider, subject, email, name }) => tx(db, () => {
       const linked = db.prepare(`SELECT ${USER_COLS} FROM oauth_identities i JOIN users u ON u.id = i.user_id
         WHERE i.provider = ? AND i.subject = ?`).get(provider, subject);
       if (linked) return linked;
-      const row = db.prepare(`SELECT ${USER_COLS}, password_hash FROM users WHERE email = ?`).get(email);
-      if (row?.password_hash) return null;
+      const row = db.prepare(`SELECT ${USER_COLS}, password_hash, email_verified FROM users WHERE email = ?`).get(email);
+      if (row?.password_hash && !row.email_verified) return null;
       const user = row ?? insertUser({ email, name, passwordHash: null });
+      db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(user.id);
       db.prepare('INSERT INTO oauth_identities (provider, subject, user_id, created_at) VALUES (?,?,?,?)').run(provider, subject, user.id, Date.now());
       return user;
     });
@@ -107,6 +127,7 @@ export default {
       const name = str(trim(body.name), 'name', { max: 80 });
       const password = str(body.password, 'password', { min: 10, max: 200 });
       const user = insertUser({ email, name, passwordHash: await hashPassword(password) });
+      mailFlows.sendVerification(user);
       return { token: createSession(db, user.id), user };
     }, { public: true, limit: SIGNUP_IP });
 
@@ -128,7 +149,7 @@ export default {
       return { ok: true };
     });
 
-    router.get('/api/auth/me', ({ user }) => ({ user: { ...user, hasPassword: !!db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id)?.password_hash } }));
+    router.get('/api/auth/me', ({ user }) => ({ user: meOf(user.id) }));
 
     router.patch('/api/auth/me', ({ body, user }) => {
       const name = body.name === undefined ? null : str(trim(body.name), 'name', { max: 80 });
