@@ -35,7 +35,7 @@ export function sizeChange(size, prevSize) {
 }
 
 // Edits carry no tag: only the versions that record a restore, delete or import are worth naming.
-const REASON = { restore: 'Before restore', delete: 'Before delete', import: 'Imported' };
+const REASON = { restore: 'Restore', delete: 'Deleted', import: 'Imported' }; // restore marks both the saved state before a restore and the restored content
 export const reasonLabel = (reason) => REASON[reason] ?? null;
 
 // Viewers read history and diffs; restoring needs Editor or above.

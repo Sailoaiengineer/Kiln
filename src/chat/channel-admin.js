@@ -11,7 +11,7 @@ const SLUG = /^[a-z0-9][a-z0-9-]{0,31}$/; // same rule as the create form in sid
 // finds this menu through toggle(), isOpen() and the data-act="ch-menu" attribute.
 export function mountChannelMenu(host, store, { users = {}, meId, getRole = () => undefined } = {}) {
   const pop = document.createElement('div');
-  pop.className = 'ch-pop';
+  pop.className = 'ch-settings';
   pop.hidden = true;
   pop.setAttribute('role', 'dialog');
   pop.setAttribute('aria-label', 'Channel settings');

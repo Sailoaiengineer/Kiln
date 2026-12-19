@@ -54,8 +54,8 @@ test('sizeChange: the oldest version has nothing to compare with, so it shows it
 });
 
 test('reasonLabel: names restore, delete and import; edits carry no tag', () => {
-  assert.equal(reasonLabel('restore'), 'Before restore');
-  assert.equal(reasonLabel('delete'), 'Before delete');
+  assert.equal(reasonLabel('restore'), 'Restore');
+  assert.equal(reasonLabel('delete'), 'Deleted');
   assert.equal(reasonLabel('import'), 'Imported');
   assert.equal(reasonLabel('edit'), null);
   assert.equal(reasonLabel('something-new'), null);
