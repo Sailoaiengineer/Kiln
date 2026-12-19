@@ -62,6 +62,8 @@ export default {
     const rooms = new Map(); // name -> { name, doc, awareness, conns, dirtySince, saveTimer, unloadTimer, holdUntil }
     const loading = new Map(); // name -> load promise, so concurrent first loads share one
     const listeners = new Map(); // name -> Set<fn(update, origin)>
+    const docHooks = { load: new Set(), unload: new Set() }; // fn(name, doc), before a doc is destroyed (history flushes here)
+    const runHooks = (set, name, doc) => { for (const fn of set) { try { fn(name, doc); } catch (e) { ctx.log('error', e); } } };
     const conns = new Set();
     const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MSG });
     const heartbeat = createHeartbeat({ pingMs: lim.pingMs });
@@ -107,6 +109,7 @@ export default {
 
     function unload(room) {
       if (!persist(room)) { room.unloadTimer = setTimeout(() => scheduleUnload(room), RETRY_MS); return; }
+      runHooks(docHooks.unload, room.name, room.doc);
       rooms.delete(room.name); clearTimeout(room.awareTimer); room.awareness.destroy(); room.doc.destroy();
     }
 
@@ -150,6 +153,7 @@ export default {
             }
           });
           rooms.set(name, room);
+          runHooks(docHooks.load, name, doc);
           if (repaired) markDirty(room);
           return room;
         })().finally(() => loading.delete(name)));
@@ -281,6 +285,8 @@ export default {
         listeners.get(name).add(fn);
         return () => listeners.get(name)?.delete(fn);
       },
+      onDocLoad(fn) { docHooks.load.add(fn); },
+      onDocUnload(fn) { docHooks.unload.add(fn); },
       disconnectUser(projectId, userId) {
         for (const c of [...conns]) if (c.projectId === projectId && c.user.id === userId) c.ws.close(4403, 'Removed from project');
       },
@@ -292,6 +298,7 @@ export default {
       conns.clear();
       for (const room of rooms.values()) {
         persist(room); clearTimeout(room.unloadTimer); clearTimeout(room.awareTimer);
+        runHooks(docHooks.unload, room.name, room.doc);
         room.awareness.destroy(); room.doc.destroy();
       }
       rooms.clear();

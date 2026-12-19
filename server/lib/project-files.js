@@ -1,6 +1,6 @@
 // Keep the original map entry alive across renames. Y.Text operations from
 // peers that still know the old path then merge into the same shared object.
-function legal(path) {
+export function legal(path) {
   return typeof path === 'string' && path.length <= 256 && !/[\\\0]/.test(path) &&
     path.split('/').every(p => p && p !== '.' && p !== '..');
 }
