@@ -118,6 +118,10 @@ Desktop app in dev: `npm run build && (cd desktop && npm install) && npm run des
 - **v4 (this):** complete team channels, shared two-way terminals, version history, email verification and password reset, Gemini/Mistral/Ollama providers, preview debugging.
 - **Next:** voice calls, NVIDIA and Cursor providers, terminal width sync, signed Mac and Windows installers.
 
+## Credits
+
+- Icons: [Codicons](https://github.com/microsoft/vscode-codicons) by Microsoft, CC BY 4.0. Lucide icons, ISC. Kiln is not affiliated with Microsoft. See [NOTICE](NOTICE).
+
 ## License
 
 [MIT](LICENSE)

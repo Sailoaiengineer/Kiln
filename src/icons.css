@@ -1,0 +1,2 @@
+/* Codicons render as font glyphs: size and align them like the old inline SVGs. */
+.ic.codicon { display: inline-block; line-height: 1; vertical-align: middle; flex: none; width: 1em; height: 1em; text-align: center; }
