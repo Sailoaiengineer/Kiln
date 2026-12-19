@@ -382,18 +382,23 @@ test('at most perPath versions are kept for a path, the newest ones', async () =
   } finally { await t.close(); }
 });
 
-test('versions older than 30 days are dropped, and the content budget drops the oldest first', async () => {
+test('versions older than 30 days are dropped (except the newest of a live path), and the content budget drops the oldest first', async () => {
   const t = await boot({ history: { quietMs: 40, maxMs: 4000, budgetChars: 30 } });
   try {
     const { pid, owner, name } = setupProject(t.ctx);
     t.ctx.db.prepare('INSERT INTO history_versions (id, project_id, path, created_at, reason, size, content, authors) VALUES (?,?,?,?,?,?,?,?)')
-      .run('v_ancient', pid, 'old.txt', Date.now() - 31 * 86_400_000, 'edit', 3, 'old', '[]');
+      .run('v_ancient', pid, 'old.txt', Date.now() - 32 * 86_400_000, 'edit', 3, 'old', '[]');
+    t.ctx.db.prepare('INSERT INTO history_versions (id, project_id, path, created_at, reason, size, content, authors) VALUES (?,?,?,?,?,?,?,?)')
+      .run('v_ancient2', pid, 'old.txt', Date.now() - 31 * 86_400_000, 'edit', 3, 'olx', '[]');
+    t.ctx.db.prepare('INSERT INTO history_versions (id, project_id, path, created_at, reason, size, content, authors) VALUES (?,?,?,?,?,?,?,?)')
+      .run('v_gone', pid, 'gone.txt', Date.now() - 31 * 86_400_000, 'delete', 3, 'bye', '[]');
     const c = connectY(t.port, owner.token, name);
     await c.synced;
     setText(c, 'b.txt', 'x'.repeat(20));
     await until(async () => (await versionsOf(t, pid, owner.token, 'b.txt')).length === 1);
     await sleep(60);
-    assert.deepEqual(await versionsOf(t, pid, owner.token, 'old.txt'), []);
+    assert.deepEqual((await versionsOf(t, pid, owner.token, 'old.txt')).map((v) => v.id), ['v_ancient2'], 'the newest version of a path survives the age limit');
+    assert.equal(t.ctx.db.prepare('SELECT COUNT(*) AS n FROM history_versions WHERE path = ?').get('gone.txt').n, 0, 'a deleted file expires');
     setText(c, 'b.txt', 'y'.repeat(20));
     await sleep(60);
     await until(async () => {

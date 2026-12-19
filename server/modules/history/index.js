@@ -61,7 +61,10 @@ export default {
     const latestStmt = db.prepare('SELECT id, content, reason FROM history_versions WHERE project_id = ? AND path = ? ORDER BY created_at DESC, rowid DESC LIMIT 1');
     const insertStmt = db.prepare('INSERT INTO history_versions (id, project_id, path, created_at, reason, size, content, authors) VALUES (?,?,?,?,?,?,?,?)');
     const capStmt = db.prepare('DELETE FROM history_versions WHERE id IN (SELECT id FROM history_versions WHERE project_id = ? AND path = ? ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?)');
-    const ageStmt = db.prepare('DELETE FROM history_versions WHERE created_at < ?');
+    // The newest version of a live path is kept past the age limit, so an untouched file keeps a restore point;
+    // a deleted file's last version expires with the rest.
+    const ageStmt = db.prepare(`DELETE FROM history_versions WHERE created_at < ? AND (reason = 'delete' OR id != (SELECT h.id FROM history_versions h
+      WHERE h.project_id = history_versions.project_id AND h.path = history_versions.path ORDER BY h.created_at DESC, h.rowid DESC LIMIT 1))`);
     const sizeStmt = db.prepare('SELECT COALESCE(SUM(size), 0) AS n FROM history_versions WHERE project_id = ?');
     const oldestStmt = db.prepare('SELECT id, size FROM history_versions WHERE project_id = ? ORDER BY created_at, rowid LIMIT 100');
     const deleteStmt = db.prepare('DELETE FROM history_versions WHERE id = ?');
