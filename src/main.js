@@ -27,6 +27,7 @@ import { PROVIDERS, providerChoices, keyNeeded, modelLines } from './ai/model-ca
 import { renderScmPage } from './scm/scm-page.js';
 import { openImportDialog } from './scm/import-dialog.js';
 import { mountHistory } from './history/panel.js';
+import { registerCommands } from './shell/commands.js';
 import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink, noteAccount, loadAccount, noticeHtml, clearNotice } from './account/email.js';
 import { takeEmailLink } from './account/email-model.js';
 
@@ -286,6 +287,11 @@ function closeTab(p) {
 let runPanel = null;
 // File history drawer (src/history/panel.js): versions, diffs, restore and the deleted-files list.
 let historyPanel = null;
+// Command palette and keybinding entries for the two views (src/shell/commands.js).
+registerCommands([
+  { id: 'kiln.modeler.open', title: 'Kiln: Open 3D Modeler', category: 'View', run: () => { location.hash = 'modeler'; } },
+  { id: 'kiln.history.open', title: 'Kiln: Open Timeline / File History', category: 'View', when: () => !!P, run: () => { if (P) ensureHistory().open(S.active); } },
+]);
 function ensureHistory() {
   historyPanel ??= mountHistory($('#editor-col'), {
     projectId: () => S.project, role: () => ME().role, api: { get, post }, userOf,
@@ -328,40 +334,47 @@ const PRIMS = [['cube', 'box'], ['sphere', 'circle'], ['cylinder', 'cylinder'], 
 const SWATCHES = ['#F97316', '#FBBF24', '#E2E8F0', '#64748B', '#22C55E', '#60A5FA', '#A78BFA', '#F472B6', '#EF4444'];
 function modelerHtml() {
   return `
-  <div class="mtool" role="toolbar" aria-label="3D tools">
-    <button class="btn ghost" data-act="add-menu" aria-haspopup="menu">${icon('plus', 14)}<span class="lbl">Add</span></button>
-    <span class="sep"></span>
-    <div class="seg" id="tmode">
-      <button data-act="tmode" data-v="select" title="Select (Q)" aria-label="Select">${icon('mouse-pointer-2', 14)}</button>
-      <button data-act="tmode" data-v="translate" class="on" title="Move (W)" aria-label="Move">${icon('move', 14)}</button>
-      <button data-act="tmode" data-v="rotate" title="Rotate (E)" aria-label="Rotate">${icon('rotate-3d', 14)}</button>
-      <button data-act="tmode" data-v="scale" title="Scale (R)" aria-label="Scale">${icon('scaling', 14)}</button>
+  <div class="m-head" role="tablist" aria-label="Modeler">
+    <span class="tab on" role="tab" aria-selected="true">${icon('package', 14, 'faint')}<span>Scene</span></span>
+    <span class="grow"></span>
+    <div class="m-views">
+      <button class="icon-btn" data-act="mview" data-v="split" title="Split with code" aria-label="Split with code">${icon('columns-2', 15)}</button>
+      <button class="icon-btn" data-act="mview" data-v="full" title="Full screen" aria-label="Full screen">${icon('maximize-2', 15)}</button>
+      <button class="icon-btn" data-act="model-close" aria-label="Close 3D modeler" title="Close">${icon('x', 15)}</button>
     </div>
-    <button class="icon-btn" data-act="snap" title="Snap to grid" aria-label="Snap to grid" aria-pressed="false">${icon('magnet', 15)}</button>
-    <div class="seg"><button data-act="space" data-v="world" class="on">World</button><button data-act="space" data-v="local">Local</button></div>
-    <button class="icon-btn" data-act="m-more" aria-haspopup="menu" title="More 3D tools" aria-label="More 3D tools">${icon('ellipsis', 15)}</button>
+  </div>
+  <div class="mtool" role="toolbar" aria-label="3D tools">
+    <button class="tb-btn" data-act="add-menu" aria-haspopup="menu" title="Add primitive" aria-label="Add primitive">${icon('plus', 15)}<span class="chev">${icon('chevron-down', 10)}</span></button>
     <span class="sep"></span>
-    <button class="icon-btn" data-act="m-undo" id="m-undo" title="Undo your last change (Ctrl+Z)" aria-label="Undo" disabled>${icon('undo-2', 15)}</button>
-    <button class="icon-btn" data-act="m-redo" id="m-redo" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" disabled>${icon('redo-2', 15)}</button>
+    <div class="tb-group" id="tmode" role="group" aria-label="Tool">
+      <button class="tb-btn" data-act="tmode" data-v="select" title="Select (Q)" aria-label="Select">${icon('mouse-pointer-2', 15)}</button>
+      <button class="tb-btn on" data-act="tmode" data-v="translate" title="Move (W)" aria-label="Move">${icon('move', 15)}</button>
+      <button class="tb-btn" data-act="tmode" data-v="rotate" title="Rotate (E)" aria-label="Rotate">${icon('rotate-3d', 15)}</button>
+      <button class="tb-btn" data-act="tmode" data-v="scale" title="Scale (R)" aria-label="Scale">${icon('scaling', 15)}</button>
+    </div>
+    <button class="tb-btn" data-act="snap" title="Snap to grid (G)" aria-label="Snap to grid" aria-pressed="false">${icon('magnet', 15)}</button>
+    <div class="tb-seg"><button class="on" data-act="space" data-v="world" title="World space">World</button><button data-act="space" data-v="local" title="Local space">Local</button></div>
+    <button class="tb-btn" data-act="m-more" aria-haspopup="menu" title="More 3D tools" aria-label="More 3D tools">${icon('ellipsis', 15)}</button>
+    <span class="sep"></span>
+    <button class="tb-btn" data-act="m-undo" id="m-undo" title="Undo your last change (Ctrl+Z)" aria-label="Undo" disabled>${icon('undo-2', 15)}</button>
+    <button class="tb-btn" data-act="m-redo" id="m-redo" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" disabled>${icon('redo-2', 15)}</button>
     <span class="grow"></span>
     <button class="btn ghost" data-act="save-asset">${icon('bookmark-plus', 14)}<span class="lbl">Save to library</span></button>
     <button class="btn primary" data-act="export-menu" aria-haspopup="menu">${icon('download', 14)}<span class="lbl">Export</span></button>
-    <span class="sep"></span>
-    <div class="seg"><button data-act="mview" data-v="split" title="Split with code">${icon('columns-2', 14)}</button><button data-act="mview" data-v="full" title="Full screen">${icon('maximize-2', 14)}</button></div>
-    <button class="icon-btn" data-act="model-close" aria-label="Close side pane" title="Close">${icon('x', 15)}</button>
   </div>
   <div class="mbody">
-    <div class="outliner"><div class="sec-title">SCENE</div><div id="outl"></div></div>
+    <div class="outliner"><div class="sec-title">SCENE</div><div id="outl" role="tree" aria-label="Scene objects"></div></div>
     <div class="viewport" id="viewport" tabindex="0" aria-label="3D viewport">
-      <div class="vp-empty" id="vp-empty">${icon('box', 28)}<div class="title">Empty scene</div><div class="muted">Add a primitive or drag an asset in. Everyone in the project sees changes live.</div></div>
+      <div class="vp-empty" id="vp-empty">${icon('box', 26)}<div class="title">Empty scene</div><div class="faint">Add a primitive or drag an asset in. Everyone in the project sees changes live.</div></div>
       <div class="vp-hint"><span>Drag to orbit</span><span>Right drag to pan</span><span>Scroll to zoom</span></div>
     </div>
-    <div class="props" id="props"></div>
+    <div class="props-col"><div class="sec-title">PROPERTIES</div><div class="props" id="props"></div></div>
   </div>
   <div class="drawer" id="drawer">
-    <div class="drawer-head"><button class="icon-btn" data-act="drawer" aria-label="Toggle asset library" aria-expanded="true">${icon('chevron-down', 15)}</button><span class="label">Asset library</span>
+    <div class="drawer-head"><button class="icon-btn" data-act="drawer" aria-label="Toggle asset library" aria-expanded="true">${icon('chevron-down', 14)}</button><span class="sec-title">ASSETS</span>
+      <span class="grow"></span>
       <input class="input" id="asset-q" placeholder="Search assets" aria-label="Search assets">
-      <label class="btn ghost" style="margin-left:8px" title="Upload a .glb, .gltf, .obj or .stl model">${icon('upload', 14)} Upload model<input type="file" accept=".glb,.gltf,.obj,.stl" id="glb-up" hidden></label></div>
+      <label class="btn ghost" title="Upload a .glb, .gltf, .obj or .stl model">${icon('upload', 14)} Upload<input type="file" accept=".glb,.gltf,.obj,.stl" id="glb-up" hidden></label></div>
     <div class="drawer-body" id="assets"></div>
   </div>`;
 }
@@ -424,10 +437,10 @@ function renderOutliner() {
   if (!M || !$('#outl')) return;
   const objs = ordered();
   $('#vp-empty').hidden = objs.length > 0;
-  $('#outl').innerHTML = objs.length ? objs.map((o) => { const id = esc(o.userData.id); return `<div class="orow ${o === M.selected ? 'sel' : ''}" data-act="osel" data-id="${id}" role="button" tabindex="0">
-    ${icon((PRIMS.find((p) => p[0] === o.userData.type) || [, 'box'])[1], 14, 'faint')}<span class="nm">${esc(o.name)}</span>${o.userData.lockedBy ? `<span class="caption" style="color:${esc(o.userData.lockedBy.color)}">${esc(o.userData.lockedBy.name?.split(' ')[0])}</span>` : ''}
-    <button class="icon-btn ${o.visible ? '' : 'off'}" data-act="ovis" data-id="${id}" aria-label="${o.visible ? 'Hide' : 'Show'} ${esc(o.name)} for me">${icon(o.visible ? 'eye' : 'eye-off', 13)}</button>
-    <button class="icon-btn ${o.userData.locked ? '' : 'off'}" data-act="olock" data-id="${id}" aria-label="${o.userData.locked ? 'Unlock' : 'Lock'} ${esc(o.name)} for me">${icon(o.userData.locked ? 'lock' : 'lock-open', 13)}</button></div>`; }).join('')
+  $('#outl').innerHTML = objs.length ? objs.map((o) => { const id = esc(o.userData.id); return `<div class="orow ${o === M.selected ? 'sel' : ''}" data-act="osel" data-id="${id}" role="treeitem" aria-selected="${o === M.selected}" tabindex="0">
+    ${icon((PRIMS.find((p) => p[0] === o.userData.type) || [, 'package'])[1], 14, 'faint')}<span class="nm">${esc(o.name)}</span>${o.userData.lockedBy ? `<span class="presence" style="background:${esc(o.userData.lockedBy.color)}" title="${esc(o.userData.lockedBy.name)} is moving this"></span>` : ''}
+    <button class="icon-btn oact ovis ${o.visible ? '' : 'off'}" data-act="ovis" data-id="${id}" aria-label="${o.visible ? 'Hide' : 'Show'} ${esc(o.name)} for me" title="${o.visible ? 'Hide' : 'Show'}">${icon(o.visible ? 'eye' : 'eye-off', 13)}</button>
+    <button class="icon-btn oact olock ${o.userData.locked ? 'off' : ''}" data-act="olock" data-id="${id}" aria-label="${o.userData.locked ? 'Unlock' : 'Lock'} ${esc(o.name)} for me" title="${o.userData.locked ? 'Unlock' : 'Lock'}">${icon(o.userData.locked ? 'lock' : 'lock-open', 13)}</button></div>`; }).join('')
     : `<div class="empty" style="padding:24px 12px"><span class="caption">No objects yet</span></div>`;
 }
 const fx = (n) => (Math.round(n * 100) / 100).toString();
@@ -438,24 +451,23 @@ function renderProps(meta) {
   const lockedBy = meta?.lockedBy ?? o.userData.lockedBy;
   const ro = !canEdit() || lockedBy ? 'disabled' : '';
   const deg = (r) => fx((r * 180) / Math.PI);
-  const row = (k, lbl, vals) => `<div class="xyz"><span>${lbl}</span>${['x', 'y', 'z'].map((a, i) => `<label><b>${a.toUpperCase()}</b><input class="input" data-prop="${k}" data-axis="${a}" value="${vals[i]}" inputmode="decimal" aria-label="${lbl} ${a}" ${ro}></label>`).join('')}</div>`;
+  const row = (k, lbl, vals) => `<div class="prow"><span class="plbl">${lbl}</span><div class="xyz">${['x', 'y', 'z'].map((a, i) => `<label><b>${a.toUpperCase()}</b><input class="input" data-prop="${k}" data-axis="${a}" value="${vals[i]}" inputmode="decimal" aria-label="${lbl} ${a}" ${ro}></label>`).join('')}</div></div>`;
   const mat = Array.isArray(o.material) ? o.material[0] : o.material;
   const c = mat?.color ? '#' + mat.color.getHexString() : (o.userData.color ?? '#CBD5E1');
   $('#props').innerHTML = `
     ${lockedBy ? `<div class="caption" role="status" style="color:${esc(lockedBy.color)}">${icon('lock', 12)} ${esc(lockedBy.name)} is moving this</div>` : ''}
-    <div><div class="sec-title">OBJECT</div><input class="input" data-prop="name" value="${esc(o.name)}" aria-label="Object name" ${ro}></div>
-    <div><div class="sec-title">TRANSFORM</div>
-      ${row('position', 'Position', o.position.toArray().map(fx))}
-      ${row('rotation', 'Rotation', [o.rotation.x, o.rotation.y, o.rotation.z].map(deg))}
-      ${row('scale', 'Scale', o.scale.toArray().map(fx))}</div>
-    ${mat?.color ? `<div><div class="sec-title">MATERIAL</div>
-      <div class="presets">${['Standard', 'Metal', 'Glass', 'Matte'].map((p) => `<button data-act="preset" data-v="${p}" class="${o.userData.preset === p ? 'on' : ''}" ${ro}>${p}</button>`).join('')}</div></div>
-    <div><div class="sec-title">COLOR</div><div class="swatches">${SWATCHES.map((s) => `<button class="sw ${s.toLowerCase() === c.toLowerCase() ? 'on' : ''}" style="background:${s}" data-act="color" data-v="${s}" aria-label="Color ${s}" ${ro}></button>`).join('')}
-      <label class="sw-pick" title="Custom color"><input type="color" data-prop="color" value="${c}" aria-label="Custom color" ${ro}></label><span class="mono caption muted">${c.toUpperCase()}</span></div></div>
-    <div style="display:grid;gap:8px">
-      <label class="slider">Roughness<input type="range" min="0" max="1" step="0.01" data-prop="roughness" value="${mat.roughness}" ${ro}><output>${fx(mat.roughness)}</output></label>
-      <label class="slider">Metalness<input type="range" min="0" max="1" step="0.01" data-prop="metalness" value="${mat.metalness}" ${ro}><output>${fx(mat.metalness)}</output></label></div>` : ''}
-    <button class="btn danger" data-act="odel" ${ro}>${icon('trash-2', 14)} Delete object</button>`;
+    <div class="prow"><span class="plbl">Name</span><input class="input" data-prop="name" value="${esc(o.name)}" aria-label="Object name" ${ro}></div>
+    <div class="psec">Transform</div>
+    ${row('position', 'Position', o.position.toArray().map(fx))}
+    ${row('rotation', 'Rotation', [o.rotation.x, o.rotation.y, o.rotation.z].map(deg))}
+    ${row('scale', 'Scale', o.scale.toArray().map(fx))}
+    ${mat?.color ? `<div class="psec">Material</div>
+    <div class="prow"><span class="plbl">Preset</span><select class="input" data-prop="preset" aria-label="Material preset" ${ro}>${['Standard', 'Metal', 'Glass', 'Matte'].map((p) => `<option ${o.userData.preset === p ? 'selected' : ''}>${p}</option>`).join('')}</select></div>
+    <div class="prow"><span class="plbl">Color</span><div class="swatches">${SWATCHES.map((s) => `<button class="sw ${s.toLowerCase() === c.toLowerCase() ? 'on' : ''}" style="background:${s}" data-act="color" data-v="${s}" aria-label="Color ${s}" title="${s}" ${ro}></button>`).join('')}
+      <label class="sw-pick" title="Custom color"><input type="color" data-prop="color" value="${c}" aria-label="Custom color" ${ro}></label><span class="mono caption faint">${c.toUpperCase()}</span></div></div>
+    <label class="prow slider"><span class="plbl">Roughness</span><input type="range" min="0" max="1" step="0.01" data-prop="roughness" value="${mat.roughness}" ${ro}><output>${fx(mat.roughness)}</output></label>
+    <label class="prow slider"><span class="plbl">Metalness</span><input type="range" min="0" max="1" step="0.01" data-prop="metalness" value="${mat.metalness}" ${ro}><output>${fx(mat.metalness)}</output></label>` : ''}
+    <div class="prow prow-act"><button class="btn danger" data-act="odel" ${ro}>${icon('trash-2', 14)} Delete object</button></div>`;
 }
 async function loadLibrary() {
   if (!assetClient) return;
@@ -467,7 +479,7 @@ function renderAssets() {
   const q = ($('#asset-q')?.value || '').toLowerCase();
   const starters = STARTERS.filter((a) => a.name.toLowerCase().includes(q));
   const lib = S.libAssets.filter((a) => a.name.toLowerCase().includes(q));
-  const tile = (id, kind, name, ic) => `<button class="asset" draggable="true" data-act="asset" data-kind="${kind}" data-id="${esc(id)}" title="Click or drag into the scene"><div class="th">${icon(ic, 28, 'faint')}</div><div class="nm">${esc(name)}${icon('plus', 13, 'faint')}</div></button>`;
+  const tile = (id, kind, name, ic) => `<button class="asset" draggable="true" data-act="asset" data-kind="${kind}" data-id="${esc(id)}" title="${esc(name)}: click or drag into the scene"><span class="th">${icon(ic, 22, 'faint')}</span><span class="nm">${esc(name)}</span></button>`;
   $('#assets').innerHTML = [...lib.map((a) => tile(a.id, 'glb', a.name, 'package')), ...starters.map((a) => tile(a.id, 'starter', a.name, a.parts[0][0] === 'cube' ? 'box' : a.parts[0][0] === 'cone' ? 'tree-pine' : a.parts[0][0] === 'sphere' ? 'circle' : 'lamp'))].join('')
     || `<div class="empty" style="padding:16px">No assets match “${esc(q)}”.</div>`;
 }
@@ -1416,6 +1428,7 @@ function applyProp(t, commit) {
   const mat = Array.isArray(o.material) ? o.material[0] : o.material;
   if (k === 'name') { o.name = t.value.trim() || o.name; M.commit(o); renderOutliner(); return; }
   if (k === 'color') { if (commit) { M.setColor(o, t.value); renderProps(); } else mat?.color.set(t.value); return; }
+  if (k === 'preset') { if (commit) M.setPreset(o, t.value); return; }
   if (k === 'roughness' || k === 'metalness') { t.nextElementSibling.textContent = fx(+t.value); if (commit) M.setMat(o, k, +t.value); else if (mat) mat[k] = +t.value; return; }
   const v = parseFloat(t.value); if (Number.isNaN(v)) { renderProps(); return; }
   o[k][t.dataset.axis] = k === 'rotation' ? (v * Math.PI) / 180 : v;
