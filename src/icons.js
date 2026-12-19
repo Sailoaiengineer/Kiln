@@ -1,19 +1,65 @@
-// Only the Lucide icons Kiln uses, so the bundle stays small. Add new names here.
-import { X, LayoutGrid, Code, Files, Search, GitBranch, Box, Sparkles, MessageSquare, Flame, ChevronDown, UserPlus, Phone, PanelRight, Bell, Settings, FilePlus, CopyMinus, SquareTerminal, FileCode, Braces, FileText, File, ChevronRight, FolderOpen, Folder, Split, Circle, Cylinder, Cone, Plane, Square, Torus, Plus, MousePointer2, Move, Rotate3d, Scaling, Magnet, Undo2, Redo2, BookmarkPlus, FileUp, Columns2, Maximize2, Eye, EyeOff, Lock, LockOpen, Scale, Trash2, TreePine, Lamp, Copy, CodeXml, SendHorizontal, SquarePen, User, FilePen, GitCompare, KeyRound, TriangleAlert, Settings2, ArrowRight, SearchX, CircleCheck, GitCommitHorizontal, Palette, Plug, Users, Shield, Sun, Moon, Monitor, Send, Link, Mail, UserMinus, Inbox, BellOff, Download, ChevronUp, Info, Form, Check, LogOut, Delete, Key, Server, Gamepad2, Shapes, AtSign, CloudOff, Ellipsis, FolderPlus, Pencil, Upload, Play, CircleAlert, Package, ArrowDownToLine, CopyPlus, Keyboard, Video, Database, History, RotateCcw, Blocks, Puzzle, ListChecks, BarChart2, WandSparkles, Code2, Terminal } from 'lucide';
-const L = { X, LayoutGrid, Code, Files, Search, GitBranch, Box, Sparkles, MessageSquare, Flame, ChevronDown, UserPlus, Phone, PanelRight, Bell, Settings, FilePlus, CopyMinus, SquareTerminal, FileCode, Braces, FileText, File, ChevronRight, FolderOpen, Folder, Split, Circle, Cylinder, Cone, Plane, Square, Torus, Plus, MousePointer2, Move, Rotate3d, Scaling, Magnet, Undo2, Redo2, BookmarkPlus, FileUp, Columns2, Maximize2, Eye, EyeOff, Lock, LockOpen, Scale, Trash2, TreePine, Lamp, Copy, CodeXml, SendHorizontal, SquarePen, User, FilePen, GitCompare, KeyRound, TriangleAlert, Settings2, ArrowRight, SearchX, CircleCheck, GitCommitHorizontal, Palette, Plug, Users, Shield, Sun, Moon, Monitor, Send, Link, Mail, UserMinus, Inbox, BellOff, Download, ChevronUp, Info, Form, Check, LogOut, Delete, Key, Server, Gamepad2, Shapes, AtSign, CloudOff, Ellipsis, FolderPlus, Pencil, Upload, Play, CircleAlert, Package, ArrowDownToLine, CopyPlus, Keyboard, Video, Database, History, RotateCcw, Blocks, Puzzle, ListChecks, BarChart2, WandSparkles, Code2, Terminal };
+// Icons: Codicons (Microsoft, CC BY 4.0) like VS Code's own UI. Callers keep using lucide-style names;
+// MAP turns each into a codicon. Names with no sensible codicon (3D primitives, a few tools) stay as Lucide SVG.
+import { Cylinder, Cone, Torus, TreePine, Rotate3d, Scaling, Keyboard, UserMinus } from 'lucide';
 
-// Lucide icon node -> SVG string. 16px, 1.5 stroke per the Kiln design tokens.
-const toPascal = (n) => n.replace(/(^|-)(\w)/g, (_, __, c) => c.toUpperCase());
-export function icon(name, size = 16, cls = '') {
-  if (BRAND[name]) return `<svg class="ic ${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">${BRAND[name]}</svg>`;
-  const node = L[toPascal(name)];
-  if (!node) { console.warn('missing icon', name); return ''; }
-  const kids = node.map(([tag, attrs]) => `<${tag} ${Object.entries(attrs).map(([k, v]) => `${k}="${v}"`).join(' ')}/>`).join('');
-  return `<svg class="ic ${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${kids}</svg>`;
+// Styles load in the browser only: node tests import this module without a DOM and cannot parse CSS.
+// Vite still bundles them (and the codicon font); the icons show once the stylesheet arrives.
+if (typeof document !== 'undefined') {
+  import('@vscode/codicons/dist/codicon.css');
+  import('./icons.css');
 }
 
-// Brand marks (Lucide no longer ships them). Filled, single colour.
-const BRAND = {
-  github: '<path fill="currentColor" stroke="none" d="M12 .5C5.65.5.5 5.65.5 12a11.5 11.5 0 0 0 7.86 10.92c.58.1.79-.25.79-.56v-2c-3.2.7-3.87-1.37-3.87-1.37-.53-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.7 5.4-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>',
-  figma: '<path d="M8 2h4v6.5H8a3.25 3.25 0 0 1 0-6.5Zm4 0h4a3.25 3.25 0 0 1 0 6.5h-4V2Zm0 6.5h4a3.25 3.25 0 1 1 0 6.5 3.25 3.25 0 0 1-4-3.25V8.5Zm-4 0h4V15H8a3.25 3.25 0 0 1 0-6.5Zm0 6.5h4v3.25A3.25 3.25 0 1 1 8 15Z"/>',
+// Lucide name -> codicon name (see node_modules/@vscode/codicons/dist/codicon.css for the glyph list).
+const MAP = {
+  files: 'files', search: 'search', 'git-branch': 'source-control', blocks: 'extensions', puzzle: 'extensions',
+  box: 'package', package: 'package', sparkles: 'sparkle', 'message-square': 'comment-discussion', 'layout-grid': 'home',
+  settings: 'settings-gear', 'square-terminal': 'terminal', terminal: 'terminal', monitor: 'browser',
+  'panel-right': 'layout-sidebar-right', 'columns-2': 'split-horizontal', 'maximize-2': 'screen-full',
+  'user-plus': 'person-add', user: 'account', users: 'organization', 'key-round': 'key', shield: 'shield',
+  'log-out': 'log-out', bell: 'bell', 'bell-off': 'bell-slash', x: 'close', 'chevron-right': 'chevron-right',
+  'chevron-down': 'chevron-down', 'chevron-up': 'chevron-up', 'arrow-right': 'arrow-right',
+  'arrow-down-to-line': 'cloud-download', folder: 'folder', 'folder-open': 'folder-opened', 'folder-plus': 'new-folder',
+  'file-plus': 'new-file', file: 'file', 'file-code': 'file-code', 'file-text': 'file-text', braces: 'json',
+  database: 'database', 'copy-minus': 'collapse-all', copy: 'copy', 'copy-plus': 'copy', 'bookmark-plus': 'bookmark',
+  history: 'history', 'rotate-ccw': 'refresh', 'refresh-cw': 'refresh', 'undo-2': 'discard', 'redo-2': 'redo',
+  'git-commit-horizontal': 'git-commit', 'git-compare': 'git-compare', github: 'logo-github', 'mouse-pointer-2': 'cursor',
+  move: 'move', magnet: 'magnet', eye: 'eye', 'eye-off': 'eye-closed', lock: 'lock-small', 'lock-open': 'unlock',
+  'trash-2': 'trash', pencil: 'edit', 'square-pen': 'edit', check: 'check', 'circle-check': 'pass',
+  'triangle-alert': 'alert', 'circle-alert': 'error', info: 'info', plus: 'add', ellipsis: 'more',
+  download: 'cloud-download', upload: 'cloud-upload', play: 'play', square: 'primitive-square', circle: 'circle-outline',
+  send: 'send', 'send-horizontal': 'send', 'search-x': 'search-stop', link: 'link', 'external-link': 'link-external',
+  mail: 'mail', inbox: 'inbox', plug: 'plug', 'cloud-off': 'debug-disconnect', 'code-xml': 'code', 'code-2': 'code',
+  'list-checks': 'checklist', 'bar-chart-2': 'graph', 'wand-sparkles': 'wand', palette: 'paintcan', flame: 'flame',
+  video: 'device-camera-video',
 };
+
+// Names with no codicon match, kept as Lucide SVG so nothing renders blank.
+const L = { Cylinder, Cone, Torus, TreePine, Rotate3d, Scaling, Keyboard, UserMinus };
+const LUCIDE = {
+  cylinder: 'Cylinder', cone: 'Cone', torus: 'Torus', 'tree-pine': 'TreePine', 'rotate-3d': 'Rotate3d',
+  scaling: 'Scaling', keyboard: 'Keyboard', 'user-minus': 'UserMinus',
+};
+
+const FALLBACK = 'circle-outline';
+const attr = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const px = (size) => (Number.isFinite(+size) && +size > 0 ? +size : 16);
+
+// Lucide node -> SVG string, for the few names kept from Lucide.
+function lucideSvg(node, size, cls) {
+  const kids = node.map(([tag, attrs]) => `<${tag} ${Object.entries(attrs).map(([k, v]) => `${k}="${attr(v)}"`).join(' ')}/>`).join('');
+  return `<svg class="ic ${attr(cls)}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${kids}</svg>`;
+}
+
+export function icon(name, size = 16, cls = '') {
+  const s = px(size);
+  const cdn = Object.hasOwn(MAP, name) && MAP[name];
+  if (cdn) return `<i class="ic codicon codicon-${cdn} ${attr(cls)}" style="font-size:${s}px" aria-hidden="true"></i>`;
+  const lucide = Object.hasOwn(LUCIDE, name) && LUCIDE[name];
+  if (lucide) return lucideSvg(L[lucide], s, cls);
+  console.warn('missing icon', name);
+  return `<i class="ic codicon codicon-${FALLBACK} ${attr(cls)}" style="font-size:${s}px" aria-hidden="true"></i>`;
+}
+
+// Exported for tests: the codicon each name uses, and whether a name has any icon at all.
+export const CODICON_MAP = MAP;
+export const hasIcon = (name) => Object.hasOwn(MAP, name) || Object.hasOwn(LUCIDE, name);
