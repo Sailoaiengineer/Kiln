@@ -40,6 +40,8 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
     return e && (e.editedAt ?? 0) >= (m.editedAt ?? 0) ? e : m;
   };
   let seq = 0;
+  let refreshGen = 0; // a newer refresh (reconnect fired again) supersedes one still in flight
+  let unreadSeq = 0; // bumped on every unread change received or made: a snapshot fetched across one may be stale
   const emit = (reason, channelId) => { for (const fn of listeners) fn(reason, channelId); };
 
   // Top-level messages of a channel, or the replies of a thread (keyed by the parent's id).
@@ -91,19 +93,39 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
     emit('messages', channelId);
   }
 
+  // Fetches the unread counts again until no unread change landed while the fetch was in flight. A change that
+  // arrived mid-fetch may or may not be in the snapshot; a fetch sent after it is, so the snapshot replaces the
+  // local counts rather than adding to them, which keeps a counted message from being counted twice.
+  // Under constant traffic it stops after 3 tries and keeps the higher of each snapshot and local count (never loses one).
+  async function fetchUnread() {
+    for (let i = 0; ; i++) {
+      const seq = unreadSeq;
+      const counts = await api.get('/api/chat/unread');
+      if (seq === unreadSeq) return counts;
+      if (i === 2) {
+        const merged = { ...counts };
+        for (const [id, n] of state.unread) merged[id] = Math.max(merged[id] ?? 0, n);
+        return merged;
+      }
+    }
+  }
+
   async function refresh() {
     const pid = state.projectId;
+    const gen = ++refreshGen;
     const before = new Set(state.dms.map(c => c.id));
+    const beforeChannels = new Set(state.channels.map(c => c.id));
     const [channels, dms, unread] = await Promise.all([
       api.get(`/api/chat/projects/${pid}/channels`),
       api.get('/api/chat/dms'),
-      api.get('/api/chat/unread'),
+      fetchUnread(),
     ]);
-    if (state.projectId !== pid) return;
-    state.channels = channels;
+    if (state.projectId !== pid || gen !== refreshGen) return;
+    const fetchedChannels = new Set(channels.map(c => c.id));
+    state.channels = [...channels, ...state.channels.filter(c => !beforeChannels.has(c.id) && !fetchedChannels.has(c.id))];
     const fetched = new Set(dms.map(c => c.id));
     state.dms = [...dms, ...state.dms.filter(dm => !before.has(dm.id) && !fetched.has(dm.id))];
-    const known = new Set([...channels, ...state.dms].map((c) => c.id));
+    const known = new Set([...state.channels, ...state.dms].map((c) => c.id));
     state.unread.clear();
     for (const [channelId, n] of Object.entries(unread)) { // { [channelId]: count }
       if (n > 0 && known.has(channelId) && channelId !== state.activeId) state.unread.set(channelId, n);
@@ -125,6 +147,7 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
   async function select(channelId) {
     if (channelId !== state.activeId) state.openThreadId = null;
     state.activeId = channelId;
+    unreadSeq++;
     state.unread.delete(channelId);
     state.mentions.delete(channelId);
     emit('unread', channelId);
@@ -289,6 +312,7 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
       if (seen.has(m.id)) return;
       seen.add(m.id);
       if (m.userId !== meId) {
+        unreadSeq++;
         if (channelId === state.activeId) markRead(channelId);
         else { bump(state.unread, channelId); emit('unread', channelId); }
       }
@@ -320,6 +344,7 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
     }),
     rt.on('chat.read', ({ channelId, userId }) => {
       if (userId !== meId) return;
+      unreadSeq++;
       state.unread.delete(channelId);
       state.mentions.delete(channelId);
       emit('unread', channelId);

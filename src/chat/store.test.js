@@ -415,3 +415,131 @@ test('a DM pushed while the initial snapshot is loading survives refresh', async
   assert.deepEqual(store.state.dms.map(d => d.id), ['d1']);
   store.dispose();
 });
+
+// Lets every resolved fake promise and the refresh chain behind it run.
+const tick = () => new Promise((r) => setImmediate(r));
+
+test('a message that arrives during a refresh is counted for its inactive channel', async () => {
+  const { store, rt, base } = setup();
+  await store.loadProject(PROJECT);
+  await store.select('c1');
+  let release;
+  base.unread = new Promise((r) => { release = r; }); // the snapshot is taken before the message, answered later
+  rt.reconnects[0]();
+  rt.push('chat.message', { channelId: 'c2', message: msg('x1', { channelId: 'c2', userId: 'sam' }) });
+  base.unread = { c2: 1 }; // the server has the message by the time the next fetch runs
+  release({});
+  await tick();
+  assert.equal(store.state.unread.get('c2'), 1, 'the live message is not wiped by the stale snapshot');
+  assert.equal(store.totalUnread(), 1);
+});
+
+test('a message in the active channel during a refresh gets no badge', async () => {
+  const { store, rt, base } = setup();
+  await store.loadProject(PROJECT);
+  await store.select('c1');
+  let release;
+  base.unread = new Promise((r) => { release = r; });
+  rt.reconnects[0]();
+  rt.push('chat.message', { channelId: 'c1', message: msg('y1', { channelId: 'c1', userId: 'sam' }) });
+  base.unread = { c1: 1 }; // the server may still show it until our read mark lands
+  release({ c1: 1 });
+  await tick();
+  assert.equal(store.state.unread.has('c1'), false);
+  assert.equal(store.totalUnread(), 0);
+});
+
+test('a message the snapshot already counted is not counted twice', async () => {
+  const { store, rt, base } = setup();
+  await store.loadProject(PROJECT);
+  await store.select('c1');
+  let release;
+  base.unread = new Promise((r) => { release = r; });
+  rt.reconnects[0]();
+  rt.push('chat.message', { channelId: 'c2', message: msg('x1', { channelId: 'c2', userId: 'sam' }) });
+  base.unread = { c2: 1 };
+  release({ c2: 1 }); // the snapshot was taken after the message was stored
+  await tick();
+  assert.equal(store.state.unread.get('c2'), 1);
+  assert.equal(store.totalUnread(), 1);
+});
+
+test('a mention that arrives during a refresh is kept', async () => {
+  const { store, rt, base } = setup();
+  await store.loadProject(PROJECT);
+  await store.select('c1');
+  let release;
+  base.unread = new Promise((r) => { release = r; });
+  rt.reconnects[0]();
+  rt.push('chat.message', { channelId: 'c2', message: msg('x2', { channelId: 'c2', userId: 'sam' }) });
+  rt.push('chat.mention', { channelId: 'c2', message: msg('x2', { channelId: 'c2', userId: 'sam' }) });
+  base.unread = { c2: 1 };
+  release({});
+  await tick();
+  assert.equal(store.state.mentions.get('c2'), 1);
+  assert.equal(store.state.unread.get('c2'), 1);
+});
+
+test('a channel created by a push during a refresh keeps its unread count', async () => {
+  const { store, rt, base } = setup();
+  await store.loadProject(PROJECT);
+  await store.select('c1');
+  let release;
+  base.unread = new Promise((r) => { release = r; });
+  rt.reconnects[0]();
+  const ch = { id: 'c3', projectId: PROJECT, kind: 'channel', name: 'new', isPrivate: false, memberIds: [] };
+  rt.push('chat.channel', { channel: ch });
+  rt.push('chat.message', { channelId: 'c3', message: msg('z1', { channelId: 'c3', userId: 'sam' }) });
+  base.unread = { c3: 1 };
+  release({});
+  await tick();
+  assert.ok(store.state.channels.some((c) => c.id === 'c3'), 'the pushed channel is not dropped');
+  assert.equal(store.state.unread.get('c3'), 1);
+});
+
+test('overlapping refreshes: an older response that lands after a newer one is ignored', async () => {
+  const { store, rt, base } = setup();
+  await store.loadProject(PROJECT);
+  await store.select('c1');
+  let releaseOld, releaseNew;
+  base.unread = new Promise((r) => { releaseOld = r; });
+  rt.reconnects[0]();
+  base.unread = new Promise((r) => { releaseNew = r; });
+  rt.reconnects[0]();
+  releaseNew({ c2: 1 });
+  await tick();
+  assert.equal(store.state.unread.get('c2'), 1);
+  releaseOld({ c2: 7 });
+  await tick();
+  assert.equal(store.state.unread.get('c2'), 1, 'the older snapshot is dropped');
+});
+
+test('overlapping refreshes: an older response that lands first does not apply either', async () => {
+  const { store, rt, base } = setup();
+  await store.loadProject(PROJECT);
+  await store.select('c1');
+  let releaseOld, releaseNew;
+  base.unread = new Promise((r) => { releaseOld = r; });
+  rt.reconnects[0]();
+  base.unread = new Promise((r) => { releaseNew = r; });
+  rt.reconnects[0]();
+  releaseOld({ c2: 7 });
+  await tick();
+  assert.equal(store.state.unread.has('c2'), false, 'a superseded refresh applies nothing');
+  releaseNew({ c2: 1 });
+  await tick();
+  assert.equal(store.state.unread.get('c2'), 1);
+});
+
+test('under constant traffic the unread refetch stops after 3 tries and keeps the live counts', async () => {
+  const { store, rt, base } = setup();
+  await store.loadProject(PROJECT);
+  await store.select('c1');
+  let n = 0;
+  // Every snapshot read is followed by a new live message, so no fetch is ever quiet.
+  Object.defineProperty(base, 'unread', { get() { n++; rt.push('chat.message', { channelId: 'c2', message: msg('busy' + n, { channelId: 'c2', userId: 'sam' }) }); return {}; } });
+  rt.reconnects[0]();
+  for (let i = 0; i < 10; i++) await tick();
+  assert.equal(n, 3, 'at most 3 snapshot fetches');
+  assert.equal(store.state.unread.get('c2'), 3, 'all three live messages are counted');
+});
