@@ -13,6 +13,7 @@ import { mountThread } from './chat/thread.js';
 import { mountRunPanel } from './run/run-panel.js';
 import { mountPreview } from './run/preview.js';
 import { renderAiThread } from './ai/panel.js';
+import { PROVIDERS, providerChoices, keyNeeded, modelLines } from './ai/model-catalog.js';
 import { renderScmPage } from './scm/scm-page.js';
 import { openImportDialog } from './scm/import-dialog.js';
 import { mountHistory } from './history/panel.js';
@@ -45,7 +46,7 @@ const S = {
   side: 'chat', sideOpen: true,
   model: 'off', pane: '3d', splitW: null, // model: off | split | full; pane: 3d | preview
   settingsTab: 'profile',
-  keys: [], grants: { given: [], received: [] }, sources: [], source: null, models: [], aiModel: null,
+  keys: [], grants: { given: [], received: [] }, sources: [], source: null, models: [], ollama: false, aiModel: null,
   notifs: [], members: [], invites: [], linkRole: 'Editor', lastInvite: null,
   libAssets: [], online: [],
 };
@@ -496,7 +497,10 @@ function refreshAi() {
 }
 async function loadAi() {
   try {
-    [S.sources, S.models] = await Promise.all([get('/api/ai/sources'), S.models.length ? S.models : get('/api/ai/models')]);
+    const [sources, catalog] = await Promise.all([get('/api/ai/sources'), get('/api/ai/models')]);
+    S.sources = sources;
+    S.models = catalog.models;
+    S.ollama = catalog.ollama.enabled;
   } catch { S.sources = []; }
   if (!src()) S.source = S.sources[0]?.id ?? null;
   const ok = S.models.filter((m) => m.provider === src()?.provider);
@@ -577,7 +581,6 @@ function settingsBody() {
       <label class="set-row"><span>New password</span><input class="input" type="password" name="next" minlength="10" autocomplete="new-password" required></label>
       <div class="save-bar"><button class="btn primary lg" type="submit">${S.hasPassword === false ? 'Set password' : 'Change password'}</button></div></form>`;
 }
-const PROVIDERS = [['anthropic', 'Anthropic API'], ['openai', 'OpenAI API']];
 function aiSettings() {
   const mates = S.members.filter((m) => m.id !== D.me);
   const pending = S.grants.received.filter((g) => g.status === 'pending');
@@ -585,8 +588,9 @@ function aiSettings() {
     <div class="set-sec"><h2 class="title">Your API keys</h2><p>Connect a provider API key to use AI yourself and share it with teammates under caps you set. Personal Pro or Plus plans can’t be shared.</p>
       ${S.keys.length ? `<div class="list">${S.keys.map((k) => `<div class="li"><span class="ai-av">${icon('key-round', 13)}</span><div class="grow"><div>${esc(k.label)}</div><div class="sub mono">${esc(k.hint)}</div></div><span class="badge ok">Active</span><button class="btn danger" data-act="key-remove" data-id="${esc(k.id)}">Remove</button></div>`).join('')}</div>` : ''}
       <form class="card" style="padding:16px;display:grid;gap:12px" data-form="key">
-        <div class="grid2"><label class="field"><span>Provider</span><select class="input" name="provider">${PROVIDERS.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>
-        <label class="field"><span>API key</span><input class="input mono" name="key" type="password" placeholder="sk-..." autocomplete="off" required></label></div>
+        <div class="grid2"><label class="field"><span>Provider</span><select class="input" name="provider">${providerChoices(S.ollama).map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>
+        <label class="field" data-key-field><span>API key</span><input class="input mono" name="key" type="password" placeholder="sk-..." autocomplete="off" required></label></div>
+        <div class="caption faint" data-models>${modelLines(S.models, 'anthropic').map(esc).join('<br>')}</div>
         <div class="disclaimer">${icon('triangle-alert', 16)}<p>AI usage on your API key is billed to you by the provider. Shared access can use up credits quickly, especially with large files or many teammates. Set caps you are comfortable with. Kiln does not control provider pricing or limits.</p></div>
         <label class="check"><input type="checkbox" name="c1" required> I understand usage is billed to me.</label>
         <label class="check"><input type="checkbox" name="c2" required> I have accepted this provider’s terms, which allow use in team apps.</label>
@@ -1051,12 +1055,21 @@ document.addEventListener('submit', async (e) => {
   }
   if (kind === 'key') {
     const provider = f.provider.value;
-    try { await post('/api/ai/keys', { provider, label: PROVIDERS.find(([v]) => v === provider)[1], key: f.key.value.trim() }); f.reset(); toast('Key connected. It is encrypted and stays hidden.'); await loadAi(); loadSettingsData(); } catch (err) { fail(err); }
+    try { await post('/api/ai/keys', { provider, label: PROVIDERS.find(([v]) => v === provider)[1], key: keyNeeded(provider) ? f.key.value.trim() : '' }); f.reset(); toast('Key connected. It is encrypted and stays hidden.'); await loadAi(); loadSettingsData(); } catch (err) { fail(err); }
     return;
   }
   if (kind === 'grant') {
     try { await post('/api/ai/grants', { keyId: f.key.value, userId: f.who.value, monthlyCapUsd: +f.cap.value }); toast('Grant sent. They accept it in their AI settings.', 'send'); loadSettingsData(); } catch (err) { fail(err); }
   }
+});
+// The key form follows the provider: Ollama takes no key, and its form lists the local models instead.
+document.addEventListener('change', (e) => {
+  const f = e.target.form;
+  if (e.target.name !== 'provider' || f?.dataset.form !== 'key') return;
+  const need = keyNeeded(e.target.value);
+  f.key.required = need;
+  f.key.closest('[data-key-field]').hidden = !need;
+  f.querySelector('[data-models]').innerHTML = modelLines(S.models, e.target.value).map(esc).join('<br>');
 });
 // drag assets into the viewport
 document.addEventListener('dragstart', (e) => { const a = e.target.closest?.('.asset'); if (a) e.dataTransfer.setData('text/kiln-asset', `${a.dataset.kind}:${a.dataset.id}`); });

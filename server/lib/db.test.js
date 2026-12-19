@@ -35,6 +35,20 @@ test('migrate applies each migration once, in order, and a failing one is rolled
   assert.equal(db.prepare("SELECT 1 FROM _migrations WHERE id = 'x-003'").get(), undefined);
 });
 
+test('fkOff rebuild: children survive dropping and recreating the parent, and foreign keys are back on afterwards', (t) => {
+  const { db } = fileDb(t);
+  migrate(db, [{ id: 'y-001', sql: `CREATE TABLE p (id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('a')));
+    CREATE TABLE c (id TEXT PRIMARY KEY, p_id TEXT REFERENCES p(id) ON DELETE CASCADE);
+    INSERT INTO p VALUES ('p1', 'a'); INSERT INTO c VALUES ('c1', 'p1');` }]);
+  migrate(db, [{ id: 'y-002', fkOff: true, sql: `CREATE TABLE p_new (id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('a','b')));
+    INSERT INTO p_new SELECT * FROM p; DROP TABLE p; ALTER TABLE p_new RENAME TO p;` }]);
+  assert.equal(count(db, 'c'), 1, 'child row kept');
+  assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
+  db.exec("INSERT INTO p VALUES ('p2', 'b')"); // the new CHECK is in force
+  assert.throws(() => db.exec("INSERT INTO p VALUES ('p3', 'z')"));
+  assert.throws(() => db.exec("INSERT INTO c VALUES ('c2', 'nope')"), /FOREIGN KEY/);
+});
+
 test('tx commits on success and returns the callback value', (t) => {
   const { db } = fileDb(t);
   db.exec('CREATE TABLE k (v TEXT)');

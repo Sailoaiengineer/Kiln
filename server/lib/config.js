@@ -27,6 +27,9 @@ export function loadConfig(overrides = {}) {
     // Optional OCI runtime for code containers, e.g. runsc (gVisor) or sysbox-runc. Passed as docker --runtime.
     dockerRuntime: env.KILN_DOCKER_RUNTIME || undefined,
     sandbox: env.KILN_SANDBOX ?? (env.NODE_ENV === 'production' ? 'docker' : 'process'),
+    // Local Ollama server for the AI module. Unset disables it. Only the server sets this, never a request.
+    ollamaUrl: env.KILN_OLLAMA_URL || undefined,
+    ollamaModels: env.KILN_OLLAMA_MODELS ?? '', // comma list; empty means ask <KILN_OLLAMA_URL>/api/tags
     github: { clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET },
     google: { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET },
     // Verification and reset mail. Production defaults to Resend, because the console transport writes live links to the log.

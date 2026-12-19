@@ -14,14 +14,22 @@ export function openDb(path) {
 }
 
 // migrations: [{ id: 'auth-001', sql: '...' }]; ids must be globally unique and never edited once shipped.
+// fkOff: a table rebuild (SQLite's 12-step recipe). Dropping a parent table with foreign keys on cascades into children,
+// and the pragma cannot change inside a transaction, so it is switched off around the migration and checked after it.
 export function migrate(db, migrations) {
   const done = new Set(db.prepare('SELECT id FROM _migrations').all().map((r) => r.id));
   for (const m of migrations) {
     if (done.has(m.id)) continue;
-    tx(db, () => {
-      db.exec(m.sql);
-      db.prepare('INSERT INTO _migrations (id, at) VALUES (?, ?)').run(m.id, Date.now());
-    });
+    if (m.fkOff) db.exec('PRAGMA foreign_keys = OFF');
+    try {
+      tx(db, () => {
+        db.exec(m.sql);
+        if (m.fkOff && db.prepare('PRAGMA foreign_key_check').all().length) throw new Error(`Migration ${m.id} left broken foreign keys`);
+        db.prepare('INSERT INTO _migrations (id, at) VALUES (?, ?)').run(m.id, Date.now());
+      });
+    } finally {
+      if (m.fkOff) db.exec('PRAGMA foreign_keys = ON');
+    }
   }
 }
 

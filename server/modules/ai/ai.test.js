@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { boot, makeUser, makeProject, addMember } from '../../test/helpers.js';
 import { keyBox } from './crypto.js';
 import ai from './index.js';
+import { openDb, migrate } from '../../lib/db.js';
 
 const ANT = 'sk-ant-api03-Ab3dEf7hIj1kLm9nOp2q'; // format-valid fake keys
 const OAI = 'sk-proj-Zx9Yw8Vu7Ts6Rq5Po4Nm3Lk';
@@ -20,8 +21,8 @@ function fakeFetch(reply) {
 }
 const claudeOk = () => ({ body: { content: [{ type: 'text', text: 'hi' }], usage: { input_tokens: 1000, output_tokens: 200 } } });
 
-async function setup() {
-  const t = await boot();
+async function setup(overrides = {}) {
+  const t = await boot(overrides);
   const db = t.ctx.db;
   const owner = makeUser(db, 'Alex');
   const grantee = makeUser(db, 'Jamie');
@@ -356,4 +357,187 @@ test('a non-stream call that times out stays charged at its worst case; a provid
     assert.equal((await s.chat(s.owner.token, body)).status, 502);
     assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM ai_usage').get().n, 1, 'a refused request is not billed');
   } finally { await s.close(); }
+});
+
+const GEM = 'AIzaSyFakeFakeFakeFakeFakeFakeFakeFake';
+const MIS = 'Ab3dEf7hIj1kLm9nOp2qRs4t';
+const rejected = () => ({ status: 401, body: { error: { message: `bad key ${GEM} ${MIS}` } } });
+
+test('module init refuses a malformed KILN_OLLAMA_URL', () => {
+  assert.throws(() => ai.init({ config: { secretKey: 'ab'.repeat(32), ollamaUrl: 'file:///etc/passwd' } }), /KILN_OLLAMA_URL/);
+});
+
+test('gemini and mistral: keys are format-checked and encrypted; the model list carries prices and the over-200k tier', async () => {
+  const s = await setup();
+  try {
+    assert.equal((await s.api('POST', '/api/ai/keys', { provider: 'google', label: 'G', key: ANT }, s.owner.token)).status, 400);
+    assert.equal((await s.api('POST', '/api/ai/keys', { provider: 'mistral', label: 'M', key: OAI }, s.owner.token)).status, 400);
+    const g = await s.api('POST', '/api/ai/keys', { provider: 'google', label: 'Gemini', key: GEM }, s.owner.token);
+    assert.equal(g.status, 200);
+    assert.equal(g.data.hint, `AIz…${GEM.slice(-4)}`);
+    assert.equal((await s.api('POST', '/api/ai/keys', { provider: 'mistral', label: 'Mistral', key: MIS }, s.owner.token)).status, 200);
+    assert.ok(!JSON.stringify(s.db.prepare('SELECT * FROM ai_keys').all()).includes(GEM), 'raw row must not contain the key');
+
+    const cat = (await s.api('GET', '/api/ai/models', undefined, s.owner.token)).data;
+    assert.deepEqual(cat.ollama, { enabled: false });
+    const byId = Object.fromEntries(cat.models.map((m) => [m.id, m]));
+    assert.deepEqual([byId['gemini-3.1-pro-preview'].in, byId['gemini-3.1-pro-preview'].out, byId['gemini-3.1-pro-preview'].over], [2, 12, { above: 200000, in: 4, out: 18 }]);
+    assert.deepEqual([byId['gemini-3.1-flash-lite'].provider, byId['gemini-3.1-flash-lite'].in, byId['gemini-3.1-flash-lite'].out], ['google', 0.25, 1.5]);
+    assert.deepEqual([byId['mistral-5-nano'].provider, byId['mistral-5-nano'].in, byId['mistral-5-nano'].out], ['mistral', 0.105, 0.3]);
+    assert.equal(cat.models.some((m) => m.provider === 'ollama'), false);
+  } finally { await s.close(); }
+});
+
+test('gemini: cost uses the over-200k tier on prompt tokens and bills thinking tokens as output', async () => {
+  const s = await setup();
+  try {
+    const key = await s.addKey('google', GEM);
+    const body = { sourceId: key.id, model: 'gemini-3.1-pro-preview', messages: [{ role: 'user', content: 'x' }], maxTokens: 10 };
+    const mock = fakeFetch(() => ({ body: { candidates: [{ content: { parts: [{ text: 'big' }] } }], usageMetadata: { promptTokenCount: 250000, candidatesTokenCount: 1000, thoughtsTokenCount: 500 } } }));
+    s.t.ctx.fetch = mock.f;
+    const big = await s.chat(s.owner.token, body);
+    assert.equal(big.status, 200);
+    assert.equal(big.data.costUsd, 1.027); // 250000 x $4 + 1500 x $18 per million
+    assert.deepEqual(big.data.usage, { inputTokens: 250000, outputTokens: 1500 });
+    assert.match(mock.calls[0].url, /models\/gemini-3\.1-pro-preview:generateContent$/);
+    assert.equal(mock.calls[0].headers['x-goog-api-key'], GEM);
+
+    s.t.ctx.fetch = fakeFetch(() => ({ body: { candidates: [{ content: { parts: [{ text: 'small' }] } }], usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 200, thoughtsTokenCount: 300 } } })).f;
+    const small = await s.chat(s.owner.token, body);
+    assert.equal(small.data.costUsd, 0.008); // 1000 x $2 + 500 x $12 per million, base tier
+    assert.deepEqual(s.db.prepare('SELECT cost_microusd FROM ai_usage ORDER BY at, id').all().map((r) => r.cost_microusd), [1027000, 8000]);
+    assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM ai_usage WHERE input_tokens = 0 AND output_tokens = 0').get().n, 0);
+  } finally { await s.close(); }
+});
+
+test('mistral: cost from usage; a Mistral model on an Anthropic source is refused before any call', async () => {
+  const s = await setup();
+  try {
+    const key = await s.addKey('mistral', MIS);
+    const mock = fakeFetch(() => ({ body: { choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 500, completion_tokens: 100 } } }));
+    s.t.ctx.fetch = mock.f;
+    const r = await s.chat(s.owner.token, { sourceId: key.id, model: 'mistral-5-flash', messages: [{ role: 'user', content: 'hi' }], maxTokens: 10 });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.costUsd, 0.000165); // 500 x $0.21 + 100 x $0.60 per million
+    assert.equal(mock.calls[0].url, 'https://api.mistral.ai/v1/chat/completions');
+    assert.equal(mock.calls[0].body.max_tokens, 10);
+    assert.equal(mock.calls[0].headers.authorization, `Bearer ${MIS}`);
+
+    const anthropic = await s.addKey();
+    const n = mock.calls.length;
+    assert.equal((await s.chat(s.owner.token, { sourceId: anthropic.id, model: 'mistral-5-flash', messages: [{ role: 'user', content: 'hi' }], maxTokens: 10 })).status, 400);
+    assert.equal(mock.calls.length, n);
+  } finally { await s.close(); }
+});
+
+test('gemini and mistral: 401 and 403 say the key was rejected, 429 says rate limited, a dropped network says unreachable; a refusal is not billed', async () => {
+  const s = await setup();
+  try {
+    const g = await s.addKey('google', GEM);
+    const m = await s.addKey('mistral', MIS);
+    const cases = [
+      [g, 'google', 'gemini-3.1-flash-lite', { status: 401, body: rejected().body }, 502, 'The key was rejected by Google Gemini. Check it in AI settings.'],
+      [g, 'google', 'gemini-3.1-flash-lite', { status: 403, body: {} }, 502, 'The key was rejected by Google Gemini. Check it in AI settings.'],
+      [g, 'google', 'gemini-3.1-flash-lite', { status: 429, body: {} }, 429, 'Google Gemini is rate limiting this key. Try again in a minute.'],
+      [m, 'mistral', 'mistral-5-nano', { status: 401, body: rejected().body }, 502, 'The key was rejected by Mistral. Check it in AI settings.'],
+      [m, 'mistral', 'mistral-5-nano', { status: 429, body: {} }, 429, 'Mistral is rate limiting this key. Try again in a minute.'],
+    ];
+    for (const [src, , model, reply, status, message] of cases) {
+      s.t.ctx.fetch = fakeFetch(() => reply).f;
+      const r = await s.chat(s.owner.token, { sourceId: src.id, model, messages: [{ role: 'user', content: 'hi' }], maxTokens: 10 });
+      assert.equal(r.status, status, message);
+      assert.equal(r.data.error, message);
+      assert.ok(!JSON.stringify(r.data).includes(GEM) && !JSON.stringify(r.data).includes(MIS), 'no key in the error');
+    }
+    assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM ai_usage').get().n, 0, 'refused calls are not billed');
+
+    s.t.ctx.fetch = async () => { throw new TypeError('fetch failed'); };
+    const down = await s.chat(s.owner.token, { sourceId: g.id, model: 'gemini-3.1-flash-lite', messages: [{ role: 'user', content: 'hi' }], maxTokens: 10 });
+    assert.equal(down.status, 502);
+    assert.equal(down.data.error, 'Could not reach the Google Gemini API');
+  } finally { await s.close(); }
+});
+
+test('ollama is off unless KILN_OLLAMA_URL is set: not listed, no key row, models refused, no outbound call', async () => {
+  const s = await setup();
+  try {
+    const mock = fakeFetch(claudeOk);
+    s.t.ctx.fetch = mock.f;
+    const cat = (await s.api('GET', '/api/ai/models', undefined, s.owner.token)).data;
+    assert.deepEqual(cat.ollama, { enabled: false });
+    assert.equal(cat.models.some((m) => m.provider === 'ollama'), false);
+    assert.equal((await s.api('POST', '/api/ai/keys', { provider: 'ollama', label: 'Local' }, s.owner.token)).status, 400);
+    const key = await s.addKey();
+    const r = await s.chat(s.owner.token, { sourceId: key.id, model: 'llama3.2', messages: [{ role: 'user', content: 'hi' }], maxTokens: 10 });
+    assert.equal(r.status, 400);
+    assert.equal(r.data.error, 'Unknown model');
+    assert.equal(mock.calls.length, 0);
+  } finally { await s.close(); }
+});
+
+test('ollama on: keyless source, the URL comes only from config, grants and caps apply but cost is zero', async () => {
+  const s = await setup({ ollamaUrl: 'http://ollama.internal:11434', ollamaModels: 'llama3.2, qwen2.5' });
+  try {
+    const mock = fakeFetch(() => ({ body: { message: { content: 'hi' }, done: true, prompt_eval_count: 30, eval_count: 4 } }));
+    s.t.ctx.fetch = mock.f;
+    const created = await s.api('POST', '/api/ai/keys', { provider: 'ollama', label: 'Office GPU', key: 'ignored-by-server', baseUrl: 'http://evil.example' }, s.owner.token);
+    assert.equal(created.status, 200);
+    assert.equal(created.data.provider, 'ollama');
+    assert.equal(created.data.hint, 'local');
+    assert.ok(!JSON.stringify(created.data).includes('evil'));
+    assert.equal(s.db.prepare("SELECT enc_key FROM ai_keys WHERE provider = 'ollama'").get().enc_key, '');
+
+    const cat = (await s.api('GET', '/api/ai/models', undefined, s.owner.token)).data;
+    assert.deepEqual(cat.ollama, { enabled: true });
+    assert.deepEqual(cat.models.filter((m) => m.provider === 'ollama').map((m) => m.id), ['llama3.2', 'qwen2.5']);
+    assert.equal(mock.calls.length, 0, 'model names come from the env list, not /api/tags');
+
+    await s.accept((await s.grant(created.data.id, s.grantee.user.id, 0.5)).data.id);
+    const r = await s.chat(s.grantee.token, {
+      sourceId: created.data.id, model: 'llama3.2', messages: [{ role: 'user', content: 'x'.repeat(300000) }], maxTokens: 4096,
+      baseUrl: 'http://evil.example', url: 'http://evil.example', ollamaUrl: 'http://evil.example',
+    });
+    assert.equal(r.status, 200, 'the USD cap cannot stop a free source: its estimate is $0');
+    assert.equal(r.data.costUsd, 0);
+    assert.equal(r.data.remainingUsd, 0.5);
+    assert.equal(mock.calls[0].url, 'http://ollama.internal:11434/api/chat');
+    assert.equal(mock.calls[0].body.model, 'llama3.2');
+    assert.equal(mock.calls[0].headers.authorization, undefined);
+    assert.equal(s.db.prepare('SELECT cost_microusd FROM ai_usage').get().cost_microusd, 0);
+
+    const cloud = await s.chat(s.grantee.token, { sourceId: created.data.id, model: 'claude-opus-5-5', messages: [{ role: 'user', content: 'hi' }], maxTokens: 10 });
+    assert.equal(cloud.status, 400);
+    const n = mock.calls.length;
+    assert.equal((await s.chat(s.grantee.token, { sourceId: created.data.id, model: 'llama9', messages: [{ role: 'user', content: 'hi' }], maxTokens: 5 })).status, 400);
+    assert.equal(mock.calls.length, n, 'an unlisted model is refused before any call');
+  } finally { await s.close(); }
+});
+
+test('ollama model names without the env list come from /api/tags, asked at most once a minute', async () => {
+  const s = await setup({ ollamaUrl: 'http://ollama.internal:11434' });
+  try {
+    const seen = [];
+    s.t.ctx.fetch = async (url) => { seen.push(url); return new Response(JSON.stringify({ models: [{ name: 'mistral:7b' }] }), { status: 200, headers: { 'content-type': 'application/json' } }); };
+    for (let i = 0; i < 3; i++) {
+      const cat = (await s.api('GET', '/api/ai/models', undefined, s.owner.token)).data;
+      assert.deepEqual(cat.models.filter((m) => m.provider === 'ollama').map((m) => m.id), ['mistral:7b']);
+    }
+    assert.deepEqual(seen, ['http://ollama.internal:11434/api/tags']);
+  } finally { await s.close(); }
+});
+
+test('migration ai-002 keeps existing keys, grants and usage, and then accepts the new providers', () => {
+  const db = openDb(':memory:');
+  db.exec('CREATE TABLE users (id TEXT PRIMARY KEY)');
+  migrate(db, [ai.migrations[0]]);
+  db.exec(`INSERT INTO users VALUES ('u1'), ('u2');
+    INSERT INTO ai_keys (id, owner_id, provider, label, enc_key, hint, created_at) VALUES ('k1', 'u1', 'anthropic', 'Team', 'x', 'sk-ant-…1234', 1);
+    INSERT INTO ai_grants (id, key_id, grantee_id, monthly_cap_cents, status, created_at) VALUES ('g1', 'k1', 'u2', 500, 'accepted', 1);
+    INSERT INTO ai_usage (id, key_id, user_id, model, input_tokens, output_tokens, cost_microusd, at) VALUES ('use1', 'k1', 'u2', 'claude-opus-5-5', 1, 1, 8, 1);`);
+  migrate(db, [ai.migrations[1]]);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM ai_grants WHERE key_id = ?').get('k1').n, 1, 'grant kept');
+  assert.equal(db.prepare('SELECT key_id FROM ai_usage').get().key_id, 'k1', 'usage kept');
+  assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1, 'foreign keys back on');
+  db.exec("INSERT INTO ai_keys (id, owner_id, provider, label, enc_key, hint, created_at) VALUES ('k2', 'u1', 'google', 'G', 'x', 'AIz…', 1)");
+  assert.throws(() => db.exec("INSERT INTO ai_keys (id, owner_id, provider, label, enc_key, hint, created_at) VALUES ('k3', 'u1', 'nvidia', 'N', 'x', 'n', 1)"), /CHECK/);
 });
