@@ -55,3 +55,9 @@ test('pushRecent: moves to front, no duplicates, capped', () => {
   assert.deepEqual(pushRecent(['a', 'b'], 'b'), ['b', 'a']);
   assert.equal(pushRecent(['a', 'b', 'c'], 'd', 3).length, 3);
 });
+
+test('commandLabel does not double a category the title already has', async () => {
+  const { commandLabel } = await import('./palette-model.js');
+  assert.equal(commandLabel({ category: 'View', title: 'View: Toggle Panel' }), 'View: Toggle Panel');
+  assert.equal(commandLabel({ category: 'View', title: 'Toggle Panel' }), 'View: Toggle Panel');
+});

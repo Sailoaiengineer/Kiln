@@ -56,7 +56,7 @@ export function rankItems(items, query, { key = (i) => i.label, recent = [], idO
 }
 
 // 'Formatter: Format JSON' stays as given; a command with a category gets 'Category: Title'.
-export const commandLabel = (c) => (c.category ? `${c.category}: ${c.title}` : c.title);
+export const commandLabel = (c) => (c.category && !String(c.title).includes(': ') ? `${c.category}: ${c.title}` : c.title);
 
 // Splits a file path into the base name (shown big) and the folder (shown dim). positions refer to the path.
 export function splitPath(path) {
