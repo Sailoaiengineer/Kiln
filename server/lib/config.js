@@ -31,8 +31,8 @@ export function loadConfig(overrides = {}) {
     google: { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET },
     // Verification and reset mail. Production defaults to Resend, because the console transport writes live links to the log.
     mail: {
-      transport: env.KILN_MAIL_TRANSPORT ?? (env.NODE_ENV === 'production' ? 'resend' : 'console'),
-      from: env.KILN_MAIL_FROM ?? 'Kiln <no-reply@localhost>',
+      transport: env.KILN_MAIL_TRANSPORT || (env.NODE_ENV === 'production' ? 'resend' : 'console'),
+      from: env.KILN_MAIL_FROM || 'Kiln <no-reply@localhost>',
       resendApiKey: env.KILN_RESEND_API_KEY ?? '',
     },
     // Members per project, Owner included. Accepting an invite or adding a member past this cap is refused with 409. Integer 2..500.
