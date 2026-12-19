@@ -20,13 +20,15 @@ const VIEWS = {
   error: (msg) => `${icon('triangle-alert', 28)}<div class="title">Preview unavailable</div><div class="pv-hint">${esc(msg)}</div><button class="btn ghost" data-act="retry">Try again</button>`,
 };
 
-export function mountPreview(host, { projectId, doc, onOpenLocation }) {
+// host holds the toolbar and the page (the editor area's preview pane); consoleHost holds the console (the panel's Debug Console tab).
+export function mountPreview(host, { projectId, doc, onOpenLocation, consoleHost }) {
   const files = doc.getMap('files');
   const sizes = VIEWPORTS.map((v) => `<option value="${v.id}">${v.label}</option>`).join('');
   const filters = FILTERS.map(([id, label]) => `<button class="pv-filter" data-act="filter" data-filter="${id}" aria-pressed="${id === 'all'}">${label}<span class="pv-fc">0</span></button>`).join('');
   host.innerHTML = `<div class="pv">
     <div class="pv-bar">
       <button class="icon-btn" data-act="back" aria-label="Back" title="Back" disabled>${icon('chevron-right', 16, 'pv-flip')}</button>
+      <button class="icon-btn" data-act="forward" aria-label="Forward" title="Forward" disabled>${icon('chevron-right', 16)}</button>
       <button class="icon-btn" data-act="reload" aria-label="Reload preview" title="Reload">${icon('redo-2', 15)}</button>
       <label class="pv-addr"><span class="sr">Path in project, press Enter to open</span><input class="pv-input mono" spellcheck="false" autocomplete="off" value="/"></label>
       <select class="pv-size" aria-label="Viewport size" title="Viewport size">${sizes}</select>
@@ -38,7 +40,8 @@ export function mountPreview(host, { projectId, doc, onOpenLocation }) {
       <div class="pv-state empty" hidden></div>
       <span class="pv-dims" hidden></span>
     </div>
-    <section class="pv-console" data-open="true" aria-label="Preview console">
+  </div>`;
+  consoleHost.innerHTML = `<section class="pv-console" data-open="true" aria-label="Preview console">
       <div class="pv-console-bar">
         <button class="pv-console-toggle" data-act="console" aria-expanded="true">${icon('chevron-down', 13)}Console<span class="pv-count" hidden>0</span></button>
         <div class="pv-filters" role="group" aria-label="Show levels">${filters}</div>
@@ -48,13 +51,13 @@ export function mountPreview(host, { projectId, doc, onOpenLocation }) {
       <div class="pv-log" role="log" aria-live="off" aria-label="Console output" tabindex="0"><p class="pv-quiet">No console output yet.</p></div>
       <label class="pv-repl"><span class="pv-prompt" aria-hidden="true">&gt;</span><input class="pv-repl-input mono" spellcheck="false" autocomplete="off" maxlength="${MAX_CODE_CHARS}" aria-label="Evaluate in the preview" placeholder="Evaluate in the preview"></label>
       <p class="sr" aria-live="polite" data-announce></p>
-    </section>
-  </div>`;
-  const $ = (sel) => host.querySelector(sel);
+    </section>`;
+  const $ = (sel) => host.querySelector(sel) ?? consoleHost.querySelector(sel);
   const frame = $('.pv-frame');
   const stateEl = $('.pv-state');
   const addr = $('.pv-input');
   const back = $('[data-act="back"]');
+  const forwardBtn = $('[data-act="forward"]');
   const sizeSel = $('.pv-size');
   const dimsEl = $('.pv-dims');
   const stageEl = $('.pv-stage');
@@ -65,13 +68,14 @@ export function mountPreview(host, { projectId, doc, onOpenLocation }) {
   const logEl = $('.pv-log');
   const quiet = $('.pv-quiet');
   const countEl = $('.pv-count');
-  const filterBtns = [...host.querySelectorAll('[data-act="filter"]')];
+  const filterBtns = [...consoleHost.querySelectorAll('[data-act="filter"]')];
   const repl = $('.pv-repl-input');
   const announce = $('[data-announce]');
 
   let base = null; // '/preview/<capId>/' from the server
   let path = ''; // project path shown in the address field
   const trail = []; // earlier paths, for Back (the iframe's own history is cross-origin)
+  const forward = []; // paths Back stepped over, for Forward
   let view = 'loading'; // 'loading' | 'empty' | 'error' | null = frame showing
   let navSeq = 0;
   let timer = 0;
@@ -93,7 +97,7 @@ export function mountPreview(host, { projectId, doc, onOpenLocation }) {
     stateEl.innerHTML = kind ? VIEWS[kind](msg) : '';
   };
   const showAddr = () => { addr.value = '/' + path; };
-  const updateBack = () => { back.disabled = trail.length === 0; };
+  const updateBack = () => { back.disabled = trail.length === 0; forwardBtn.disabled = forward.length === 0; };
 
   // A preset keeps its real size and is scaled to fit the stage; the frame is centred with a transform.
   const applySize = () => {
@@ -138,14 +142,23 @@ export function mountPreview(host, { projectId, doc, onOpenLocation }) {
 
   const setPath = (p) => {
     const next = cleanPath(p);
-    if (next !== path) { trail.push(path); path = next; }
+    if (next !== path) { trail.push(path); path = next; forward.length = 0; }
     showAddr();
     updateBack();
     show(path);
   };
   const goBack = () => {
     if (!trail.length) return;
+    forward.push(path);
     path = trail.pop();
+    showAddr();
+    updateBack();
+    show(path);
+  };
+  const goForward = () => {
+    if (!forward.length) return;
+    trail.push(path);
+    path = forward.pop();
     showAddr();
     updateBack();
     show(path);
@@ -267,6 +280,7 @@ export function mountPreview(host, { projectId, doc, onOpenLocation }) {
     const el = e.target.closest('[data-act]');
     const act = el?.dataset.act;
     if (act === 'back') goBack();
+    else if (act === 'forward') goForward();
     else if (act === 'reload' || act === 'retry') show(path);
     else if (act === 'open') openTab();
     else if (act === 'auto' || act === 'preserve') el.setAttribute('aria-checked', String(el.getAttribute('aria-checked') !== 'true'));
@@ -294,6 +308,7 @@ export function mountPreview(host, { projectId, doc, onOpenLocation }) {
   const onLoad = () => { if (view === 'loading' && frame.hasAttribute('src')) setView(null); };
 
   host.addEventListener('click', onClick);
+  consoleHost.addEventListener('click', onClick);
   addr.addEventListener('keydown', onKey);
   repl.addEventListener('keydown', onReplKey);
   sizeSel.addEventListener('change', onSize);
@@ -315,7 +330,9 @@ export function mountPreview(host, { projectId, doc, onOpenLocation }) {
       files.unobserveDeep(onChange);
       window.removeEventListener('message', onMessage);
       host.removeEventListener('click', onClick);
+      consoleHost.removeEventListener('click', onClick);
       host.innerHTML = '';
+      consoleHost.innerHTML = ''; // the Debug Console tab falls back to its placeholder
     },
   };
 }
