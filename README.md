@@ -37,6 +37,8 @@ Kiln is a collaborative workspace for small game and 3D teams. You code together
 
 Teams share AI through **API keys**, never through someone's personal subscription. Consumer plans such as Claude Pro or ChatGPT Plus are licensed to one person, so Kiln has no way to connect one.
 
+Kiln works with Anthropic (Claude), OpenAI (GPT), Google Gemini, and Mistral through their API keys. Prices per million tokens are listed in the model picker. A server can also offer local models through **Ollama** (`KILN_OLLAMA_URL`): no key and no cost, and grants still apply. See [docs/DEPLOY.md](docs/DEPLOY.md) for the variables.
+
 ## Run it
 
 You need Node 22 or newer. For code runs, install the language toolchains you want (dev mode), or Docker (production).

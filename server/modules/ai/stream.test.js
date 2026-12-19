@@ -73,8 +73,8 @@ async function until(fn, ms = 3000) {
 // Parses a complete SSE response body into its JSON events.
 const events = (text) => text.split('\n\n').filter(Boolean).map((block) => JSON.parse(block.split('\n').find((l) => l.startsWith('data: ')).slice(6)));
 
-async function setup() {
-  const t = await boot();
+async function setup(overrides = {}) {
+  const t = await boot(overrides);
   const db = t.ctx.db;
   const owner = makeUser(db, 'Alex');
   const grantee = makeUser(db, 'Jamie');
@@ -298,6 +298,129 @@ test('stream: OpenAI format over the route, usage from the final chunk', async (
     const done = events(await r.text()).at(-1);
     assert.equal(done.type, 'done');
     assert.equal(done.costUsd, 0.0001); // 500 x $0.10 + 100 x $0.50 per million
+    s.assertNoReservation();
+  } finally { await s.close(); }
+});
+
+// Gemini streamGenerateContent (alt=sse): a thought part that must not be shown, text parts, and the final chunk with
+// finishReason and the usage counts, which replace the earlier ones. Billed output = 7 candidates + 5 thoughts.
+const GEM = 'AIzaSyFakeFakeFakeFakeFakeFakeFakeFake';
+const MIS = 'Ab3dEf7hIj1kLm9nOp2qRs4t';
+const gemChunk = (text, extra = {}) => ({ candidates: [{ content: { role: 'model', parts: [{ text }] }, index: 0, ...extra }] });
+const gemSse = () => [
+  { candidates: [{ content: { role: 'model', parts: [{ text: 'pondering', thought: true }] } }], usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 1 } },
+  gemChunk(PARTS[0]),
+  gemChunk(PARTS[1]),
+  { ...gemChunk(PARTS[2], { finishReason: 'STOP' }), usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 7, thoughtsTokenCount: 5, totalTokenCount: 24 } },
+].map((c) => `data: ${JSON.stringify(c)}\r\n\r\n`).join('');
+
+// Ollama /api/chat: NDJSON, one object per line; the done line carries the counts.
+const ollamaLines = (parts, input, output) => parts.map((content) => `${JSON.stringify({ model: 'llama3.2', message: { role: 'assistant', content }, done: false })}\n`).join('')
+  + `${JSON.stringify({ model: 'llama3.2', message: { role: 'assistant', content: '' }, done: true, prompt_eval_count: input, eval_count: output })}\n`;
+
+const msgs = [{ role: 'user', content: 'hi' }];
+
+test('streamComplete: Gemini SSE at every byte split: thought parts skipped, usage includes thinking tokens, finishReason ends it', async () => {
+  for (let seed = 1; seed <= 40; seed++) {
+    const deltas = [];
+    const g = fakeProvider(() => ({ sse: gemSse() }), { seed });
+    const out = await streamComplete({ provider: 'google', key: GEM, model: 'gemini-3.5-flash', system: 'sys', messages: msgs, maxTokens: 50, fetch: g.f, onDelta: (t) => deltas.push(t) });
+    assert.deepEqual(deltas, PARTS, `seed ${seed}`);
+    assert.deepEqual(out, { text: PARTS.join(''), inputTokens: 12, outputTokens: 12 }, `seed ${seed}: 7 candidates + 5 thoughts`);
+  }
+  const g = fakeProvider(() => ({ sse: gemSse() }));
+  await streamComplete({ provider: 'google', key: GEM, model: 'gemini-3.5-flash', system: 'sys', messages: msgs, maxTokens: 50, fetch: g.f, onDelta() {} });
+  assert.equal(g.calls[0].url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:streamGenerateContent?alt=sse');
+  assert.equal(g.calls[0].headers['x-goog-api-key'], GEM);
+  assert.equal(g.calls[0].headers.authorization, undefined, 'Gemini takes the key in its own header');
+  assert.deepEqual(g.calls[0].body.systemInstruction, { parts: [{ text: 'sys' }] });
+  assert.equal(g.calls[0].body.generationConfig.maxOutputTokens, 50);
+});
+
+test('streamComplete: a Gemini stream that closes before finishReason fails with what arrived', async () => {
+  const p = fakeProvider(() => ({ sse: `data: ${JSON.stringify(gemChunk('abc'))}\r\n\r\n` }));
+  await assert.rejects(streamComplete({ provider: 'google', key: GEM, model: 'gemini-3.5-flash', messages: msgs, maxTokens: 9, fetch: p.f, onDelta() {} }), (e) => {
+    assert.equal(e.status, 502);
+    assert.equal(e.message, 'Google Gemini stopped the response before it finished. Try again.');
+    assert.equal(e.partial.text, 'abc');
+    return true;
+  });
+});
+
+test('streamComplete: Gemini and Ollama error events fail as 502 with the partial text, never as a crash', async () => {
+  const g = fakeProvider(() => ({ sse: `data: ${JSON.stringify(gemChunk('Hello'))}\n\ndata: ${JSON.stringify({ error: { code: 503, status: 'UNAVAILABLE' } })}\n\n` }));
+  await assert.rejects(streamComplete({ provider: 'google', key: GEM, model: 'gemini-3.5-flash', messages: msgs, maxTokens: 9, fetch: g.f, onDelta() {} }), (e) => {
+    assert.equal(e.status, 502);
+    assert.equal(e.partial.text, 'Hello');
+    return true;
+  });
+  const o = fakeProvider(() => ({ sse: `${JSON.stringify({ message: { content: 'Hi' }, done: false })}\n{"error":"model requires more memory"}\n` }));
+  await assert.rejects(streamComplete({ provider: 'ollama', key: '', model: 'llama3.2', messages: msgs, maxTokens: 9, baseUrl: 'http://ollama.test:11434', fetch: o.f, onDelta() {} }), (e) => {
+    assert.equal(e.status, 502);
+    assert.equal(e.partial.text, 'Hi');
+    return true;
+  });
+});
+
+test('streamComplete: Mistral keeps max_tokens, sends no stream_options, reads usage from the final chunk at every split', async () => {
+  for (let seed = 1; seed <= 20; seed++) {
+    const deltas = [];
+    const m = fakeProvider(() => ({ sse: oai(PARTS, 500, 100) }), { seed });
+    const out = await streamComplete({ provider: 'mistral', key: MIS, model: 'mistral-5-flash', system: 'sys', messages: msgs, maxTokens: 50, fetch: m.f, onDelta: (t) => deltas.push(t) });
+    assert.deepEqual(deltas, PARTS, `seed ${seed}`);
+    assert.deepEqual(out, { text: PARTS.join(''), inputTokens: 500, outputTokens: 100 });
+  }
+  const m = fakeProvider(() => ({ sse: oai(PARTS, 1, 1) }));
+  await streamComplete({ provider: 'mistral', key: MIS, model: 'mistral-5-flash', system: 'sys', messages: msgs, maxTokens: 50, fetch: m.f, onDelta() {} });
+  assert.equal(m.calls[0].url, 'https://api.mistral.ai/v1/chat/completions');
+  assert.equal(m.calls[0].headers.authorization, `Bearer ${MIS}`);
+  assert.equal(m.calls[0].body.max_tokens, 50);
+  assert.equal(m.calls[0].body.max_completion_tokens, undefined);
+  assert.equal(m.calls[0].body.stream_options, undefined);
+  assert.equal(m.calls[0].body.messages[0].role, 'system');
+});
+
+test('streamComplete: Ollama NDJSON at every byte split, usage from the done line, no auth header, URL from baseUrl only', async () => {
+  for (let seed = 1; seed <= 40; seed++) {
+    const deltas = [];
+    const o = fakeProvider(() => ({ sse: ollamaLines(PARTS, 12, 7) }), { seed });
+    const out = await streamComplete({ provider: 'ollama', key: '', model: 'llama3.2', system: 'sys', messages: msgs, maxTokens: 50, baseUrl: 'http://ollama.test:11434', fetch: o.f, onDelta: (t) => deltas.push(t) });
+    assert.deepEqual(deltas, PARTS, `seed ${seed}`);
+    assert.deepEqual(out, { text: PARTS.join(''), inputTokens: 12, outputTokens: 7 });
+  }
+  const o = fakeProvider(() => ({ sse: ollamaLines(PARTS, 1, 1) }));
+  await streamComplete({ provider: 'ollama', key: '', model: 'llama3.2', system: 'sys', messages: msgs, maxTokens: 50, baseUrl: 'http://ollama.test:11434', fetch: o.f, onDelta() {} });
+  assert.equal(o.calls[0].url, 'http://ollama.test:11434/api/chat');
+  assert.deepEqual(o.calls[0].headers, { 'content-type': 'application/json' });
+  assert.equal(o.calls[0].body.stream, true);
+  assert.equal(o.calls[0].body.options.num_predict, 50);
+  assert.equal(o.calls[0].body.messages[0].role, 'system');
+});
+
+test('stream route: Gemini SSE is relayed and billed from its usage, thinking tokens as output', async () => {
+  const s = await setup();
+  try {
+    const key = await s.addKey('google', GEM);
+    s.t.ctx.fetch = fakeProvider(() => ({ sse: gemSse() })).f;
+    const r = await s.stream(s.owner.token, chatBody(key.id, { model: 'gemini-3.5-flash' }));
+    const evs = events(await r.text());
+    assert.deepEqual(evs.slice(0, -1), PARTS.map((text) => ({ type: 'delta', text })));
+    assert.deepEqual(evs.at(-1), { type: 'done', usage: { inputTokens: 12, outputTokens: 12 }, costUsd: 0.000126, remainingUsd: null }); // 12 x $1.50 + 12 x $9 per million
+    s.assertNoReservation();
+  } finally { await s.close(); }
+});
+
+test('stream route: Ollama streams NDJSON relayed as deltas, costs nothing, and calls the configured URL', async () => {
+  const s = await setup({ ollamaUrl: 'http://ollama.internal:11434', ollamaModels: 'llama3.2' });
+  try {
+    const created = await s.t.api('POST', '/api/ai/keys', { provider: 'ollama', label: 'GPU' }, s.owner.token);
+    const mock = fakeProvider(() => ({ sse: ollamaLines(PARTS, 12, 7) }));
+    s.t.ctx.fetch = mock.f;
+    const r = await s.stream(s.owner.token, chatBody(created.data.id, { model: 'llama3.2' }));
+    const evs = events(await r.text());
+    assert.deepEqual(evs.slice(0, -1), PARTS.map((text) => ({ type: 'delta', text })));
+    assert.deepEqual(evs.at(-1), { type: 'done', usage: { inputTokens: 12, outputTokens: 7 }, costUsd: 0, remainingUsd: null });
+    assert.equal(mock.calls[0].url, 'http://ollama.internal:11434/api/chat');
     s.assertNoReservation();
   } finally { await s.close(); }
 });

@@ -6,6 +6,7 @@ import { icon } from '../icons.js';
 import { renderMarkdown, esc } from './markdown.js';
 import { streamChat } from './stream.js';
 import { EDIT_INSTRUCTIONS, stripEdits, parseEdits } from './edits.js';
+import { modelLabel } from './model-catalog.js';
 import { proposeEdits, applyProposal, rejectProposal, listProposals, observeProposals } from './edits-yjs.js';
 import {
   CONTEXT_MAX_FILES, CONTEXT_MAX_CHARS, BUSY_STALE_MS, STATUS_LABEL, newId, initials, fileName, toHistory, fitToBudget,
@@ -127,7 +128,7 @@ export function renderAiThread(host, ctx) {
         ? c.sources.map((x) => `<option value="${esc(x.id)}" ${x.id === c.sourceId ? 'selected' : ''}>${esc(x.ownerName ? `${x.ownerName}’s key · ${x.label}` : `Your key · ${x.label}`)}</option>`).join('')
         : '<option value="">No AI source yet</option>')
       + `</select><select class="input" data-act="ai-model" aria-label="Model"${s ? '' : ' disabled'}>`
-      + models.map((m) => `<option value="${esc(m.id)}" ${m.id === c.model ? 'selected' : ''}>${esc(m.id)}</option>`).join('')
+      + models.map((m) => `<option value="${esc(m.id)}" ${m.id === c.model ? 'selected' : ''}>${esc(modelLabel(m))}</option>`).join('')
       + '</select></div>'
       + (meter ? `<div class="meter${meter.warn ? ' warn' : ''}"><div class="ai-meter-row"><span>${esc(meter.label)}</span><span class="mono">${esc(meter.value)}</span></div>`
         + (meter.showBar ? `<div class="bar"><i style="width:${meter.pct}%"></i></div>` : '') + '</div>' : '');
