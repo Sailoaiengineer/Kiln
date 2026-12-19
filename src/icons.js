@@ -36,7 +36,7 @@ const MAP = {
 // Names with no codicon match, kept as Lucide SVG so nothing renders blank.
 const L = { Cylinder, Cone, Torus, TreePine, Rotate3d, Scaling, Keyboard, UserMinus };
 // Codicon names used directly (identity).
-for (const n of ['add', 'sparkle', 'loading', 'pass', 'pass-filled', 'error', 'circle-slash', 'circle-outline', 'warning', 'info', 'history', 'ellipsis', 'close', 'refresh', 'clear-all', 'collapse-all', 'case-sensitive', 'whole-word', 'regex', 'replace-all', 'source-control', 'git-commit', 'discard', 'go-to-file', 'open-preview', 'layout-sidebar-left', 'layout-sidebar-right', 'layout-panel', 'split-horizontal', 'chevron-up', 'record', 'debug-start', 'symbol-number', 'mail', 'home', 'account', 'organization']) if (!Object.hasOwn(MAP, n)) MAP[n] = n;
+for (const n of ['add', 'sparkle', 'loading', 'pass', 'pass-filled', 'error', 'circle-slash', 'circle-outline', 'warning', 'info', 'history', 'ellipsis', 'close', 'refresh', 'clear-all', 'collapse-all', 'case-sensitive', 'whole-word', 'regex', 'replace-all', 'source-control', 'git-commit', 'discard', 'go-to-file', 'open-preview', 'layout-sidebar-left', 'layout-sidebar-right', 'layout-panel', 'split-horizontal', 'chevron-up', 'record', 'debug-start', 'symbol-number', 'mail', 'home', 'account', 'organization', 'sync', 'bell', 'search', 'package', 'play', 'more']) if (!Object.hasOwn(MAP, n)) MAP[n] = n;
 const LUCIDE = {
   cylinder: 'Cylinder', cone: 'Cone', torus: 'Torus', 'tree-pine': 'TreePine', 'rotate-3d': 'Rotate3d',
   scaling: 'Scaling', keyboard: 'Keyboard', 'user-minus': 'UserMinus',
