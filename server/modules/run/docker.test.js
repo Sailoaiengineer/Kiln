@@ -11,7 +11,7 @@ import path from 'node:path';
 import { createSandbox, missingImages } from './sandbox.js';
 import { LANGUAGES, planRun } from './languages.js';
 import { SHELL_IDLE_MS, toolchainsFromImages } from './index.js';
-import { boot, makeUser, makeProject, wsClient } from '../../test/helpers.js';
+import { boot, makeUser, makeProject, addMember, wsClient } from '../../test/helpers.js';
 
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', timeout: 60000 });
 const daemonUp = (() => { try { docker('info', '--format', '{{.ServerVersion}}'); return true; } catch { return false; } })();
@@ -545,6 +545,57 @@ describe('docker sandbox: toolchains and startup', { skip: SKIP }, () => {
     assert.equal(ended.code, 0);
     assert.deepEqual(await waitGone(dataDir, 10000), []);
     c.close();
+  });
+
+  test('a shared docker terminal: a viewer watches the shell, an Editor types only in type mode, the viewer never', { skip: missing.includes('python:3.12-slim') && 'python image not pulled', timeout: 120000 }, async (t) => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), 'kiln-dock-share-'));
+    await chmod(dataDir, 0o755);
+    const app = await boot({ sandbox: 'docker', dataDir });
+    t.after(async () => {
+      await app.close();
+      assert.deepEqual(await waitGone(dataDir), [], 'a kiln container was left behind');
+      await rm(dataDir, { recursive: true, force: true });
+    });
+    const owner = makeUser(app.ctx.db, 'Owner');
+    const projectId = makeProject(app.ctx.db, owner.user.id);
+    const editor = makeUser(app.ctx.db, 'Edith');
+    addMember(app.ctx.db, projectId, editor.user.id, 'Editor');
+    const viewer = makeUser(app.ctx.db, 'Vic');
+    addMember(app.ctx.db, projectId, viewer.user.id, 'Viewer');
+    app.ctx.services.sync = { onDocUpdate: () => () => {}, getProjectFiles: async () => new Map([['main.py', 'print(1)\n']]) };
+    // Each socket's terminal output, keyed by termId.
+    const screenOf = (c) => {
+      const screens = new Map();
+      c.ws.on('message', (d) => { const m = JSON.parse(d.toString()); if (m.t === 'term.output') screens.set(m.termId, (screens.get(m.termId) ?? '') + m.data); });
+      return (id) => screens.get(id) ?? '';
+    };
+    const o = wsClient(app.port, owner.token); await o.opened;
+    const ownerText = screenOf(o);
+    const { termId } = await o.request({ t: 'term.open', projectId, cols: 80, rows: 24 });
+    await until2(() => ownerText(termId).includes('kiln:/project$'));
+    assert.equal((await o.request({ t: 'term.share', termId, mode: 'view' })).mode, 'view');
+
+    const v = wsClient(app.port, viewer.token); await v.opened;
+    const viewerText = screenOf(v);
+    assert.equal((await v.request({ t: 'term.attach', termId })).t, 'term.attach.ok');
+    o.send({ t: 'term.input', termId, data: 'echo watched-live\r' });
+    await until2(() => viewerText(termId).includes('watched-live'));
+    assert.equal((await v.request({ t: 'term.input', termId, data: 'echo zq\r' })).status, 403);
+
+    const e = wsClient(app.port, editor.token); await e.opened;
+    assert.equal((await e.request({ t: 'term.attach', termId })).t, 'term.attach.ok');
+    assert.equal((await e.request({ t: 'term.input', termId, data: 'echo nope\r' })).status, 403); // view mode
+    assert.equal((await o.request({ t: 'term.share', termId, mode: 'type' })).mode, 'type');
+    assert.equal((await e.request({ t: 'term.input', termId, data: 'echo $((6*7))\r' })).t, 'term.input.ok');
+    await until2(() => ownerText(termId).split('echo $((6*7))').slice(1).some((s) => s.includes('42')));
+    assert.equal((await v.request({ t: 'term.input', termId, data: 'echo zq\r' })).status, 403); // still refused in type mode
+    await new Promise((r) => setTimeout(r, 300));
+    assert.ok(!ownerText(termId).includes('zq'), 'a viewer keystroke reached the shell');
+
+    o.send({ t: 'term.input', termId, data: 'exit\r' });
+    assert.equal((await e.next((m) => m.t === 'term.exit' && m.termId === termId, 15000)).code, 0);
+    assert.equal((await v.next((m) => m.t === 'term.exit' && m.termId === termId, 15000)).code, 0);
+    o.close(); v.close(); e.close();
   });
 
   test('a server that starts removes the containers an earlier server left behind for the same data dir', { skip: missing.includes('python:3.12-slim') && 'python image not pulled', timeout: 120000 }, async (t) => {

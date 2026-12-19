@@ -1,11 +1,14 @@
 // Terminal sessions over term.* events. Docker sandbox: a real sh with a pty inside its own container (runner.shell); keys,
 // resize and close go straight to it. Process sandbox (dev): the Kiln shell below, a JS command set over the project files.
-// Never a host shell.
+// Never a host shell. Sharing: the owner sets mode off | view | type; project members attach as watchers (read-only, or
+// typing in type mode for Editors and above, checked on every input). Only the owner resizes, shares or closes.
 import { HttpError, str } from '../../lib/http.js';
-import { requireRole, newId } from '../../lib/access.js';
+import { requireRole, newId, rank, roleIn } from '../../lib/access.js';
 
 const MAX_TERMS = 2;
 const MAX_HISTORY = 50;
+const SCROLLBACK = 64 * 1024; // characters replayed to a watcher on attach (64 KB of ASCII output)
+const MODES = ['off', 'view', 'type'];
 const PROMPT = 'kiln:/project$ ';
 const CLEAR = '\x1b[2J\x1b[H';
 const WELCOME = 'Kiln shell: a restricted shell over the project files (dev sandbox). Type help for commands.\r\n';
@@ -31,9 +34,36 @@ export function initTerminal(ctx, runner) {
   const docker = ctx.config.sandbox === 'docker';
 
   const prompt = docker ? '' : PROMPT; // docker: sh prints its own prompt, and our echo follows its lines
+  const attached = (term) => [term.client, ...term.watchers.keys()];
+  const ownerOf = (term) => ({ id: term.userId, name: term.user.name });
   const out = (term, data) => {
-    if (!term.exited) term.client.send({ t: 'term.output', termId: term.termId, data: data.replace(/\r?\n/g, '\r\n') });
+    if (term.exited) return;
+    const text = data.replace(/\r?\n/g, '\r\n');
+    term.scrollback += text;
+    if (term.scrollback.length > 2 * SCROLLBACK) term.scrollback = term.scrollback.slice(-SCROLLBACK); // trimmed in batches, not per chunk
+    for (const c of attached(term)) c.send({ t: 'term.output', termId: term.termId, data: text });
   };
+
+  // Project members learn of a sharing change here; the terminal's attached clients get term.people (which carries the mode).
+  const announce = (term) => ctx.hub.publish(`project:${term.projectId}`, { t: 'term.shared', projectId: term.projectId, termId: term.termId, mode: term.mode, owner: ownerOf(term) });
+  // Owner first, then each watcher once, however many sockets they have open.
+  const peopleOf = (term) => {
+    const seen = new Map([[term.userId, { id: term.userId, name: term.user.name, owner: true }]]);
+    for (const w of term.watchers.values()) if (!seen.has(w.id)) seen.set(w.id, { id: w.id, name: w.name, owner: false });
+    return [...seen.values()];
+  };
+  const broadcast = (term, except) => {
+    const msg = { t: 'term.people', termId: term.termId, mode: term.mode, people: peopleOf(term) };
+    for (const c of attached(term)) if (c !== except) c.send(msg);
+  };
+  // Ends one watcher's attachment. A reason is pushed to that client; a socket that already closed gets nothing.
+  const detach = (term, client, reason) => {
+    if (!term.watchers.delete(client)) return;
+    if (reason) client.send({ t: 'term.detached', termId: term.termId, reason });
+    broadcast(term);
+  };
+  // Read from the db on every input: a role change takes effect on the next keystroke.
+  const canType = (term, userId) => term.mode === 'type' && rank(roleIn(ctx.db, term.projectId, userId)) >= rank('Editor');
 
   const closeTerm = (term, code) => {
     if (term.exited) return;
@@ -42,6 +72,9 @@ export function initTerminal(ctx, runner) {
     term.run?.handle.kill();
     term.shell?.kill();
     if (code !== undefined) term.client.send({ t: 'term.exit', termId: term.termId, code });
+    for (const c of term.watchers.keys()) c.send({ t: 'term.exit', termId: term.termId, code: code ?? null });
+    term.watchers.clear();
+    if (term.mode !== 'off') { term.mode = 'off'; announce(term); }
   };
 
   const enqueue = (term, fn) => {
@@ -164,7 +197,7 @@ export function initTerminal(ctx, runner) {
     requireRole(ctx.db, projectId, user.id, 'Editor');
     const cols = size(msg.cols), rows = size(msg.rows);
     if ([...terms.values()].filter((t) => t.userId === user.id).length >= MAX_TERMS) throw new HttpError(429, `At most ${MAX_TERMS} terminals per user`);
-    const term = { termId: newId('t_'), userId: user.id, user, projectId, client, line: '', history: [], hist: 0, pending: '', run: null, shell: null, exited: false, chain: Promise.resolve(), ended: null };
+    const term = { termId: newId('t_'), userId: user.id, user, projectId, client, title: docker ? 'Shell' : 'Kiln shell', mode: 'off', watchers: new Map(), scrollback: '', line: '', history: [], hist: 0, pending: '', run: null, shell: null, exited: false, chain: Promise.resolve(), ended: null };
     terms.set(term.termId, term);
     if (docker) {
       const listener = { output: (data) => out(term, data), exit: (r) => closeTerm(term, r.code ?? 0) };
@@ -184,31 +217,83 @@ export function initTerminal(ctx, runner) {
     return { termId: term.termId };
   }
 
+  // Shared terminals a project member can see and attach to (mode off is private).
+  function list(client, msg) {
+    const projectId = str(msg.projectId, 'projectId', { max: 100 });
+    requireRole(ctx.db, projectId, client.user.id, 'Viewer');
+    return { terminals: [...terms.values()].filter((t) => t.projectId === projectId && t.mode !== 'off')
+      .map((t) => ({ termId: t.termId, owner: ownerOf(t), mode: t.mode, title: t.title })) };
+  }
+
+  function attach(client, msg) {
+    const term = terms.get(str(msg.termId, 'termId', { max: 100 }));
+    if (!term) throw new HttpError(404, 'No such terminal');
+    requireRole(ctx.db, term.projectId, client.user.id, 'Viewer'); // 404 for non-members
+    if (term.userId === client.user.id) throw new HttpError(400, 'This is your own terminal');
+    if (term.mode === 'off') throw new HttpError(404, 'No such terminal');
+    term.watchers.set(client, { id: client.user.id, name: client.user.name });
+    broadcast(term, client); // the reply below carries the same people list to the new watcher
+    return { scrollback: term.scrollback.slice(-SCROLLBACK), mode: term.mode, owner: ownerOf(term), people: peopleOf(term) };
+  }
+
+  // Changing the mode to off detaches every watcher; the owner's own session is untouched.
+  function share(term, mode) {
+    if (term.mode === mode) return { termId: term.termId, mode };
+    term.mode = mode;
+    if (mode === 'off') for (const c of [...term.watchers.keys()]) detach(term, c, 'off');
+    broadcast(term);
+    announce(term);
+    return { termId: term.termId, mode };
+  }
+
   ctx.hub.on('term.', (client, msg) => {
     if (msg.t === 'term.open') return open(client, msg);
+    if (msg.t === 'term.list') return list(client, msg);
+    if (msg.t === 'term.attach') return attach(client, msg);
     const termId = str(msg.termId, 'termId', { max: 100 });
     const term = terms.get(termId);
-    if (!term || term.userId !== client.user.id) throw new HttpError(404, 'No such terminal');
+    const owner = term?.userId === client.user.id;
+    if (!term || (!owner && !term.watchers.has(client))) throw new HttpError(404, 'No such terminal');
     switch (msg.t) {
       case 'term.input': {
         const data = str(msg.data, 'data', { max: 65536 });
+        if (!owner && !canType(term, client.user.id)) throw new HttpError(403, 'This terminal is not open for you to type in');
         enqueue(term, () => input(term, data));
         return {};
       }
       case 'term.resize': {
+        if (!owner) throw new HttpError(403, 'Only the owner can resize this terminal');
         const cols = size(msg.cols), rows = size(msg.rows);
         if (docker) enqueue(term, () => term.shell?.resize(cols, rows));
         return {};
       }
-      case 'term.close': closeTerm(term); return {};
+      case 'term.share': {
+        if (!owner) throw new HttpError(403, 'Only the owner can share this terminal');
+        requireRole(ctx.db, term.projectId, client.user.id, 'Editor');
+        const mode = str(msg.mode, 'mode', { max: 10 });
+        if (!MODES.includes(mode)) throw new HttpError(400, 'mode must be off, view or type');
+        return share(term, mode);
+      }
+      case 'term.detach': if (!owner) detach(term, client); return {};
+      case 'term.close':
+        if (!owner) throw new HttpError(403, 'Only the owner can close this terminal');
+        closeTerm(term);
+        return {};
       default: throw new HttpError(400, `Unknown terminal message ${msg.t}`);
     }
   });
 
-  ctx.hub.onClose((client) => { for (const t of [...terms.values()]) if (t.client === client) closeTerm(t); });
-  // A removed member, or one demoted below Editor, loses their terminals: a shell reads live project files.
+  ctx.hub.onClose((client) => {
+    for (const t of [...terms.values()]) if (t.client === client) closeTerm(t); else detach(t, client);
+  });
+  // A removed member, or one demoted below Editor (projects fires this for both): their own terminals close, since a shell
+  // reads live project files, and any terminal they watch detaches.
   ctx.services.projects?.onMemberRemoved((projectId, userId) => {
-    for (const t of [...terms.values()]) if (t.projectId === projectId && t.userId === userId) closeTerm(t, 1);
+    for (const t of [...terms.values()]) {
+      if (t.projectId !== projectId) continue;
+      if (t.userId === userId) closeTerm(t, 1);
+      else for (const [c, w] of [...t.watchers]) if (w.id === userId) detach(t, c, 'access');
+    }
   });
 
   return {
