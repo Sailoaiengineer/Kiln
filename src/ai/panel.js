@@ -32,7 +32,7 @@ const lineHtml = (l) => {
 };
 const keyOf = (n) => [n.dataset.act, n.dataset.id, n.dataset.path].join('|');
 const EMPTY = '<div class="empty">'
-  + `${icon('sparkles', 24)}<div class="title">Ask the team AI</div>`
+  + `${icon('sparkles', 24)}<div class="title">Ask Kiln AI</div>`
   + '<div>Questions and answers here are visible to everyone in the project.</div></div>';
 
 // Mounts the thread into `host`. ctx: { doc, me: { id, name }, userOf(id) -> { name, color }, canEdit, sources,
@@ -52,9 +52,9 @@ export function renderAiThread(host, ctx) {
   const root = document.createElement('section');
   root.className = `thread ai-thread${c.compact ? ' compact' : ''}`;
   root.setAttribute('aria-label', 'Shared AI');
+  // Messages scroll above a VS Code-style input box: context chips on top, the prompt, then a bottom row with
+  // the key and model pickers, the mode label and send.
   root.innerHTML = `
-    <div class="ai-head" data-r="head"></div>
-    <div class="chips ai-ctx" data-r="ctx"></div>
     <div class="msgs ai-log" data-r="log" role="log" aria-label="Shared AI thread"></div>
     <div class="ai-status" data-r="status"></div>
     <div class="ai-dock">
@@ -63,12 +63,17 @@ export function renderAiThread(host, ctx) {
         <div class="ai-pick-list" data-r="list"></div>
         <div class="ai-pick-note" data-r="pnote"></div>
       </div>
-      <form class="composer ai-composer" data-r="form">
-        <textarea rows="1" data-r="ta" aria-label="Prompt the shared AI"></textarea>
-        <button class="ai-send" data-r="send" type="submit"></button>
+      <form class="composer ai-box ai-composer" data-r="form">
+        <div class="chips ai-ctx" data-r="ctx"></div>
+        <textarea rows="1" data-r="ta" aria-label="Prompt Kiln AI" placeholder="Ask Kiln AI or type / for commands"></textarea>
+        <div class="ai-bar">
+          <div class="ai-foot" data-r="head"></div>
+          <span class="ai-mode">Agent</span>
+          <button class="ai-send" data-r="send" type="submit"></button>
+        </div>
       </form>
-    </div>
-    <div class="ai-note" data-r="note"></div>`;
+      <div class="ai-note" data-r="note"></div>
+    </div>`;
   const el = {};
   root.querySelectorAll('[data-r]').forEach((n) => { el[n.dataset.r] = n; });
   host.appendChild(root);
@@ -118,20 +123,19 @@ export function renderAiThread(host, ctx) {
     renderComposer();
   }
 
+  // Bottom row of the input: whose key is used and which model answers. The cap is shown under the box (renderComposer).
   function renderHead() {
     const s = source();
     const models = c.models.filter((m) => !s || m.provider === s.provider);
-    const meter = meterView(s);
-    el.head.innerHTML = `<div class="ai-src">${icon('key-round', 14, 'faint')}`
-      + `<select class="input" data-act="ai-src" aria-label="AI source"${c.sources.length ? '' : ' disabled'}>`
+    el.head.innerHTML = `<label class="ai-pick">${icon('key-round', 12, 'faint')}`
+      + `<select data-act="ai-src" aria-label="AI source"${c.sources.length ? '' : ' disabled'}>`
       + (c.sources.length
         ? c.sources.map((x) => `<option value="${esc(x.id)}" ${x.id === c.sourceId ? 'selected' : ''}>${esc(x.ownerName ? `${x.ownerName}’s key · ${x.label}` : `Your key · ${x.label}`)}</option>`).join('')
         : '<option value="">No AI source yet</option>')
-      + `</select><select class="input" data-act="ai-model" aria-label="Model"${s ? '' : ' disabled'}>`
-      + models.map((m) => `<option value="${esc(m.id)}" ${m.id === c.model ? 'selected' : ''}>${esc(modelLabel(m))}</option>`).join('')
-      + '</select></div>'
-      + (meter ? `<div class="meter${meter.warn ? ' warn' : ''}"><div class="ai-meter-row"><span>${esc(meter.label)}</span><span class="mono">${esc(meter.value)}</span></div>`
-        + (meter.showBar ? `<div class="bar"><i style="width:${meter.pct}%"></i></div>` : '') + '</div>' : '');
+      + '</select></label>'
+      + `<label class="ai-pick ai-pick-model"><select data-act="ai-model" aria-label="Model"${s ? '' : ' disabled'}>`
+      + models.map((m) => `<option value="${esc(m.id)}" title="${esc(modelLabel(m))}" ${m.id === c.model ? 'selected' : ''}>${esc(m.id)}</option>`).join('')
+      + '</select></label>';
   }
 
   function renderCtx() {
@@ -302,11 +306,11 @@ export function renderAiThread(host, ctx) {
     const openable = listed.has(p.path) || status === 'applied';
     const actions = (openable ? `<button type="button" class="ai-link" data-act="open-file" data-path="${esc(p.path)}">Open file</button>` : '')
       + (canAct
-        ? `<button type="button" class="btn ghost" data-act="reject" data-id="${esc(p.id)}">Reject</button>`
-          + `<button type="button" class="btn primary" data-act="apply" data-id="${esc(p.id)}">${status === 'failed' ? 'Retry' : 'Apply'}</button>`
+        ? `<button type="button" class="btn ghost" data-act="reject" data-id="${esc(p.id)}">Undo</button>`
+          + `<button type="button" class="btn primary" data-act="apply" data-id="${esc(p.id)}">${status === 'failed' ? 'Retry' : 'Keep'}</button>`
         : '');
     return `<div class="ai-prop" data-pid="${esc(p.id)}" data-status="${esc(status)}" tabindex="-1">`
-      + `<div class="ai-prop-h"><span class="ai-prop-path mono" title="${esc(p.path)}">${esc(p.path)}</span>`
+      + `<div class="ai-prop-h">${icon('file-code', 12, 'faint')}<span class="ai-prop-path mono" title="${esc(p.path)}">${esc(p.path)}</span>`
       + `${newFile ? '<span class="badge">New file</span>' : ''}`
       + `<span class="ai-add mono">+${added}</span><span class="ai-del mono">-${removed}</span>`
       + `<span class="ai-chip ${esc(status)}">${esc(STATUS_LABEL[status])}</span></div>`
@@ -354,7 +358,7 @@ export function renderAiThread(host, ctx) {
     const reason = blockedReason({ canEdit: c.canEdit, source: s, capped: meterView(s)?.capped });
     const busy = busyNow();
     el.ta.disabled = !!reason;
-    el.ta.placeholder = reason || 'Ask the team AI… everyone in the project can see this thread';
+    el.ta.placeholder = reason || 'Ask Kiln AI or type / for commands';
     const send = el.send;
     if (stream) {
       send.type = 'button';
@@ -373,7 +377,12 @@ export function renderAiThread(host, ctx) {
       send.innerHTML = icon('send-horizontal', 16);
       send.disabled = !!reason || busy.other || !el.ta.value.trim();
     }
-    el.note.textContent = s ? 'Checked files are sent as context. Usage is billed to the key’s owner, within your cap.' : '';
+    const meter = meterView(s);
+    el.note.innerHTML = s
+      ? `<span>${esc(s.ownerName ? `${s.ownerName}’s key` : 'Your key')}</span>`
+        + (meter ? `<span class="mono${meter.warn ? ' warn' : ''}" title="${esc(meter.label)}">${esc(meter.value)}</span>` : '')
+        + '<span>Checked files are sent as context. Usage is billed to the key’s owner, within the cap.</span>'
+      : '';
   }
 
   // ---------- Asking ----------
@@ -496,6 +505,12 @@ export function renderAiThread(host, ctx) {
     if (!disposed) renderLog();
   }
 
+  function insertCode(btn) {
+    const text = btn.closest('.ai-code')?.querySelector('code')?.textContent ?? '';
+    if (!c.insertText) { c.toast?.('Insert is not available here yet. Copy the code instead.', 'info'); return; }
+    c.insertText(text);
+  }
+
   async function copyCode(btn) {
     const text = btn.closest('.ai-code')?.querySelector('code')?.textContent ?? '';
     try {
@@ -566,6 +581,9 @@ export function renderAiThread(host, ctx) {
         break;
       case 'copy-code':
         copyCode(b);
+        break;
+      case 'insert-code':
+        insertCode(b);
         break;
       case 'stop':
         stop();

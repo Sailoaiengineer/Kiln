@@ -13,6 +13,7 @@ import { mountThread } from './chat/thread.js';
 import { mountRunPanel } from './run/run-panel.js';
 import { mountPreview } from './run/preview.js';
 import { renderAiThread } from './ai/panel.js';
+import { registerCommand, runCommand } from './shell/commands.js';
 import { mountBgRuns } from './ai/runs.js';
 import { createExtensionHost } from './extensions/host.js';
 import { BUILTIN_EXTENSIONS } from './extensions/builtins.js';
@@ -147,13 +148,18 @@ function sidebarViewsHtml() {
     <div class="sb-view" id="view-search" hidden></div>
     <div class="sb-view" id="view-scm" hidden data-own-events></div>
     <aside class="ai-ext sb-view" id="ai-ext" aria-label="Kiln AI" hidden>
-      <div class="panel-head">
-        <span class="ai-ext-title">${icon('sparkles', 14)} KILN AI</span>
-        <div class="seg" role="tablist" style="margin-left:auto">
-          <button data-act="ai-ext-tab" data-v="chat" role="tab">Agent</button>
-          <button data-act="ai-ext-tab" data-v="runs" role="tab">Runs<span class="runs-dot" id="runs-dot" hidden></span></button>
+      <div class="panel-head ai-view-head">
+        <span class="ai-view-title">Kiln AI</span>
+        <div class="ai-view-tabs" role="tablist" aria-label="Kiln AI views">
+          <button data-act="ai-ext-tab" data-v="chat" role="tab" aria-selected="false">Agent</button>
+          <button data-act="ai-ext-tab" data-v="runs" role="tab" aria-selected="false">Runs<span class="runs-dot" id="runs-dot" hidden></span></button>
         </div>
-        <button class="icon-btn" data-act="ai-ext-close" aria-label="Back to Explorer" title="Back to Explorer">${icon('x', 14)}</button>
+        <span class="ai-view-acts">
+          <button class="icon-btn" data-act="ai-ext-new" aria-label="New chat" title="New chat">${icon('add', 16)}</button>
+          <button class="icon-btn" data-act="ai-ext-history" aria-label="Version history" title="Version history">${icon('history', 16)}</button>
+          <button class="icon-btn" data-act="ai-ext-more" aria-label="AI settings" title="AI settings">${icon('ellipsis', 16)}</button>
+          <button class="icon-btn" data-act="ai-ext-close" aria-label="Back to Explorer" title="Back to Explorer">${icon('x', 14)}</button>
+        </span>
       </div>
       <div class="ai-ext-body" id="ai-ext-body"></div>
     </aside>
@@ -538,6 +544,7 @@ function aiCtx(compact) {
     listFiles: () => [...filesMap(P.proj.doc).keys()],
     getFile: (path) => filesMap(P.proj.doc).get(path)?.toString() ?? null,
     openFile: (path) => { if (!isWork()) location.hash = 'code'; openFile(path); },
+    insertText: (text) => { if (!ed?.insertAtCursor) return toast('Insert into the editor is not available yet. Copy the code instead.', 'info'); ed.insertAtCursor(text); },
     onLiveEdit: (live) => handleAiLiveEdit(live),
     projectName: project()?.name ?? '', toast, refreshSources: () => loadAi().then(refreshAi), compact,
   };
@@ -665,6 +672,7 @@ function handleAiLiveEdit(live) {
     return;
   }
   if (banner && label) {
+    banner.querySelector('.pulse')?.replaceWith(Object.assign(document.createElement('span'), { className: 'ai-live-ico', innerHTML: icon('sparkle', 13) }));
     const lines = live.replace ? live.replace.split('\n').length : 0;
     const verb = live.phase === 'writing' ? 'writing' : 'reading';
     label.textContent = `Kiln AI is ${verb} ${live.path}${lines > 0 ? ` · ${lines} line${lines === 1 ? '' : 's'}` : '…'}`;
@@ -746,7 +754,7 @@ function renderRunsIndicators() {
   const sb = $('#sb-runs');
   if (sb) {
     sb.hidden = !pill;
-    if (pill) sb.innerHTML = (pill.kind === 'running' ? '<span class="pulse"></span>' : '') + esc(pill.text);
+    if (pill) sb.innerHTML = (pill.kind === 'running' ? icon('loading', 12, 'spin') : icon('pass', 12)) + esc(pill.text);
   }
 }
 async function loadBgJobs() {
@@ -889,29 +897,47 @@ function settingsBody() {
       <label class="set-row"><span>New password</span><input class="input" type="password" name="next" minlength="10" autocomplete="new-password" required></label>
       <div class="save-bar"><button class="btn primary lg" type="submit">${S.hasPassword === false ? 'Set password' : 'Change password'}</button></div></form>`;
 }
+// AI settings in the VS Code Settings-editor look: each setting is a title, a description and a control.
+// Personal ChatGPT or Claude plans are never shared; only provider API keys are, with per-member caps.
 function aiSettings() {
   const mates = S.members.filter((m) => m.id !== D.me);
   const pending = S.grants.received.filter((g) => g.status === 'pending');
-  return `${pending.length ? `<div class="set-sec"><h2 class="title">Grants for you</h2><div class="list">${pending.map((g) => `<div class="li"><span class="ai-av">${icon('key-round', 13)}</span><div class="grow"><div>${esc(g.ownerName)} offers ${esc(g.keyLabel)}</div><div class="sub">Up to $${g.monthlyCapUsd} a month</div></div><button class="btn primary" data-act="grant-accept" data-id="${esc(g.id)}">Accept</button></div>`).join('')}</div></div>` : ''}
-    <div class="set-sec"><h2 class="title">Your API keys</h2><p>Connect a provider API key to use AI yourself and share it with teammates under caps you set. Personal Pro or Plus plans can’t be shared.</p>
-      ${S.keys.length ? `<div class="list">${S.keys.map((k) => `<div class="li"><span class="ai-av">${icon('key-round', 13)}</span><div class="grow"><div>${esc(k.label)}</div><div class="sub mono">${esc(k.hint)}</div></div><span class="badge ok">Active</span><button class="btn danger" data-act="key-remove" data-id="${esc(k.id)}">Remove</button></div>`).join('')}</div>` : ''}
-      <form class="card" style="padding:16px;display:grid;gap:12px" data-form="key">
-        <div class="grid2"><label class="field"><span>Provider</span><select class="input" name="provider">${providerChoices(S.ollama).map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>
-        <label class="field" data-key-field><span>API key</span><input class="input mono" name="key" type="password" placeholder="sk-ant-..." autocomplete="off" required></label></div>
-        <div class="caption faint" data-models>${modelLines(S.models, 'anthropic').map(esc).join('<br>')}</div>
-        <div class="disclaimer">${icon('triangle-alert', 16)}<p>AI usage on your API key is billed to you by the provider. Shared access can use up credits quickly, especially with large files or many teammates. Set caps you are comfortable with. Kiln does not control provider pricing or limits.</p></div>
-        <label class="check"><input type="checkbox" name="c1" required> I understand usage is billed to me.</label>
-        <label class="check"><input type="checkbox" name="c2" required> I have accepted this provider’s terms, which allow use in team apps.</label>
-        <div><button class="btn primary lg" type="submit">${icon('plug', 15)} Connect key</button></div>
-        <div class="caption faint">The key is encrypted on the server and never shown again, to you or anyone else.</div></form></div>
-    <div class="set-sec"><h2 class="title">Grant teammates access</h2><p>Each person gets a monthly cap. They never see your key.</p>
-      ${S.grants.given.length ? `<div class="list">${S.grants.given.map((g) => { const p = Math.round((g.usedUsd / g.monthlyCapUsd) * 100); return `<div class="li">${av(g.granteeId, '')}<div class="grow"><div>${esc(g.granteeName)} <span class="badge ${g.status === 'accepted' ? 'ok' : ''}">${g.status === 'accepted' ? 'Accepted' : 'Invited'}</span></div><div class="meter" style="margin-top:6px;max-width:260px"><div class="bar"><i style="width:${Math.min(p, 100)}%"></i></div><span class="mono">$${g.usedUsd.toFixed(2)} of $${g.monthlyCapUsd} · ${esc(g.keyLabel)}</span></div></div><button class="btn danger" data-act="grant-revoke" data-id="${esc(g.id)}" data-name="${esc(g.granteeName)}">Revoke</button></div>`; }).join('')}</div>` : ''}
-      <form class="card" style="padding:16px;display:grid;gap:12px" data-form="grant">
-        <div class="grid2"><label class="field"><span>Teammate</span><select class="input" name="who">${mates.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></label>
-        <label class="field"><span>Monthly cap (USD)</span><input class="input mono" name="cap" type="number" min="0.5" max="1000" step="0.5" value="20" required></label></div>
-        <label class="field"><span>Key</span><select class="input" name="key">${S.keys.map((k) => `<option value="${esc(k.id)}">${esc(k.label)}</option>`).join('')}</select></label>
-        <label class="check"><input type="checkbox" name="c" required> I understand this teammate’s usage is billed to my key, up to the cap.</label>
-        <div><button class="btn primary lg" type="submit" ${S.keys.length && mates.length ? '' : 'disabled'}>${icon('send', 15)} Send grant</button>${S.keys.length ? '' : '<span class="caption faint" style="margin-left:10px">Connect a key first</span>'}</div></form></div>`;
+  const providerName = (v) => PROVIDERS.find(([x]) => x === v)?.[1] ?? v;
+  return `<div class="ai-set">
+    <p class="ai-set-note">${icon('info', 14)}<span>Share API keys, not subscriptions. Personal ChatGPT or Claude plans are for your own use under their terms; share a provider API key with per-member caps instead.</span></p>
+    ${pending.length ? `<div class="ai-set-row"><div class="ai-set-title">Kiln AI: Grants for You</div><div class="ai-set-desc">Teammates who offer you access to their key. Accepting lets you use it, up to the cap they set.</div>
+      <div class="ai-set-ctl"><table class="ai-set-table"><thead><tr><th>Owner</th><th>Key</th><th class="num">Cap</th><th></th></tr></thead><tbody>${pending.map((g) => `<tr><td>${esc(g.ownerName)}</td><td>${esc(g.keyLabel)}</td><td class="num">$${g.monthlyCapUsd}/mo</td><td class="num"><button class="btn primary" data-act="grant-accept" data-id="${esc(g.id)}">Accept</button></td></tr>`).join('')}</tbody></table></div></div>` : ''}
+    <div class="ai-set-row">
+      <div class="ai-set-title">Kiln AI: Provider Keys</div>
+      <div class="ai-set-desc">Connect a provider API key to use AI yourself and share it with teammates under caps you set. Keys are encrypted on the server and never shown again. Personal Pro or Plus plans can’t be shared.</div>
+      <div class="ai-set-ctl">
+        ${S.keys.length ? `<table class="ai-set-table"><thead><tr><th>Provider</th><th>Label</th><th>Key</th><th>Owner</th><th class="num">Grants</th><th></th></tr></thead><tbody>${S.keys.map((k) => `<tr><td>${esc(providerName(k.provider))}</td><td>${esc(k.label)}</td><td class="mono">${esc(k.hint)}</td><td>You</td><td class="num">${S.grants.given.filter((g) => g.keyId === k.id).length}</td><td class="num"><button class="btn danger" data-act="key-remove" data-id="${esc(k.id)}">Remove</button></td></tr>`).join('')}</tbody></table>` : '<div class="ai-set-empty">No provider keys connected yet.</div>'}
+        <form class="ai-set-form" data-form="key">
+          <div class="grid2"><label class="field"><span>Provider</span><select class="input" name="provider">${providerChoices(S.ollama).map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>
+          <label class="field" data-key-field><span>API key</span><input class="input mono" name="key" type="password" placeholder="sk-ant-..." autocomplete="off" required></label></div>
+          <div class="caption" data-models>${modelLines(S.models, 'anthropic').map(esc).join('<br>')}</div>
+          <div class="ai-set-warn">${icon('triangle-alert', 14)}<p style="margin:0">AI usage on your API key is billed to you by the provider. Shared access can use up credits quickly, especially with large files or many teammates. Set caps you are comfortable with. Kiln does not control provider pricing or limits.</p></div>
+          <label class="check"><input type="checkbox" name="c1" required> I understand usage is billed to me.</label>
+          <label class="check"><input type="checkbox" name="c2" required> I have accepted this provider’s terms, which allow use in team apps.</label>
+          <div class="ai-set-actions"><button class="btn primary lg" type="submit">${icon('plug', 15)} Connect key</button><span class="caption">Encrypted and never shown again.</span></div>
+        </form>
+      </div>
+    </div>
+    <div class="ai-set-row">
+      <div class="ai-set-title">Kiln AI: Grant Access</div>
+      <div class="ai-set-desc">Each teammate gets a monthly cap. They never see your key. Revoke a grant to stop their access at once.</div>
+      <div class="ai-set-ctl">
+        ${S.grants.given.length ? `<table class="ai-set-table"><thead><tr><th>Member</th><th>Key</th><th>Status</th><th class="num">Used</th><th></th></tr></thead><tbody>${S.grants.given.map((g) => { const p = g.monthlyCapUsd ? Math.round((g.usedUsd / g.monthlyCapUsd) * 100) : 0; return `<tr><td>${esc(g.granteeName)}</td><td>${esc(g.keyLabel)}</td><td><span class="badge ${g.status === 'accepted' ? 'ok' : ''}">${g.status === 'accepted' ? 'Accepted' : 'Invited'}</span></td><td class="num"><span class="mono">$${g.usedUsd.toFixed(2)} of $${g.monthlyCapUsd}</span><div class="meter" style="margin-top:4px"><div class="bar"><i style="width:${Math.min(p, 100)}%"></i></div></div></td><td class="num"><button class="btn danger" data-act="grant-revoke" data-id="${esc(g.id)}" data-name="${esc(g.granteeName)}">Revoke</button></td></tr>`; }).join('')}</tbody></table>` : '<div class="ai-set-empty">No grants yet.</div>'}
+        <form class="ai-set-form" data-form="grant">
+          <div class="grid2"><label class="field"><span>Member</span><select class="input" name="who">${mates.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></label>
+          <label class="field"><span>Monthly cap (USD)</span><input class="input mono" name="cap" type="number" min="0.5" max="1000" step="0.5" value="20" required></label></div>
+          <label class="field"><span>Key</span><select class="input" name="key">${S.keys.map((k) => `<option value="${esc(k.id)}">${esc(k.label)}</option>`).join('')}</select></label>
+          <label class="check"><input type="checkbox" name="c" required> Enable this access. I understand the member’s usage is billed to my key, up to the cap.</label>
+          <div class="ai-set-actions"><button class="btn primary lg" type="submit" ${S.keys.length && mates.length ? '' : 'disabled'}>${icon('send', 15)} Send grant</button>${S.keys.length ? '' : '<span class="caption">Connect a key first</span>'}</div>
+        </form>
+      </div>
+    </div>
+  </div>`;
 }
 const ROLE_RANK = { Viewer: 0, Editor: 1, Admin: 2, Owner: 3 };
 function membersBody() {
@@ -1178,6 +1204,10 @@ const A = {
   'bg3d-reset': () => bg3d?.reset(),
   'open-runs': () => { S.leftPane = 'ai'; S.aiExtTab = 'runs'; if (!isWork()) location.hash = 'ai'; else renderLeftPane(); },
   'ai-ext-tab': (b) => { S.aiExtTab = b.dataset.v; S.leftPane = 'ai'; renderLeftPane(); },
+  // The thread is shared, so "new chat" just moves the cursor to the prompt box.
+  'ai-ext-new': () => { S.aiExtTab = 'chat'; S.leftPane = 'ai'; renderLeftPane(); $('#ai-ext-body textarea')?.focus(); },
+  'ai-ext-history': () => runCommand('kiln.history.open'),
+  'ai-ext-more': () => { S.settingsTab = 'ai'; location.hash = 'prefs'; if (S.route === 'prefs') renderSettings(); },
   'ai-live-follow': (b) => { S.aiLiveFollow = !S.aiLiveFollow; b.classList.toggle('on', S.aiLiveFollow); },
   'ext-panel': (b) => { const pid = b.dataset.panel; S.leftPane = S.leftPane === 'ext:' + pid ? 'explorer' : 'ext:' + pid; if (!isWork()) location.hash = 'code'; else renderLeftPane(); },
   'ext-sb': (b) => { const it = extHost.listStatusItems()[Number(b.dataset.idx)]; if (it?.onClick) it.onClick(); else { const p = extHost.listPanels().find((x) => x.extId === it?.extId); if (p) { S.leftPane = 'ext:' + p.id; renderLeftPane(); } } },
@@ -1457,16 +1487,22 @@ window.kilnDesktop?.onDeepLink((r) => { location.hash = r; });
 initEmail({ toast, showSignIn: () => { $('#app').innerHTML = signinHtml(); initSigninArt(); loadProviders(); }, signOut: () => signOutLocal() });
 boot();
 
-document.addEventListener("keydown", (e) => {
-  if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "a") {
-    if (!P) return;
-    e.preventDefault();
-    if (!isWork()) { S.leftPane = "ai"; location.hash = "ai"; return; }
-    S.leftPane = S.leftPane === "ai" ? "explorer" : "ai";
-    S.route = S.leftPane === "ai" ? "ai" : "code";
-    history.replaceState(null, "", "#" + S.route);
+// Kiln AI commands. kiln.ai.open toggles the AI view (Ctrl+Shift+A), the same as the old key handler did.
+registerCommand({
+  id: 'kiln.ai.open', title: 'Kiln AI: Open Chat', category: 'Kiln AI', keys: 'Ctrl+Shift+A',
+  when: () => !!P,
+  run: () => {
+    if (!isWork()) { S.leftPane = 'ai'; location.hash = 'ai'; return; }
+    S.leftPane = S.leftPane === 'ai' ? 'explorer' : 'ai';
+    S.route = S.leftPane === 'ai' ? 'ai' : 'code';
+    history.replaceState(null, '', '#' + S.route);
     renderLeftPane();
-  }
+  },
+});
+registerCommand({
+  id: 'kiln.ai.runs', title: 'Kiln AI: Show Background Runs', category: 'Kiln AI',
+  when: () => !!P,
+  run: () => A['open-runs'](),
 });
 
 document.addEventListener("keydown", (e) => {

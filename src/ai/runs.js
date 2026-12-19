@@ -5,6 +5,17 @@ import { esc } from './markdown.js';
 import { modelLabel } from './model-catalog.js';
 import { fmtUsd, fmtRelTime, jobPill, upsertJob, validateRunInput } from './runs-model.js';
 
+// Status codicon per run, like the VS Code task and testing trees.
+function statusIcon(j, tone) {
+  if (j.status === 'queued') return ['circle-outline', ''];
+  if (j.status === 'running') return ['loading', 'spin'];
+  if (j.status === 'failed') return ['error', ''];
+  if (j.status === 'canceled') return ['circle-slash', ''];
+  if (tone === 'warn') return ['warning', ''];
+  if (tone === 'ok') return ['pass-filled', ''];
+  return ['pass', ''];
+}
+
 export function mountBgRuns(host, ctx) {
   let c = { ...ctx };
   let settings = null;
@@ -85,7 +96,7 @@ export function mountBgRuns(host, ctx) {
         <span class="mono">${esc(j.id)}</span>
       </div>
       ${j.error ? `<div class="run-err">${esc(j.error)}</div>` : ''}
-      ${changes === null ? `<div class="muted" style="font-size:11px">Loading changes…</div>` : (
+      ${changes === null ? `<div class="muted run-note">Loading changes…</div>` : (
         changes.length ? `<div class="run-files">${changes.map((ch) => {
           const dKey = `${j.id}:${ch.path}`;
           const showDiff = openDiffKey === dKey;
@@ -95,13 +106,13 @@ export function mountBgRuns(host, ctx) {
               <span class="run-delta"><span class="add">+${ch.added || 0}</span><span class="del">-${ch.removed || 0}</span></span>
               <span class="run-pill ${ch.status === 'applied' ? 'ok' : ch.status === 'proposed' ? 'warn' : ch.status === 'failed' ? 'danger' : ''}">${esc(ch.status)}</span>
               ${ch.status === 'proposed' && canEdit() ? `
-                <button type="button" class="btn ghost" style="height:20px;padding:0 6px;font-size:10.5px" data-act="apply-one" data-id="${esc(j.id)}" data-path="${esc(ch.path)}">Apply</button>
-                <button type="button" class="btn ghost" style="height:20px;padding:0 6px;font-size:10.5px" data-act="discard-one" data-id="${esc(j.id)}" data-path="${esc(ch.path)}">Discard</button>` : ''}
-              <button type="button" class="icon-btn" style="width:20px;height:20px" data-act="open-file" data-path="${esc(ch.path)}" title="Open in editor">${icon('external-link', 12)}</button>
+                <button type="button" class="run-btn" data-act="apply-one" data-id="${esc(j.id)}" data-path="${esc(ch.path)}">Apply</button>
+                <button type="button" class="run-btn" data-act="discard-one" data-id="${esc(j.id)}" data-path="${esc(ch.path)}">Discard</button>` : ''}
+              <button type="button" class="icon-btn run-open" data-act="open-file" data-path="${esc(ch.path)}" title="Open in editor" aria-label="Open ${esc(ch.path)} in editor">${icon('external-link', 12)}</button>
             </div>
             ${showDiff ? renderDiffBlocks(ch.blocks) : ''}
           </div>`;
-        }).join('')}</div>` : `<div class="muted" style="font-size:11.5px">No file edits in this run.</div>`
+        }).join('')}</div>` : `<div class="muted run-note">No file edits in this run.</div>`
       )}
       <div class="run-acts">
         ${hasProposed && canEdit() ? `<button type="button" class="btn primary" data-act="apply-all" data-id="${esc(j.id)}">Apply all</button>` : ''}
@@ -123,10 +134,10 @@ export function mountBgRuns(host, ctx) {
     } else if (!enabled) {
       topHtml = `<div class="runs-optin">
         <div class="runs-optin-row">
-          <span style="font-weight:500">Background runs are off</span>
-          ${isAdmin() ? `<button type="button" class="btn primary" style="height:24px;padding:0 10px;font-size:11.5px" data-act="enable-bg">Enable</button>` : ''}
+          <span class="run-strong">Background runs are off</span>
+          ${isAdmin() ? `<button type="button" class="btn primary run-enable" data-act="enable-bg">Enable</button>` : ''}
         </div>
-        <div class="muted" style="font-size:11.5px">${isAdmin()
+        <div class="muted run-note">${isAdmin()
           ? 'Allow Editors to queue server-side AI runs that continue even when their machine is off.'
           : 'Ask a project admin or owner to enable unattended background runs for this project.'}</div>
       </div>`;
@@ -140,7 +151,7 @@ export function mountBgRuns(host, ctx) {
         ${c.sources.length ? `<div class="runs-src-row">
           <select class="input" data-act="src" aria-label="AI key">${c.sources.map((s) => `<option value="${esc(s.id)}" ${s.id === src?.id ? 'selected' : ''}>${esc(s.label || s.provider)}</option>`).join('')}</select>
           <select class="input" data-act="model" aria-label="AI model">${models.map((m) => `<option value="${esc(m.id)}" ${m.id === selectedModel ? 'selected' : ''}>${esc(modelLabel(m.id))}</option>`).join('')}</select>
-        </div>` : `<div class="muted" style="font-size:11.5px">No AI key connected. <a href="#prefs" data-tab="ai" style="color:var(--accent-h)">Manage keys</a></div>`}
+        </div>` : `<div class="muted run-note">No AI key connected. <a href="#prefs" data-tab="ai">Manage keys</a></div>`}
         <div class="runs-mode-seg" role="radiogroup" aria-label="Apply mode">
           <button type="button" data-act="mode" data-v="propose" class="${mode === 'propose' ? 'on' : ''}">Propose diffs</button>
           <button type="button" data-act="mode" data-v="auto_apply" class="${mode === 'auto_apply' ? 'on' : ''}" ${settings.allowAutoApply ? '' : 'disabled title="Project admin must enable Auto-apply"'}>Auto-apply</button>
@@ -159,14 +170,16 @@ export function mountBgRuns(host, ctx) {
           const pill = jobPill(j);
           const active = j.status === 'queued' || j.status === 'running';
           const open = expandedId === j.id;
-          return `<div class="run-row">
-            <div class="run-head" data-act="expand" data-id="${esc(j.id)}">
-              <span class="run-pill ${pill.tone}">${esc(pill.label)}</span>
+          const [sIcon, sCls] = statusIcon(j, pill.tone);
+          return `<div class="run-row${open ? ' open' : ''}">
+            <div class="run-head" data-act="expand" data-id="${esc(j.id)}" role="button" tabindex="0" aria-expanded="${open}">
+              <span class="run-status ${esc(pill.tone)}" title="${esc(pill.label)}">${icon(sIcon, 14, sCls)}</span>
               <span class="run-title" title="${esc(j.prompt)}">${esc(j.prompt)}</span>
               <span class="run-meta">
+                <span class="run-label">${esc(pill.label)}</span>
                 <span>${esc(fmtRelTime(j.finishedAt || j.createdAt))}</span>
                 <span>${esc(fmtUsd(j.costUsd))}</span>
-                ${active && canEdit() ? `<button type="button" class="btn ghost" style="height:20px;padding:0 6px;font-size:10.5px" data-act="cancel" data-id="${esc(j.id)}">Cancel</button>` : ''}
+                ${active && canEdit() ? `<button type="button" class="run-btn" data-act="cancel" data-id="${esc(j.id)}" aria-label="Stop run">Stop</button>` : ''}
               </span>
             </div>
             ${open ? renderDetail(j) : ''}
@@ -174,8 +187,12 @@ export function mountBgRuns(host, ctx) {
         }).join('')
       : `<div class="runs-empty">No background runs yet.<br>Queue a prompt above to let Kiln AI edit files on the server while you're away.</div>`;
 
-    root.innerHTML = `${topHtml}<div class="runs-list">${listHtml}</div>`;
+    root.innerHTML = `${topHtml}<div class="runs-list" aria-label="Background runs">${listHtml}</div>`;
   }
+
+  root.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.run-head')) { e.preventDefault(); e.target.click(); }
+  });
 
   root.addEventListener('input', (e) => {
     const r = e.target.dataset?.r;
