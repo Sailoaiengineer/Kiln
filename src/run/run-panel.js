@@ -1,8 +1,11 @@
-// Bottom run panel for the code workspace: Run/Stop, Output (program stdio), Terminal (term.* session), Problems.
+// Bottom run panel for the code workspace: Run/Stop, Output (program stdio), Terminal (term.* session), Problems,
+// plus a Watch tab for each teammate terminal the user opens (shared terminals, see watch.js).
 import { on, request, send } from '../realtime.js';
 import { get } from '../api.js';
 import { icon } from '../icons.js';
 import { createTerminal } from './terminal.js';
+import { SHARE_MODES, teammateTerminals, peopleLine } from './sharing.js';
+import { openWatch } from './watch.js';
 import './run.css';
 
 const HEIGHT_KEY = 'kiln.run.height';
@@ -12,7 +15,8 @@ const RED = (s) => `\x1b[31m${s}\x1b[39m`;
 const SEV_ICON = { error: 'circle-alert', warning: 'triangle-alert', info: 'info', hint: 'info' };
 const extOf = (p) => (/\.([^./]+)$/.exec(p)?.[1] ?? '').toLowerCase();
 
-export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocation, onDiagnostics, onPreview }) {
+// me() -> { id, role } of the signed-in user in the open project.
+export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocation, onDiagnostics, onPreview, me }) {
   const panel = document.createElement('section');
   panel.className = 'run-panel';
   panel.setAttribute('aria-label', 'Run panel');
@@ -36,7 +40,14 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     </div>
     <div class="run-views">
       <div class="run-view" role="tabpanel" id="run-view-output" aria-labelledby="run-tab-output"><div class="run-xterm run-out"></div></div>
-      <div class="run-view" role="tabpanel" id="run-view-terminal" aria-labelledby="run-tab-terminal" hidden><div class="run-xterm run-pty"></div></div>
+      <div class="run-view" role="tabpanel" id="run-view-terminal" aria-labelledby="run-tab-terminal" hidden>
+        <div class="run-share-bar">
+          <label class="run-share-label">Share <select class="input run-share" aria-label="Share this terminal" disabled>${SHARE_MODES.map((m) => `<option value="${m.id}">${m.label}</option>`).join('')}</select></label>
+          <span class="run-people" aria-live="polite"></span>
+          <div class="run-shared" role="group" aria-label="Teammates' shared terminals"></div>
+        </div>
+        <div class="run-xterm run-pty"></div>
+      </div>
       <div class="run-view run-problems" role="tabpanel" id="run-view-problems" aria-labelledby="run-tab-problems" hidden>
         <ul></ul>
         <p class="run-empty">No problems</p>
@@ -56,6 +67,10 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   const problemsBadge = $('#run-tab-problems .badge');
   const outHost = $('.run-out');
   const ptyHost = $('.run-pty');
+  const shareSel = $('.run-share');
+  const sharePeople = $('.run-share-bar .run-people');
+  const sharedEl = $('.run-shared');
+  const viewsEl = $('.run-views');
 
   let out = null; // program output xterm, created on first show
   let pty = null; // terminal-tab xterm, created on first view
@@ -64,6 +79,9 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   let running = false, starting = false, killAfterStart = false, userKilled = false;
   let runId = null, heldRun = [];
   let termId = null, opening = false, heldPty = [];
+  let shareMode = 'off'; // mode of our own terminal, as the server last confirmed it
+  const watches = new Map(); // termId -> { watch, tab, view } for each open Watch tab
+  let listedFor = null; // project the shared-terminal list was last fetched for
   let typed = ''; // stdin line being typed in the Output tab; sent on Enter
   let diags = [];
 
@@ -86,6 +104,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     langEl.textContent = !path ? 'No file' : !langs ? '' : lang ? (lang.available === false ? `${lang.name} (not installed)` : lang.name) : 'No runner';
     langEl.title = lang?.version ?? '';
     runBtn.disabled = !running && (!path || (!!langs && !lang));
+    if (getProjectId() !== listedFor) refreshShared(); // the shared list belongs to one project
   }
 
   get('/api/run/languages')
@@ -212,6 +231,8 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
       const { cols, rows } = pty.term;
       const r = await request({ t: 'term.open', projectId, cols, rows });
       termId = r.termId;
+      shareMode = 'off';
+      syncShare();
       send({ t: 'term.resize', termId, cols: pty.term.cols, rows: pty.term.rows });
       const held = heldPty;
       heldPty = [];
@@ -228,7 +249,86 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     if (!termId) { if (opening) heldPty.push(m); return; }
     if (m.termId !== termId) return;
     if (m.t === 'term.output') pty.write(m.data);
-    else if (m.t === 'term.exit') { termId = null; pty.write(`\r\n${DIM('Session ended, press Enter to restart')}\r\n`); }
+    else if (m.t === 'term.people') { shareMode = m.mode; syncShare(); sharePeople.textContent = peopleLine(m.people, me().id); }
+    else if (m.t === 'term.exit') { termId = null; shareMode = 'off'; syncShare(); pty.write(`\r\n${DIM('Session ended, press Enter to restart')}\r\n`); }
+  }
+
+  // ---------- Sharing our terminal, and teammates' shared terminals ----------
+  function syncShare() {
+    shareSel.disabled = !termId;
+    shareSel.value = shareMode;
+    if (!termId) sharePeople.textContent = '';
+  }
+
+  shareSel.addEventListener('change', async () => {
+    const id = termId, want = shareSel.value;
+    if (!id) return;
+    try {
+      await request({ t: 'term.share', termId: id, mode: want });
+      shareMode = want;
+    } catch (e) {
+      shareSel.value = shareMode;
+      setStatus(e.message, 'err');
+    }
+  });
+
+  // Lists the teammates' shared terminals of the open project as buttons that open a Watch tab.
+  async function refreshShared() {
+    const projectId = getProjectId();
+    listedFor = projectId;
+    if (!projectId) return sharedEl.replaceChildren();
+    try {
+      const { terminals } = await request({ t: 'term.list', projectId });
+      if (getProjectId() !== projectId) return; // the project changed while listing
+      sharedEl.replaceChildren(...teammateTerminals(terminals, me().id).map((t) => {
+        const b = document.createElement('button');
+        b.className = 'btn ghost run-watch-btn';
+        const mode = SHARE_MODES.find((m) => m.id === t.mode)?.label ?? '';
+        b.textContent = `${t.owner.name}'s terminal`;
+        b.title = `${t.owner.name}'s terminal: ${mode}`;
+        b.addEventListener('click', () => openWatchTab(t));
+        return b;
+      }));
+    } catch {
+      sharedEl.replaceChildren();
+    }
+  }
+
+  // One Watch tab per teammate terminal; opening it again just selects the tab.
+  function openWatchTab(t) {
+    if (watches.has(t.termId)) return select(`watch-${t.termId}`);
+    const name = `watch-${t.termId}`;
+    const tab = document.createElement('button');
+    tab.className = 'tab';
+    tab.id = `run-tab-${name}`;
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-controls', `run-view-${name}`);
+    tab.setAttribute('aria-selected', 'false');
+    tab.tabIndex = -1;
+    tab.dataset.tab = name;
+    tab.textContent = `${t.owner.name}'s terminal`;
+    const watchView = document.createElement('div');
+    watchView.className = 'run-view';
+    watchView.id = `run-view-${name}`;
+    watchView.setAttribute('role', 'tabpanel');
+    watchView.setAttribute('aria-labelledby', tab.id);
+    watchView.hidden = true;
+    tabs.appendChild(tab);
+    viewsEl.appendChild(watchView);
+    select(name); // shown first, so the xterm is sized when it opens
+    const watch = openWatch(watchView, { termId: t.termId, owner: t.owner, getRole: () => me().role, getMe: me, onClose: () => closeWatchTab(t.termId) });
+    watches.set(t.termId, { watch, tab, view: watchView });
+    watch.focus();
+  }
+
+  function closeWatchTab(id) {
+    const w = watches.get(id);
+    if (!w) return;
+    watches.delete(id);
+    w.watch.close();
+    w.tab.remove();
+    w.view.remove();
+    if (view === `watch-${id}`) select('output');
   }
 
   // ---------- Tabs ----------
@@ -241,6 +341,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     }
     for (const v of panel.querySelectorAll('.run-view')) v.hidden = v.id !== `run-view-${name}`;
     if (name === 'output') ensureOut();
+    if (name === 'terminal') refreshShared();
     if (name === 'terminal' && !pty) {
       pty = createTerminal(ptyHost, {
         onData: onPtyInput,
@@ -256,6 +357,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     select(b.dataset.tab);
     if (b.dataset.tab === 'output') out.focus();
     if (b.dataset.tab === 'terminal') pty.focus();
+    if (b.dataset.tab.startsWith('watch-')) watches.get(b.dataset.tab.slice(6))?.watch.focus();
   });
 
   tabs.addEventListener('keydown', (e) => {
@@ -271,7 +373,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   // ---------- Visibility, height ----------
   function toggle(open = panel.hidden) {
     panel.hidden = !open;
-    if (open) { select(view); refresh(); }
+    if (open) { select(view); refresh(); refreshShared(); }
   }
 
   const clampH = (h) => {
@@ -328,6 +430,12 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     on('run.exit', onRunMsg),
     on('term.output', onPtyMsg),
     on('term.exit', onPtyMsg),
+    on('term.people', onPtyMsg),
+    on('term.shared', (m) => {
+      if (m.termId === termId) { shareMode = m.mode; syncShare(); }
+      if (!panel.hidden) refreshShared();
+    }),
+    on('rt.open', () => { if (!panel.hidden) refreshShared(); }),
     on('rt.close', () => {
       if (running) {
         runId = null;
@@ -340,6 +448,8 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
       }
       if (termId) {
         termId = null;
+        shareMode = 'off';
+        syncShare();
         pty.write(`\r\n${RED('Disconnected, press Enter to restart')}\r\n`);
       }
     }),
@@ -357,6 +467,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
       hostRo.disconnect();
       if (runId) request({ t: 'run.kill', runId }).catch(() => {});
       if (termId) request({ t: 'term.close', termId }).catch(() => {});
+      for (const id of [...watches.keys()]) closeWatchTab(id);
       out?.dispose();
       pty?.dispose();
       panel.remove();

@@ -215,6 +215,7 @@ function ensureRunPanel() {
     onOpenLocation: async (file, line, column) => { await openFile(file); ed?.reveal(line, column); },
     onDiagnostics: (diags) => ed?.setDiagnostics(diags),
     onPreview: () => openPreview(),
+    me: () => ME(),
   });
   return runPanel;
 }
