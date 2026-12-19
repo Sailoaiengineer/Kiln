@@ -530,3 +530,16 @@ test('overlapping refreshes: an older response that lands first does not apply e
   await tick();
   assert.equal(store.state.unread.get('c2'), 1);
 });
+
+test('under constant traffic the unread refetch stops after 3 tries and keeps the live counts', async () => {
+  const { store, rt, base } = setup();
+  await store.loadProject(PROJECT);
+  await store.select('c1');
+  let n = 0;
+  // Every snapshot read is followed by a new live message, so no fetch is ever quiet.
+  Object.defineProperty(base, 'unread', { get() { n++; rt.push('chat.message', { channelId: 'c2', message: msg('busy' + n, { channelId: 'c2', userId: 'sam' }) }); return {}; } });
+  rt.reconnects[0]();
+  for (let i = 0; i < 10; i++) await tick();
+  assert.equal(n, 3, 'at most 3 snapshot fetches');
+  assert.equal(store.state.unread.get('c2'), 3, 'all three live messages are counted');
+});

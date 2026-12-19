@@ -96,11 +96,17 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
   // Fetches the unread counts again until no unread change landed while the fetch was in flight. A change that
   // arrived mid-fetch may or may not be in the snapshot; a fetch sent after it is, so the snapshot replaces the
   // local counts rather than adding to them, which keeps a counted message from being counted twice.
+  // Under constant traffic it stops after 3 tries and keeps the higher of each snapshot and local count (never loses one).
   async function fetchUnread() {
-    for (;;) {
+    for (let i = 0; ; i++) {
       const seq = unreadSeq;
       const counts = await api.get('/api/chat/unread');
       if (seq === unreadSeq) return counts;
+      if (i === 2) {
+        const merged = { ...counts };
+        for (const [id, n] of state.unread) merged[id] = Math.max(merged[id] ?? 0, n);
+        return merged;
+      }
     }
   }
 
