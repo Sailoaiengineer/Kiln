@@ -592,7 +592,7 @@ function aiSettings() {
       ${S.keys.length ? `<div class="list">${S.keys.map((k) => `<div class="li"><span class="ai-av">${icon('key-round', 13)}</span><div class="grow"><div>${esc(k.label)}</div><div class="sub mono">${esc(k.hint)}</div></div><span class="badge ok">Active</span><button class="btn danger" data-act="key-remove" data-id="${esc(k.id)}">Remove</button></div>`).join('')}</div>` : ''}
       <form class="card" style="padding:16px;display:grid;gap:12px" data-form="key">
         <div class="grid2"><label class="field"><span>Provider</span><select class="input" name="provider">${providerChoices(S.ollama).map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>
-        <label class="field" data-key-field><span>API key</span><input class="input mono" name="key" type="password" placeholder="sk-..." autocomplete="off" required></label></div>
+        <label class="field" data-key-field><span>API key</span><input class="input mono" name="key" type="password" placeholder="sk-ant-..." autocomplete="off" required></label></div>
         <div class="caption faint" data-models>${modelLines(S.models, 'anthropic').map(esc).join('<br>')}</div>
         <div class="disclaimer">${icon('triangle-alert', 16)}<p>AI usage on your API key is billed to you by the provider. Shared access can use up credits quickly, especially with large files or many teammates. Set caps you are comfortable with. Kiln does not control provider pricing or limits.</p></div>
         <label class="check"><input type="checkbox" name="c1" required> I understand usage is billed to me.</label>
@@ -1071,6 +1071,7 @@ document.addEventListener('change', (e) => {
   if (e.target.name !== 'provider' || f?.dataset.form !== 'key') return;
   const need = keyNeeded(e.target.value);
   f.key.required = need;
+  f.key.placeholder = { anthropic: 'sk-ant-...', openai: 'sk-...', google: 'AIza...', mistral: 'Mistral API key' }[e.target.value] ?? '';
   f.key.closest('[data-key-field]').hidden = !need;
   f.querySelector('[data-models]').innerHTML = modelLines(S.models, e.target.value).map(esc).join('<br>');
 });
