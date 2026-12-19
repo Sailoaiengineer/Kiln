@@ -437,7 +437,7 @@ function renderMessages() {
   if (!P) return;
   $('#v-page').innerHTML = `<div class="chat-page"><aside class="chat-col" id="chat-side"></aside><section class="chat-main" id="chat-main"></section><section class="chat-thread" id="chat-thread" hidden></section></div>`;
   const opts = { users: U, meId: D.me, getRole: () => ME().role };
-  chatViews.push({ scope: 'page', ...mountChatSidebar($('#chat-side'), P.chat, { users: U, onSelect: (id) => P.chat.select(id) }) });
+  chatViews.push({ scope: 'page', ...mountChatSidebar($('#chat-side'), P.chat, { users: U, onSelect: (c) => c && c.id !== P.chat.state.activeId && P.chat.select(c.id).catch((e) => toast(e.message, 'triangle-alert')) }) });
   chatViews.push({ scope: 'page', ...mountChannelView($('#chat-main'), P.chat, opts) });
   chatViews.push({ scope: 'page', ...mountThread($('#chat-thread'), P.chat, opts) });
   const syncThread = () => { const t = $('#chat-thread'); if (t) t.hidden = !P.chat.state.openThreadId; };
