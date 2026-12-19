@@ -13,30 +13,38 @@ const emptyHtml = (text) => `<li class="chat-empty">${esc(text)}</li>`;
 const TEMPLATE = `
 <section class="chat-sec" aria-labelledby="chat-ch-h">
   <header class="chat-sec-h">
-    <h2 class="chat-sec-t" id="chat-ch-h">Channels</h2>
-    <button class="icon-btn" type="button" data-act="browse" aria-label="Browse channels" aria-expanded="false" aria-controls="chat-browse" title="Browse channels">${icon('search', 15)}</button>
-    <button class="icon-btn" type="button" data-act="new-channel" aria-label="Create channel" aria-expanded="false" aria-controls="chat-new-ch" title="Create channel">${icon('plus', 15)}</button>
+    <button type="button" class="chat-sec-t" id="chat-ch-h" data-act="toggle-sec" aria-expanded="true" aria-controls="chat-ch-body">${icon('chevron-down', 14, 'chat-chev')}<span>Channels</span></button>
+    <span class="chat-sec-acts">
+      <button class="icon-btn" type="button" data-act="browse" aria-label="Browse channels" aria-expanded="false" aria-controls="chat-browse" title="Browse channels">${icon('search', 14)}</button>
+      <button class="icon-btn" type="button" data-act="new-channel" aria-label="Create channel" aria-expanded="false" aria-controls="chat-new-ch" title="New channel">${icon('plus', 14)}</button>
+    </span>
   </header>
-  <div class="chat-picker" id="chat-browse" hidden><ul class="chat-list" data-list="browse"></ul></div>
-  <form class="chat-form" id="chat-new-ch" hidden novalidate>
-    <label class="field"><span>Channel name</span>
-      <input class="input" name="name" maxlength="32" autocomplete="off" spellcheck="false" placeholder="design-review" aria-describedby="chat-ch-err" required></label>
-    <label class="chat-row"><span>Private</span><span class="toggle"><input type="checkbox" name="private" role="switch"><i></i></span></label>
-    <p class="chat-err" id="chat-ch-err" role="alert" hidden></p>
-    <div class="chat-form-actions">
-      <button class="btn ghost" type="button" data-act="cancel-channel">Cancel</button>
-      <button class="btn primary" type="submit">Create</button>
-    </div>
-  </form>
-  <ul class="chat-list" data-list="channel"></ul>
+  <div class="chat-sec-body" id="chat-ch-body">
+    <div class="chat-picker" id="chat-browse" hidden><ul class="chat-list" data-list="browse"></ul></div>
+    <form class="chat-form" id="chat-new-ch" hidden novalidate>
+      <label class="field"><span>Channel name</span>
+        <input class="input" name="name" maxlength="32" autocomplete="off" spellcheck="false" placeholder="design-review" aria-describedby="chat-ch-err" required></label>
+      <label class="chat-row"><span>Private</span><span class="toggle"><input type="checkbox" name="private" role="switch"><i></i></span></label>
+      <p class="chat-err" id="chat-ch-err" role="alert" hidden></p>
+      <div class="chat-form-actions">
+        <button class="btn ghost" type="button" data-act="cancel-channel">Cancel</button>
+        <button class="btn primary" type="submit">Create</button>
+      </div>
+    </form>
+    <ul class="chat-list" data-list="channel"></ul>
+  </div>
 </section>
 <section class="chat-sec" aria-labelledby="chat-dm-h">
   <header class="chat-sec-h">
-    <h2 class="chat-sec-t" id="chat-dm-h">Direct messages</h2>
-    <button class="icon-btn" type="button" data-act="new-dm" aria-label="Start a direct message" aria-expanded="false" aria-controls="chat-picker" title="Start a direct message">${icon('plus', 15)}</button>
+    <button type="button" class="chat-sec-t" id="chat-dm-h" data-act="toggle-sec" aria-expanded="true" aria-controls="chat-dm-body">${icon('chevron-down', 14, 'chat-chev')}<span>Direct messages</span></button>
+    <span class="chat-sec-acts">
+      <button class="icon-btn" type="button" data-act="new-dm" aria-label="Start a direct message" aria-expanded="false" aria-controls="chat-picker" title="New direct message">${icon('plus', 14)}</button>
+    </span>
   </header>
-  <div class="chat-picker" id="chat-picker" hidden><ul class="chat-list" data-list="picker"></ul></div>
-  <ul class="chat-list" data-list="dm"></ul>
+  <div class="chat-sec-body" id="chat-dm-body">
+    <div class="chat-picker" id="chat-picker" hidden><ul class="chat-list" data-list="picker"></ul></div>
+    <ul class="chat-list" data-list="dm"></ul>
+  </div>
 </section>
 <p class="chat-err" data-err role="alert" hidden></p>
 <p class="sr" aria-live="polite" data-live></p>`;
@@ -192,10 +200,19 @@ export function mountChatSidebar(host, store, { users = {}, onSelect } = {}) {
     store.openDm(userId).then((ch) => { setPicker(false); onSelect?.(ch); }, (e) => showErr(e.message));
   }
 
+  // Collapses a section (CHANNELS / DIRECT MESSAGES) like a tree view; hidden rows drop out of keyboard nav.
+  function toggleSec(btn) {
+    const open = btn.getAttribute('aria-expanded') !== 'true';
+    btn.setAttribute('aria-expanded', String(open));
+    btn.closest('.chat-sec').classList.toggle('collapsed', !open);
+    btn.parentElement.nextElementSibling.hidden = !open;
+  }
+
   root.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b || !root.contains(b)) return;
-    if (b.dataset.act === 'browse') setBrowse(browsePanel.hidden);
+    if (b.dataset.act === 'toggle-sec') toggleSec(b);
+    else if (b.dataset.act === 'browse') setBrowse(browsePanel.hidden);
     else if (b.dataset.act === 'join') joinChannel(b.dataset.id);
     else if (b.dataset.act === 'new-channel') setForm(form.hidden);
     else if (b.dataset.act === 'cancel-channel') setForm(false);
