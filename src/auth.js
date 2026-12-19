@@ -24,6 +24,18 @@ export async function me() {
 
 export const providers = () => get('/api/auth/providers');
 
+// Email verification and password reset. Verify works signed out (the token is the credential) and returns the user.
+export async function verifyEmail(token) {
+  return (await post('/api/auth/verify', { token })).user;
+}
+
+export const resendVerification = () => post('/api/auth/verify/send');
+
+export const forgotPassword = (email) => post('/api/auth/forgot', { email });
+
+// Revokes every session of the user, so the caller must sign in again.
+export const resetPassword = (token, password) => post('/api/auth/reset', { token, password });
+
 // OAuth starts with a full-page redirect (the server answers 302), so this returns a path to assign to location.href.
 export const oauthUrl = (provider) => `/api/auth/oauth/${encodeURIComponent(provider)}/start`;
 
