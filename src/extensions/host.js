@@ -3,6 +3,15 @@ import { mountSandboxedExtension } from "./sandbox.js";
 // with real sidebar panels, editor commands, status-bar items, and live CSS variable themes.
 
 const KEY_ENABLED = 'kiln.ext.enabled.v1';
+// Custom (Admin-uploaded) code runs in a member's browser only after that member allows this exact code.
+const KEY_APPROVED = 'kiln.ext.approved.v1';
+
+async function codeHash(code) {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return 'raw:' + code; // plain-http origin: no WebCrypto, so key on the code itself
+  const d = await subtle.digest('SHA-256', new TextEncoder().encode(code));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 function safeStorage() {
   try { return typeof localStorage !== 'undefined' ? localStorage : null; } catch { return null; }
@@ -18,6 +27,7 @@ export function createExtensionHost(getEnv) {
   const listeners = new Set();
 
   let enabledSet = loadEnabled();
+  const approved = loadApproved();
   let serverCtx = null; // { projectId, api: { get, post, patch, del } }
 
   function loadEnabled() {
@@ -27,6 +37,19 @@ export function createExtensionHost(getEnv) {
       if (raw) return new Set(JSON.parse(raw));
     } catch {}
     return new Set(['kiln.todo-tree', 'kiln.code-stats']);
+  }
+
+  function loadApproved() {
+    try { return new Set(JSON.parse(safeStorage()?.getItem(KEY_APPROVED) || '[]')); } catch { return new Set(); }
+  }
+  const approvalKey = (ext) => `${serverCtx?.projectId ?? 'local'}|${ext.id}|${ext.codeHash}`;
+  const needsApproval = (ext) => !ext.builtin && !(ext.codeHash && approved.has(approvalKey(ext)));
+  function approve(id) {
+    const ext = catalog.get(id);
+    if (!ext || ext.builtin || !ext.codeHash) return false;
+    approved.add(approvalKey(ext));
+    try { safeStorage()?.setItem(KEY_APPROVED, JSON.stringify([...approved])); } catch {}
+    return enabledSet.has(id) ? activate(id) : true;
   }
 
   function saveEnabled() {
@@ -116,6 +139,7 @@ export function createExtensionHost(getEnv) {
     if (active.has(id)) return true;
     const ext = catalog.get(id);
     if (!ext) return false;
+    if (needsApproval(ext)) { emit(); return false; }
     const disposers = [];
     const api = buildApi(id, disposers);
     try {
@@ -208,8 +232,10 @@ export function createExtensionHost(getEnv) {
           icon: item.icon || 'puzzle',
           permissions: Array.isArray(item.permissions) ? item.permissions : [],
           code: bundle?.code || '',
+          codeHash: await codeHash(bundle?.code || ''),
           builtin: false,
         };
+        if (!serverCtx || serverCtx.projectId !== projectId) return;
         const wasActive = active.has(item.id);
         if (wasActive) deactivate(item.id);
         catalog.set(item.id, manifest);
@@ -262,9 +288,11 @@ export function createExtensionHost(getEnv) {
       icon,
       permissions: perms,
       code: String(code),
+      codeHash: await codeHash(String(code)),
       builtin: false,
     };
     catalog.set(extId, manifest);
+    approve(extId); // the author has read their own code
     enabledSet.add(extId);
     saveEnabled();
     activate(extId);
@@ -310,7 +338,8 @@ export function createExtensionHost(getEnv) {
     uninstallCustom,
     runCommand,
     isEnabled: (id) => enabledSet.has(id),
-    listCatalog: () => [...catalog.values()].map((e) => ({ ...e, enabled: enabledSet.has(e.id), active: active.has(e.id) })),
+    listCatalog: () => [...catalog.values()].map((e) => ({ ...e, enabled: enabledSet.has(e.id), active: active.has(e.id), needsApproval: needsApproval(e) })),
+    approve,
     listPanels: () => [...panels.values()],
     getPanel: (id) => panels.get(id) || null,
     listCommands: () => [...commands.values()],

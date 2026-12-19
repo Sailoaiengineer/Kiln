@@ -322,3 +322,22 @@ test('security hardening: files scope blocks out-of-scope edits, per-file discar
     await s.t.close();
   }
 });
+
+test('revert refuses to overwrite a file a teammate changed after the AI run', async () => {
+  const s = await setup(async () => claudeSse(makeEditReply('src/main.js', 'const x = 1;', 'const x = 99;')));
+  try {
+    await s.api('PATCH', `/api/projects/${s.pid}/ai/settings`, { allowBackgroundJobs: true, allowAutoApply: true }, s.owner.token);
+    const created = await s.api('POST', `/api/projects/${s.pid}/ai/jobs`, { sourceId: s.key.id, model: MODEL, prompt: 'x', applyMode: 'auto_apply' }, s.owner.token);
+    const done = await waitJob(s.api, s.pid, created.data.id, s.owner.token);
+    assert.equal(done.status, 'completed');
+    const later = 'const x = 99;\nconsole.log(x);\n// teammate work\n';
+    await s.t.ctx.services.sync.writeFile(s.pid, 'src/main.js', later);
+    const rev = await s.api('POST', `/api/projects/${s.pid}/ai/jobs/${done.id}/revert`, {}, s.owner.token);
+    assert.equal(rev.status, 200);
+    assert.equal(rev.data.reverted[0].ok, false);
+    assert.match(rev.data.reverted[0].error, /changed after/);
+    assert.equal((await s.t.ctx.services.sync.getProjectFiles(s.pid)).get('src/main.js'), later);
+    const job = (await s.api('GET', `/api/projects/${s.pid}/ai/jobs/${done.id}`, undefined, s.owner.token)).data;
+    assert.equal(job.changes[0].status, 'applied');
+  } finally { await s.close(); }
+});

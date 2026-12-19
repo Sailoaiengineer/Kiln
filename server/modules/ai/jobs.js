@@ -140,7 +140,7 @@ export function initJobs(ctx, deps) {
   const broadcastJob = (projectId, jobId) => {
     const row = db.prepare('SELECT j.*, u.name AS user_name FROM ai_jobs j LEFT JOIN users u ON u.id = j.user_id WHERE j.id = ?').get(jobId);
     if (!row) return;
-    hub.publish(`project:${projectId}`, { type: 'ai.job', job: jobView(row, false) });
+    hub.publish(`project:${projectId}`, { t: 'ai.job', job: jobView(row, false) });
   };
 
   // Applies validated edit blocks to the project's Yjs doc with pre/post Version History snapshots.
@@ -326,7 +326,7 @@ export function initJobs(ctx, deps) {
         const safePath = activePath && (!allowedSet || allowedSet.has(activePath)) ? activePath : null;
         const lineCount = streamedText ? streamedText.split('\n').length : 0;
         hub.publish(`project:${job.project_id}`, {
-          type: 'ai.job.chunk',
+          t: 'ai.job.chunk',
           jobId,
           path: safePath,
           delta: chunk,
@@ -609,9 +609,17 @@ export function initJobs(ctx, deps) {
     const authorTag = [{ id: user.id, name: `${user.name} (revert AI job ${row.id})` }];
     const reverted = [];
     const revertedIndices = new Set();
+    const current = await ctx.services.sync.getProjectFiles(params.projectId);
     for (let i = 0; i < changes.length; i++) {
       const c = changes[i];
       if (c.status !== 'applied') continue;
+      // Only undo a file the job's write is still the latest version of; never overwrite later work.
+      const after = c.afterVersionId ? ctx.services.history?.getVersion?.(params.projectId, c.afterVersionId) : null;
+      if (!after) { reverted.push({ path: c.path, ok: false, error: 'Snapshot no longer available' }); continue; }
+      if (current.get(c.path) !== after.content) {
+        reverted.push({ path: c.path, ok: false, error: 'File changed after the AI run; restore it from Version History instead' });
+        continue;
+      }
       if (c.existedBefore && c.beforeVersionId) {
         const v = ctx.services.history?.getVersion?.(params.projectId, c.beforeVersionId);
         if (!v) { reverted.push({ path: c.path, ok: false, error: 'Snapshot no longer available' }); continue; }

@@ -61,12 +61,13 @@ export function mountExtensionsPanel(host, { extHost, isAdmin = false, openExtPa
                   <div class="ext-card-pub">${esc(e.publisher)} · ${esc(e.category)}</div>
                 </div>
               </div>
-              <p class="ext-card-desc">${esc(e.description)}</p>${e.permissions?.length ? `<div style="display:flex;flex-wrap:wrap;gap:4px">${e.permissions.map((pm) => `<span class="ext-badge" style="background:var(--bg-3);padding:1px 5px;border-radius:4px">${esc(pm)}</span>`).join('')}</div>` : ''}
+              <p class="ext-card-desc">${esc(e.description)}</p>${e.enabled && e.needsApproval ? `<p class="ext-card-pub">Not running. An Admin added this custom code; allow it only if you trust it.</p>` : ''}${e.permissions?.length ? `<div style="display:flex;flex-wrap:wrap;gap:4px">${e.permissions.map((pm) => `<span class="ext-badge" style="background:var(--bg-3);padding:1px 5px;border-radius:4px">${esc(pm)}</span>`).join('')}</div>` : ''}
               <div class="ext-card-acts">
                 ${e.enabled
                   ? `<button class="btn ghost sm" data-toggle="${esc(e.id)}" data-on="0">Disable</button>`
                   : `<button class="btn primary sm" data-toggle="${esc(e.id)}" data-on="1">Install</button>`}
                 ${e.enabled && panelId ? `<button class="btn ghost sm" data-open-panel="${esc(panelId)}">Open</button>` : ''}
+                ${e.enabled && e.needsApproval ? `<button class="btn primary sm" data-approve="${esc(e.id)}" title="An Admin added this code. It runs in your browser only after you allow it.">Allow to run</button>` : ''}
                 ${!e.builtin ? `<button class="btn ghost sm" data-remove="${esc(e.id)}">Remove</button>` : ''}
               </div>
             </div>`;
@@ -84,6 +85,10 @@ export function mountExtensionsPanel(host, { extHost, isAdmin = false, openExtPa
       else { extHost.disable(b.dataset.toggle); toast?.('Extension disabled'); }
     }));
     host.querySelectorAll('[data-open-panel]').forEach((b) => b.addEventListener('click', () => openExtPanel?.(b.dataset.openPanel)));
+    host.querySelectorAll('[data-approve]').forEach((b) => b.addEventListener('click', () => {
+      if (extHost.approve(b.dataset.approve)) toast?.('Extension allowed and running');
+      render();
+    }));
     host.querySelectorAll('[data-remove]').forEach((b) => b.addEventListener('click', async () => {
       try {
         await extHost.uninstallCustom(b.dataset.remove);

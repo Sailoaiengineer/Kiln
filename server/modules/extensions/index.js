@@ -118,7 +118,7 @@ export default {
     const { db, router, hub } = ctx;
 
     const broadcast = (projectId, action, extId) => {
-      hub.publish(`project:${projectId}`, { type: 'extensions.changed', action, extId });
+      hub.publish(`project:${projectId}`, { t: 'extensions.changed', action, extId });
     };
 
     const getProjectExtensionState = (projectId) => {

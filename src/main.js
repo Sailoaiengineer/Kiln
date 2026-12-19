@@ -1017,21 +1017,25 @@ async function connectProject(id) {
   ed?.setReadOnly(!canEdit());
   if (M) M.reattach();
   chat.loadProject(id).then(() => { if (gen !== connectGen) return; const c = chat.state.channels.find((x) => x.name === 'general') ?? chat.state.channels[0]; if (c && !chat.state.activeId) chat.select(c.id); if (S.route === 'messages') renderMessages(); if (isWork()) renderSide(); }).catch((e) => toast(e.message, 'triangle-alert'));
-  const jobChunkBuffers = new Map();
+  // Background jobs only update the banner. They never take over the editor: the stream goes to every
+  // member, and swapping their editor to a read-only preview would block everyone's typing.
+  const jobLive = new Map(); // jobId -> { path }
+  const paintJobBanner = () => {
+    const banner = $('#ai-live-banner'), label = $('#ai-live-text');
+    if (!banner || !label) return;
+    const last = [...jobLive.values()].pop();
+    if (!last) { banner.hidden = true; return; }
+    label.textContent = `Background AI run is writing ${last.path}${jobLive.size > 1 ? ` (+${jobLive.size - 1} more)` : ''}`;
+    banner.hidden = false;
+  };
   P.offs.push(rt.on('ai.job.chunk', (msg) => {
     if (!msg || !msg.jobId) return;
-    if (msg.done) {
-      jobChunkBuffers.delete(msg.jobId);
-      handleAiLiveEdit(null);
-      return;
-    }
-    if (!msg.path) return;
-    const prev = jobChunkBuffers.get(msg.jobId) || { path: msg.path, text: "" };
-    const text = prev.path === msg.path ? prev.text + (msg.delta || "") : (msg.delta || "");
-    jobChunkBuffers.set(msg.jobId, { path: msg.path, text });
-    if (isWork()) handleAiLiveEdit({ path: msg.path, phase: "writing", search: "", replace: text, completedBlocks: [], follow: S.aiLiveFollow });
+    if (msg.done) jobLive.delete(msg.jobId);
+    else if (msg.path) jobLive.set(msg.jobId, { path: msg.path });
+    else return;
+    paintJobBanner();
   }));
-  P.offs.push(rt.on('ai.job', (msg) => { const j = msg?.job; if (!j || j.projectId !== id) return; bgJobs = upsertJob(bgJobs, j); if (isWork() && S.leftPane === 'ai' && S.aiExtTab === 'runs') markRunsSeen(); else renderRunsIndicators(); runsView?.onJobEvent(j); }));
+  P.offs.push(rt.on('ai.job', (msg) => { const j = msg?.job; if (!j || j.projectId !== id) return; if (j.status !== 'running' && jobLive.delete(j.id)) paintJobBanner(); bgJobs = upsertJob(bgJobs, j); if (isWork() && S.leftPane === 'ai' && S.aiExtTab === 'runs') markRunsSeen(); else renderRunsIndicators(); runsView?.onJobEvent(j); }));
   loadAi().then(() => { refreshAi(); loadBgJobs(); });
   extHost.syncFromServer(id, { get, post, patch, del });
   P.offs.push(rt.on('extensions.changed', () => { if (P?.id === id) extHost.syncFromServer(id, { get, post, patch, del }); }));
