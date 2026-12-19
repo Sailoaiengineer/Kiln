@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { boot, makeUser, makeProject, addMember } from '../../test/helpers.js';
-import { initPreview } from './preview.js';
+import vm from 'node:vm';
+import { initPreview, previewHook } from './preview.js';
 
 const CSP = "sandbox allow-scripts allow-forms allow-modals; default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'";
 const SECURITY = { 'content-security-policy': CSP, 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' };
@@ -181,4 +182,128 @@ test('capability minting is limited to 30 per user per minute', async (t) => {
   assert.equal((await s.app.api('POST', `/api/preview/${s.pid}`, {}, s.owner.token)).status, 429);
   // The limit is per user: another member can still mint.
   assert.equal((await s.app.api('POST', `/api/preview/${s.pid}`, {}, s.editor.token)).status, 200);
+});
+
+// Runs the exact injected hook source in a vm context. `top` = opened top-level (the hook must do nothing).
+function runHook({ top = false, fetch } = {}) {
+  const posted = []; // JSON round trip: values built inside the vm context have another realm's prototypes
+  const parentWin = { postMessage: (m, origin) => posted.push([JSON.parse(JSON.stringify(m)), origin]) };
+  const handlers = {};
+  class FakeXHR {
+    constructor() { this.status = 0; this.h = {}; }
+    open(method, url) { this.method = method; this.url = url; }
+    send() {}
+    addEventListener(type, fn) { (this.h[type] ??= []).push(fn); }
+    finish(type, status) { this.status = status; for (const fn of this.h[type] ?? []) fn(); }
+  }
+  const ctx = {
+    console: { log() {}, info() {}, warn() {}, error() {}, debug() {}, table() {} },
+    addEventListener: (type, fn) => { (handlers[type] ??= []).push(fn); },
+    fetch,
+    XMLHttpRequest: FakeXHR,
+    parent: parentWin,
+  };
+  ctx.window = ctx;
+  if (top) ctx.parent = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(`(${previewHook})()`, ctx);
+  const msgs = () => posted.map(([m]) => m);
+  const fire = (type, ev) => (handlers[type] ?? []).forEach((fn) => fn(ev));
+  return { ctx, posted, msgs, fire, parentWin, handlers, FakeXHR };
+}
+
+test('hook is inert when the page is opened top-level', () => {
+  const h = runHook({ top: true });
+  h.ctx.console.log('x');
+  h.fire('message', { source: h.ctx, data: { kilnPreviewEval: true, code: '1' } });
+  assert.deepEqual(h.posted, []);
+  assert.deepEqual(h.handlers, {});
+});
+
+test('hook forwards console levels, objects as pretty JSON and tables flagged as json', () => {
+  const h = runHook();
+  h.ctx.console.log('hi');
+  h.ctx.console.debug('dbg');
+  h.ctx.console.log({ a: 1 });
+  h.ctx.console.table([{ a: 1 }]);
+  h.ctx.console.error(vm.runInContext('new Error("boom")', h.ctx));
+  const [hi, dbg, obj, table, err] = h.msgs();
+  assert.deepEqual([hi.level, hi.args, hi.json], ['log', ['hi'], false]);
+  assert.deepEqual([dbg.level, dbg.args], ['debug', ['dbg']]);
+  assert.deepEqual([obj.args, obj.json], [['{\n  "a": 1\n}'], true]);
+  assert.equal(table.level, 'table');
+  assert.equal(table.json, true);
+  assert.match(table.args[0], /"a": 1/);
+  assert.equal(err.level, 'error');
+  assert.match(err.args[0], /^Error: boom/);
+  assert.ok(h.posted.every(([, origin]) => origin === '*'));
+});
+
+test('eval input is accepted only from the parent window and returns the result', () => {
+  const h = runHook();
+  h.fire('message', { source: h.parentWin, data: { kilnPreviewEval: true, code: '1 + 2' } });
+  assert.deepEqual(h.posted.at(-1)[0], { kilnPreview: true, level: 'result', json: false, repl: true, args: ['3'] });
+  h.fire('message', { source: h.parentWin, data: { kilnPreviewEval: true, code: '({ a: 1 })' } });
+  assert.equal(h.posted.at(-1)[0].json, true);
+});
+
+test('eval messages from any other source are ignored and never run', () => {
+  const h = runHook();
+  const before = h.posted.length;
+  h.fire('message', { source: {}, data: { kilnPreviewEval: true, code: 'globalThis.leaked = 1' } });
+  h.fire('message', { source: h.ctx, data: { kilnPreviewEval: true, code: 'globalThis.leaked = 2' } });
+  assert.equal(h.ctx.leaked, undefined);
+  assert.equal(h.posted.length, before);
+});
+
+test('bad eval input is ignored and a throwing expression is reported as an error', () => {
+  const h = runHook();
+  h.fire('message', { source: h.parentWin, data: { kilnPreviewEval: true, code: 5 } });
+  h.fire('message', { source: h.parentWin, data: 'not an object' });
+  assert.equal(h.posted.length, 0);
+  h.fire('message', { source: h.parentWin, data: { kilnPreviewEval: true, code: 'missingName.x' } });
+  assert.equal(h.posted.at(-1)[0].level, 'error');
+  assert.match(h.posted.at(-1)[0].args[0], /ReferenceError/);
+});
+
+test('uncaught errors and unhandled rejections are forwarded as errors', () => {
+  const h = runHook();
+  h.fire('error', { error: vm.runInContext('new Error("uncaught")', h.ctx) });
+  h.fire('unhandledrejection', { reason: 'nope' });
+  assert.deepEqual(h.msgs().map((m) => m.level), ['error', 'error']);
+  assert.match(h.posted[0][0].args[0], /uncaught/);
+  assert.deepEqual(h.posted[1][0].args, ['nope']);
+});
+
+test('fetch: non-2xx and network failures are logged, and the caller still gets the outcome', async () => {
+  const bad = { ok: false, status: 404 };
+  const h = runHook({ fetch: (input) => ((input.url ?? input) === '/down' ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve(bad)) });
+  const res = await h.ctx.fetch('/missing');
+  assert.equal(res, bad);
+  await assert.rejects(h.ctx.fetch({ url: '/down' }), TypeError);
+  const ok = runHook({ fetch: () => Promise.resolve({ ok: true, status: 200 }) });
+  await ok.ctx.fetch('/fine');
+  assert.deepEqual(h.posted.map(([m]) => m), [
+    { kilnPreview: true, level: 'error', json: false, repl: false, args: ['fetch /missing failed: 404'] },
+    { kilnPreview: true, level: 'error', json: false, repl: false, args: ['fetch /down failed: Failed to fetch'] },
+  ]);
+  assert.deepEqual(ok.posted, []);
+});
+
+test('XHR: non-2xx and network failures are logged, successful requests are not', () => {
+  const h = runHook();
+  const x = new h.ctx.XMLHttpRequest();
+  x.open('GET', '/api/x');
+  x.send();
+  x.finish('loadend', 500);
+  const y = new h.ctx.XMLHttpRequest();
+  y.open('POST', '/api/y');
+  y.send();
+  y.finish('error', 0);
+  y.finish('loadend', 0);
+  const z = new h.ctx.XMLHttpRequest();
+  z.open('GET', '/ok');
+  z.send();
+  z.finish('loadend', 200);
+  assert.deepEqual(h.posted.map(([m]) => m.args[0]), ['XHR GET /api/x failed: 500', 'XHR POST /api/y failed: network error']);
 });

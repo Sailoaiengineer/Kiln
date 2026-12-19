@@ -208,11 +208,13 @@ function closeTab(p) {
 
 // ---------- Run panel + live preview (group 1) ----------
 let runPanel = null;
+// Opens a file at a line and column (run problems, preview console links).
+async function openLocation(file, line, column) { await openFile(file); ed?.reveal(line, column); }
 function ensureRunPanel() {
   runPanel ??= mountRunPanel($('#editor-col'), {
     getProjectId: () => S.project,
     getActivePath: () => S.active,
-    onOpenLocation: async (file, line, column) => { await openFile(file); ed?.reveal(line, column); },
+    onOpenLocation: openLocation,
     onDiagnostics: (diags) => ed?.setDiagnostics(diags),
     onPreview: () => openPreview(),
   });
@@ -222,7 +224,7 @@ let preview = null;
 function openPreview() {
   if (!P) return;
   S.pane = 'preview';
-  if (!preview) preview = mountPreview($('#m-prev'), { projectId: P.id, doc: P.proj.doc });
+  if (!preview) preview = mountPreview($('#m-prev'), { projectId: P.id, doc: P.proj.doc, onOpenLocation: openLocation });
   if (S.model === 'off') setModel('split'); else showPane();
   if (location.hash !== '#code') location.hash = 'code';
 }
