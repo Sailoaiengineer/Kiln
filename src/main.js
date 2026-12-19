@@ -15,6 +15,7 @@ import { mountPreview } from './run/preview.js';
 import { renderAiThread } from './ai/panel.js';
 import { renderScmPage } from './scm/scm-page.js';
 import { openImportDialog } from './scm/import-dialog.js';
+import { mountHistory } from './history/panel.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -156,7 +157,7 @@ function renderTabs() {
   $('#tabs').innerHTML = S.openTabs.map((p) => {
     const n = p.split('/').pop();
     return `<div class="tab ${p === S.active ? 'on' : ''}" role="tab" aria-selected="${p === S.active}"><button data-act="file" data-path="${esc(p)}" style="display:flex;gap:6px;align-items:center">${fileIcon(n)}${esc(n)}</button><button class="x" data-act="close-tab" data-path="${esc(p)}" aria-label="Close ${esc(n)}">${icon('x', 13)}</button></div>`;
-  }).join('') + `<div class="tab-tools"><button class="btn ghost" data-act="run-toggle" title="Run panel" aria-label="Run panel">${icon('square-terminal', 14)}<span class="lbl">Run</span></button><button class="btn ghost" data-act="preview-open" title="Preview" aria-label="Preview">${icon('monitor', 14)}<span class="lbl">Preview</span></button><button class="btn ghost" data-act="model-open" title="Open 3D" aria-label="Open 3D">${icon('box', 14)}<span class="lbl">Open 3D</span></button></div>`;
+  }).join('') + `<div class="tab-tools"><button class="btn ghost" data-act="history-open" title="File history" aria-label="File history">${icon('history', 14)}<span class="lbl">History</span></button><button class="btn ghost" data-act="run-toggle" title="Run panel" aria-label="Run panel">${icon('square-terminal', 14)}<span class="lbl">Run</span></button><button class="btn ghost" data-act="preview-open" title="Preview" aria-label="Preview">${icon('monitor', 14)}<span class="lbl">Preview</span></button><button class="btn ghost" data-act="model-open" title="Open 3D" aria-label="Open 3D">${icon('box', 14)}<span class="lbl">Open 3D</span></button></div>`;
   renderCrumbs();
 }
 // Who else has this file open, from the project's awareness states.
@@ -208,6 +209,18 @@ function closeTab(p) {
 
 // ---------- Run panel + live preview (group 1) ----------
 let runPanel = null;
+// File history drawer (src/history/panel.js): versions, diffs, restore and the deleted-files list.
+let historyPanel = null;
+function ensureHistory() {
+  historyPanel ??= mountHistory($('#editor-col'), {
+    projectId: () => S.project, role: () => ME().role, api: { get, post }, userOf,
+    getCurrent: (path) => { const t = P && filesMap(P.proj.doc).get(path); return t ? t.toString() : null; },
+    watch: (path, fn) => { const t = P && filesMap(P.proj.doc).get(path); if (!t) return () => {}; t.observe(fn); return () => t.unobserve(fn); },
+    hasFile: (path) => !!P && filesMap(P.proj.doc).has(path),
+    openFile, toast,
+  });
+  return historyPanel;
+}
 function ensureRunPanel() {
   runPanel ??= mountRunPanel($('#editor-col'), {
     getProjectId: () => S.project,
@@ -612,12 +625,18 @@ async function loadSettingsData() {
 }
 
 // ---------- Layer: popovers, dialogs, toasts ----------
-function toast(msg, ic = 'circle-check') {
+// action: optional { label, run } for a button in the toast, such as Undo; it stays a little longer.
+function toast(msg, ic = 'circle-check', action) {
   const host = $('#toasts'); if (!host) return;
   const t = document.createElement('div');
   t.className = 'toast'; t.innerHTML = `${icon(ic, 15)}<span>${esc(msg)}</span>`;
+  if (action) {
+    const b = Object.assign(document.createElement('button'), { className: 'btn ghost', type: 'button', textContent: action.label });
+    b.onclick = () => { t.remove(); action.run(); };
+    t.appendChild(b);
+  }
   host.appendChild(t);
-  setTimeout(() => t.remove(), 3600);
+  setTimeout(() => t.remove(), action ? 8000 : 3600);
 }
 let lastFocus;
 function closeLayer() { if ($('#layer')) $('#layer').innerHTML = ''; lastFocus?.focus?.(); }
@@ -671,7 +690,7 @@ async function loadBootstrap(projectId) {
 }
 function disconnectProject() {
   ++connectGen;
-  disposeAi(); disposeScm();
+  disposeAi(); disposeScm(); historyPanel?.close();
   if (!P) return;
   for (const off of P.offs) off();
   disposeChat('page'); disposeChat('side');
@@ -741,7 +760,7 @@ function route() {
   if (location.hash.slice(1) !== r && !(r === 'prefs' && location.hash === '#members')) history.replaceState(null, '', '#' + r);
   S.route = r;
   const app = $('#app');
-  if (r === 'signin') { disconnectProject(); runPanel?.dispose(); runPanel = null; M?.dispose(); M = mP = assetClient = null; app.innerHTML = signinHtml(); initSigninArt(); loadProviders(); return; }
+  if (r === 'signin') { disconnectProject(); runPanel?.dispose(); runPanel = null; historyPanel?.dispose(); historyPanel = null; M?.dispose(); M = mP = assetClient = null; app.innerHTML = signinHtml(); initSigninArt(); loadProviders(); return; }
   if (!$('.shell')) { app.innerHTML = shellHtml(); initDivider(); renderNotifs(); renderOnline(); }
   closeLayer();
   disposeChat('page');
@@ -835,8 +854,10 @@ const A = {
     const dir = S.active?.includes('/') ? S.active.slice(0, S.active.lastIndexOf('/') + 1) : '';
     promptDialog('New file', 'Path', dir, 'Create', (p) => { checkPath(p); if (filesMap(P.proj.doc).has(p)) throw new Error('That file already exists'); createFile(P.proj.doc, p, ''); openFile(p); });
   },
-  'file-menu': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="file-rename" data-path="${esc(b.dataset.path)}">${icon('pencil', 15)} Rename</button><button role="menuitem" data-act="file-delete" data-path="${esc(b.dataset.path)}">${icon('trash-2', 15)} Delete</button></div>`),
+  'file-menu': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="file-history" data-path="${esc(b.dataset.path)}">${icon('history', 15)} File history</button><button role="menuitem" data-act="file-rename" data-path="${esc(b.dataset.path)}">${icon('pencil', 15)} Rename</button><button role="menuitem" data-act="file-delete" data-path="${esc(b.dataset.path)}">${icon('trash-2', 15)} Delete</button></div>`),
   'file-rename': (b) => { const from = b.dataset.path; closeLayer(); promptDialog('Rename file', 'New path', from, 'Rename', (to) => { if (to === from) return; checkPath(to); if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists'); renameFile(P.proj.doc, from, to); }); },
+  'history-open': () => { if (P) ensureHistory().open(S.active); },
+  'file-history': (b) => { closeLayer(); if (P) ensureHistory().open(b.dataset.path); },
   'file-delete': (b) => { const p = b.dataset.path; closeLayer(); confirmDialog(`Delete ${p.split('/').pop()}?`, 'It is removed for everyone in the project.', 'Delete', () => { deleteFile(P.proj.doc, p); toast(`${p} deleted`); }); },
   file: (b) => openFile(b.dataset.path),
   goto: async (b) => { await openFile(b.dataset.path); ed?.reveal(+b.dataset.line); },
