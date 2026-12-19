@@ -8,6 +8,7 @@ import { openDb, migrate } from './lib/db.js';
 import { coreMigrations } from './lib/core-schema.js';
 import { createRouter, send } from './lib/http.js';
 import { createHub } from './lib/ws.js';
+import { createMailer } from './lib/mailer.js';
 import { userForToken, sha256 } from './lib/access.js';
 import { modules } from './modules/index.js';
 
@@ -27,6 +28,7 @@ export async function createApp(overrides = {}) {
     services: {}, // cross-module APIs, e.g. ctx.services.sync.getProjectFiles(projectId)
     onUpgrade: (prefix, fn) => upgrades.push({ prefix, fn }),
   };
+  ctx.services.mailer = createMailer(config, log); // before modules init, so auth can send mail
   for (const m of modules) migrate(db, m.migrations ?? []);
   for (const m of modules) await m.init?.(ctx);
 
