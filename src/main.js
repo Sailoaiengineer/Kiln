@@ -3,8 +3,8 @@ import '@vscode/codicons/dist/codicon.css';
 import './icons.css';
 import './theme.js';
 import { icon } from './icons.js';
-import { brandWatermark } from './brand.js';
-import { registerCommands } from './shell/commands.js';
+import { getCommand, keyLabel, listCommands, registerCommand, registerCommands, runCommand } from './shell/commands.js';
+import { brandMark, brandWatermark } from './brand.js';
 import { languageForPath } from './languages/registry.js';
 import { api, get, post, patch, put, del, getToken, setToken } from './api.js';
 import * as rt from './realtime.js';
@@ -15,19 +15,15 @@ import { createChatStore } from './chat/store.js';
 import { mountChatSidebar } from './chat/sidebar.js';
 import { mountChannelView } from './chat/messages.js';
 import { mountThread } from './chat/thread.js';
-import { registerCommands } from './shell/commands.js';
 import { mountRunPanel } from './run/run-panel.js';
 import { mountPreview } from './run/preview.js';
 import { renderAiThread } from './ai/panel.js';
-import { registerCommand, runCommand } from './shell/commands.js';
 import { mountBgRuns } from './ai/runs.js';
 import { createExtensionHost } from './extensions/host.js';
 import { BUILTIN_EXTENSIONS } from './extensions/builtins.js';
 import { mountExtensionsPanel } from './extensions/panel.js';
 import './extensions/extensions.css';
 import './shell/shell.css';
-import { brandMark } from './brand.js';
-import { registerCommand, registerCommands, getCommand, runCommand, listCommands, keyLabel } from './shell/commands.js';
 import { mountMenuBar } from './shell/menubar.js';
 import { initKeybindings, IS_MAC } from './shell/keybindings.js';
 import { statusBarHtml, initStatusBar, setProject, setOnline, setCursor } from './shell/statusbar.js';
@@ -37,9 +33,10 @@ import { PROVIDERS, providerChoices, keyNeeded, modelLines } from './ai/model-ca
 import { renderScmPage } from './scm/scm-page.js';
 import { openImportDialog } from './scm/import-dialog.js';
 import { mountHistory } from './history/panel.js';
-import { registerCommands } from './shell/commands.js';
 import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink, noteAccount, loadAccount, noticeHtml, clearNotice } from './account/email.js';
 import { takeEmailLink } from './account/email-model.js';
+import { initPalette, openPalette, registerPaletteCommands } from './shell/palette.js';
+import { getTheme, setTheme, THEMES } from './theme.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -751,6 +748,12 @@ const extHost = createExtensionHost(() => ({
 }));
 for (const b of BUILTIN_EXTENSIONS) extHost.registerBuiltin(b);
 extHost.boot();
+initPalette({
+  files: () => (P ? [...filesMap(P.proj.doc).keys()] : []),
+  openFile: (path) => openFile(path),
+  fileIcon,
+  ext: { list: () => extHost.listCommands(), run: (id) => extHost.runCommand(id) },
+});
 
 function renderExtRail() {
   const slot = $("#rail-ext-panels");
@@ -771,28 +774,8 @@ function renderExtStatus() {
   ).join("");
 }
 
-function openCommandPalette() {
-  const cmds = extHost.listCommands();
-  const layer = $("#layer");
-  if (!layer) return;
-  layer.innerHTML = `<div class="modal-bg" id="cmd-bg"><div class="card cmd-palette">
-    <input class="input" id="cmd-q" placeholder="Run extension command…" autofocus>
-    <div class="cmd-list" id="cmd-list"></div>
-  </div></div>`;
-  const paint = () => {
-    const q = ($("#cmd-q")?.value || "").toLowerCase();
-    const hits = cmds.filter((c) => !q || c.label.toLowerCase().includes(q));
-    $("#cmd-list").innerHTML = hits.map((c) => `<button class="ext-row" data-run-cmd="${esc(c.id)}"><span class="ext-row-title">${esc(c.label)}</span></button>`).join("") || "<div class=ext-empty>No matching commands.</div>";
-    $("#cmd-list").querySelectorAll("[data-run-cmd]").forEach((b) => b.addEventListener("click", () => {
-      const id = b.dataset.runCmd;
-      closeLayer();
-      extHost.runCommand(id);
-    }));
-  };
-  $("#cmd-q")?.addEventListener("input", paint);
-  $("#cmd-bg")?.addEventListener("click", (ev) => { if (ev.target.id === "cmd-bg") closeLayer(); });
-  paint();
-}
+// Kept for callers (Ctrl+Shift+P used to call it); the palette itself lives in shell/palette.js.
+function openCommandPalette() { openPalette('>'); }
 
 function openExtModal(html, wire) {
   const layer = $("#layer");
@@ -974,20 +957,44 @@ async function loadAi() {
   if (!ok.some((m) => m.id === S.aiModel)) S.aiModel = ok[0]?.id ?? null;
 }
 
-// ---------- Hub ----------
+// ---------- Hub: the Welcome editor (route #hub) ----------
 function renderHub() {
   const mates = Object.values(U).filter((u) => u.id !== D.me && u.role);
-  $('#v-page').innerHTML = `<div class="page"><div class="page-in">
-    <div class="page-head"><div><h1 class="display">Projects</h1><p>Your collaborative workspaces</p></div><div style="display:flex;gap:8px"><button class="btn ghost lg" data-act="gh-import">${icon('github', 16)} Import from GitHub</button><button class="btn primary lg" data-act="new-project">${icon('plus', 16)} New project</button></div></div>
-    ${D.projects.length ? `<div class="hub-grid">${D.projects.map((p) => `<div class="card pcard ${p.id === S.project ? 'cur' : ''}" data-act="open-project" data-id="${esc(p.id)}" role="button" tabindex="0" aria-label="Open ${esc(p.name)}">
-      <div class="top"><span class="pi">${icon(p.icon || 'code-xml', 18)}</span><span class="title">${esc(p.name)}</span><span class="badge" style="margin-left:auto">${esc(p.role ?? '')}</span></div><p>${esc(p.desc ?? p.description ?? '')}</p>
-      <div class="foot"><span class="stack">${(p.members ?? []).slice(0, 5).map((m) => av(m, 'sm', false)).join('')}</span><span class="dot" style="width:6px;height:6px"></span>${p.online ?? 0} online</div></div>`).join('')}</div>`
-    : `<div class="empty card" style="padding:40px">${icon('folder-plus', 28)}<div class="title">No projects yet</div><div class="muted">Create one, or open an invite link from a teammate.</div></div>`}
-    ${project() ? `<div class="hub-lower">
-      <div><div class="sub-h"><h2 class="title">Recent activity · ${esc(project().name)}</h2></div>${D.activity.length ? `<div class="feed">${D.activity.map((a) => `<div class="feed-item">${av(a.who, '', false)}<div><div><b style="font-weight:600">${esc(userOf(a.who).name)}</b><span class="t">${esc(a.time)}</span></div><div>${esc(a.text)}</div><div class="s">${esc(a.sub)}</div></div></div>`).join('')}</div>` : '<p class="muted">Nothing yet.</p>'}</div>
-      <div><div class="sub-h"><h2 class="title">Teammates</h2><span class="caption" style="color:#86EFAC;display:flex;gap:6px;align-items:center"><span class="dot" style="width:6px;height:6px"></span>${mates.filter((u) => u.online).length} online</span></div>
-        ${mates.length ? `<div class="mates">${mates.map((u) => `<div class="mate">${av(u.id, 'lg')}<div><div style="font-weight:500">${esc(u.name)}</div><div class="caption muted">${esc(u.title || u.role)}</div></div><button class="icon-btn r" data-act="dm-go" data-id="${esc(u.id)}" aria-label="Message ${esc(u.name)}">${icon('message-square', 15)}</button></div>`).join('')}</div>` : `<p class="muted">Invite teammates with Share.</p>`}</div>
-    </div>` : ''}</div></div>`;
+  const cur = project();
+  $('#v-page').innerHTML = `<div class="page-editor">
+    <div class="tab-head">${icon('house', 14)}<span>Welcome</span></div>
+    <div class="page welcome"><div class="page-in">
+      <header class="wel-hero">${brandMark(48)}<div><h1 class="wel-title">Kiln</h1><p class="wel-sub">Code, chat, and build 3D together</p></div></header>
+      <div class="wel-cols">
+        <section class="wel-col" aria-labelledby="wel-start">
+          <h2 class="wel-h" id="wel-start">Start</h2>
+          <ul class="wel-list">
+            <li><button class="wel-link" data-act="new-project">${icon('plus', 14)} New Project...</button></li>
+            <li><button class="wel-link" data-act="gh-import">${icon('github', 14)} Import from GitHub...</button></li>
+            <li><button class="wel-link" data-act="open-invite">${icon('link', 14)} Open invite link...</button></li>
+          </ul>
+          <h2 class="wel-h">Recent</h2>
+          ${D.projects.length ? `<ul class="wel-list">${D.projects.map((p) => `<li><button class="wel-link ${p.id === S.project ? 'cur' : ''}" data-act="open-project" data-id="${esc(p.id)}" aria-label="Open ${esc(p.name)}"${p.id === S.project ? ' aria-current="true"' : ''}>${icon(p.icon || 'code-xml', 14)} <span class="wel-name">${esc(p.name)}</span><span class="faint">${esc(p.role ?? '')} · ${p.online ?? 0} online${p.id === S.project ? ' · current' : ''}</span></button></li>`).join('')}</ul>`
+            : '<p class="muted wel-empty">No projects yet. Create one, or open an invite link from a teammate.</p>'}
+        </section>
+        <section class="wel-col" aria-labelledby="wel-walk">
+          <h2 class="wel-h" id="wel-walk">Walkthroughs</h2>
+          <div class="wel-cards">
+            <button class="wel-card" data-act="share"><span class="wel-card-t">Invite your team</span><span class="muted">Make a link for a role and send it yourself.</span></button>
+            <a class="wel-card" href="#prefs" data-tab="ai"><span class="wel-card-t">Share AI keys (BYOK)</span><span class="muted">Connect your own provider key and share it with teammates under caps you set.</span></a>
+            <button class="wel-card" data-act="model-open" ${cur ? '' : 'disabled'}><span class="wel-card-t">Open the 3D modeler</span><span class="muted">Build and edit a shared 3D scene with your team.</span></button>
+          </div>
+        </section>
+      </div>
+      ${cur ? `<div class="wel-cols wel-lower">
+        <section class="wel-col" aria-labelledby="wel-act"><h2 class="wel-h" id="wel-act">Recent activity · ${esc(cur.name)}</h2>
+          ${D.activity.length ? `<div class="wel-rows">${D.activity.map((a) => `<div class="wel-row">${av(a.who, 'sm', false)}<div class="grow"><div><b class="wel-b">${esc(userOf(a.who).name)}</b> ${esc(a.text)}</div><div class="faint">${esc(a.time)}${a.sub ? ` · ${esc(a.sub)}` : ''}</div></div></div>`).join('')}</div>` : '<p class="muted">Nothing yet.</p>'}
+        </section>
+        <section class="wel-col" aria-labelledby="wel-mates"><h2 class="wel-h" id="wel-mates">Teammates · ${mates.filter((u) => u.online).length} online</h2>
+          ${mates.length ? `<div class="wel-rows">${mates.map((u) => `<div class="wel-row">${av(u.id, 'sm')}<div class="grow"><div>${esc(u.name)}</div><div class="faint">${esc(u.title || u.role)}</div></div><button class="icon-btn" data-act="dm-go" data-id="${esc(u.id)}" aria-label="Message ${esc(u.name)}" title="Message">${icon('message-square', 14)}</button></div>`).join('')}</div>` : '<p class="muted">Invite teammates with Share.</p>'}
+        </section>
+      </div>` : ''}
+    </div></div></div>`;
 }
 
 // ---------- Search: across the open project's files ----------
@@ -1026,27 +1033,42 @@ function renderScm() {
   });
 }
 
-const TABS = [['profile', 'user', 'Profile'], ['ai', 'key-round', 'AI and keys'], ['members', 'users', 'Members'], ['privacy', 'shield', 'Account']];
+const TABS = [['profile', 'user', 'Profile'], ['ai', 'key-round', 'Kiln AI'], ['members', 'users', 'Members'], ['privacy', 'shield', 'Account'], ['appearance', 'palette', 'Appearance']];
+// Settings editor: a search box, a table of contents on the left and one row per setting.
 function renderSettings() {
-  $('#v-page').innerHTML = `<div class="settings">
-    <nav class="set-nav" aria-label="Settings sections"><h2 class="display">Settings</h2>${TABS.map(([k, ic, t]) => `<button class="${S.settingsTab === k ? 'on' : ''}" data-act="set-tab" data-v="${k}">${icon(ic)}<span>${t}</span></button>`).join('')}</nav>
-    <div class="set-main"><div class="set-in" id="set-in">${settingsBody()}</div></div></div>`;
+  $('#v-page').innerHTML = `<div class="page-editor">
+    <div class="tab-head">${icon('settings', 14)}<span>Settings</span></div>
+    <div class="set-search">${icon('search', 14)}<input class="input" id="set-q" placeholder="Search settings" aria-label="Search settings"></div>
+    <div class="settings"><nav class="set-nav" aria-label="Settings sections">${TABS.map(([k, , t]) => `<button class="${S.settingsTab === k ? 'on' : ''}" data-act="set-tab" data-v="${k}"${S.settingsTab === k ? ' aria-current="true"' : ''}>${t}</button>`).join('')}</nav>
+    <div class="set-main"><div class="set-in" id="set-in">${settingsBody()}</div></div></div></div>`;
+  $('#set-q').addEventListener('input', applySettingsFilter);
+}
+// One setting: 'Category: Title' over a muted description, the control below. Simple controls are labels; complex ones use div.
+const setRow = (cat, title, desc, control, tag = 'label') => `<${tag} class="set-row" data-set-row><span class="set-meta"><span class="set-name">${cat ? `<b>${esc(cat)}:</b> ` : ''}${esc(title)}</span>${desc ? `<span class="set-desc">${esc(desc)}</span>` : ''}</span><span class="set-ctl">${control}</span></${tag}>`;
+function applySettingsFilter() {
+  const q = ($('#set-q')?.value || '').trim().toLowerCase();
+  const host = $('#set-in'); if (!host) return;
+  host.querySelectorAll('[data-set-row]').forEach((r) => { r.hidden = !!q && !r.textContent.toLowerCase().includes(q); });
+  host.querySelectorAll('.set-sec').forEach((s) => { s.hidden = !!q && !s.textContent.toLowerCase().includes(q); });
 }
 function settingsBody() {
   const t = S.settingsTab, me = ME();
   if (t === 'profile') return `<div class="set-sec"><h2 class="title">Profile</h2><div class="profile">${av(D.me, 'xl', false)}<div><div class="title">${esc(me.name)}</div><div class="muted">${esc(me.email)}</div><div class="faint">${esc(me.title || '')}${me.role ? ` · ${esc(me.role)} in ${esc(project()?.name ?? '')}` : ''}</div></div></div></div>
     <form class="set-sec" data-form="profile"><h2 class="title">Account details</h2>
-      <label class="set-row"><span>Display name</span><input class="input" name="name" value="${esc(me.name)}" maxlength="80" required></label>
-      <div class="set-row"><span id="em-label">Email address</span><div><input class="input" value="${esc(me.email)}" readonly aria-readonly="true" aria-labelledby="em-label"><div class="email-status" id="email-status">${emailStatusHtml()}</div></div></div>
-      <label class="set-row"><span>Title</span><input class="input" name="title" value="${esc(me.title || '')}" maxlength="80"></label>
-      <label class="set-row"><span>Colour</span><input type="color" name="color" value="${esc(me.color)}" aria-label="Your colour for cursors and avatars"></label>
+      ${setRow('Profile', 'Display Name', 'Shown to teammates in chat, on cursors and in the member list.', `<input class="input" name="name" value="${esc(me.name)}" maxlength="80" required>`)}
+      <div class="set-row" data-set-row><span class="set-meta"><span class="set-name" id="em-label"><b>Profile:</b> Email Address</span><span class="set-desc">Used to sign in and for account messages.</span></span><span class="set-ctl"><input class="input" value="${esc(me.email)}" readonly aria-readonly="true" aria-labelledby="em-label"><span class="email-status" id="email-status">${emailStatusHtml()}</span></span></div>
+      ${setRow('Profile', 'Title', 'Your role or job, shown under your name.', `<input class="input" name="title" value="${esc(me.title || '')}" maxlength="80">`)}
+      ${setRow('Profile', 'Colour', 'Your colour for cursors and avatars.', `<input type="color" name="color" value="${esc(me.color)}" aria-label="Your colour for cursors and avatars">`)}
       <div class="save-bar"><button class="btn primary lg" type="submit">Save changes</button></div></form>`;
   if (t === 'ai') return aiSettings();
   if (t === 'members') return membersBody();
-  return `<div class="set-sec"><h2 class="title">Sign out</h2><p>Signs you out on this device.</p><div><button class="btn ghost lg" data-act="sign-out">${icon('log-out', 15)} Sign out</button></div></div>
-    <form class="set-sec" data-form="password"><h2 class="title">${S.hasPassword === false ? 'Set a password' : 'Change password'}</h2><p>${S.hasPassword === false ? 'Also lets you sign in with your email. ' : ''}Signs you out everywhere else.</p>
-      ${S.hasPassword === false ? '' : '<label class="set-row"><span>Current password</span><input class="input" type="password" name="current" autocomplete="current-password" required></label>'}
-      <label class="set-row"><span>New password</span><input class="input" type="password" name="next" minlength="10" autocomplete="new-password" required></label>
+  if (t === 'appearance') return `<div class="set-sec"><h2 class="title">Appearance</h2>
+    ${setRow('Appearance', 'Color Theme', 'Colours for the editor, side bars, menus and dialogs.', `<select class="input" data-act="theme" aria-label="Color Theme">${THEMES.map((th) => `<option value="${esc(th.id)}" ${th.id === getTheme() ? 'selected' : ''}>${esc(th.label)}</option>`).join('')}</select>`)}</div>`;
+  return `<div class="set-sec"><h2 class="title">Sign Out</h2>
+    ${setRow('Account', 'Sign Out', 'Signs you out on this device. Your other devices stay signed in.', `<button class="btn ghost lg" data-act="sign-out">${icon('log-out', 15)} Sign out</button>`, 'div')}</div>
+    <form class="set-sec" data-form="password"><h2 class="title">${S.hasPassword === false ? 'Set a Password' : 'Change Password'}</h2>
+      ${S.hasPassword === false ? '' : setRow('Account', 'Current Password', '', '<input class="input" type="password" name="current" autocomplete="current-password" required>')}
+      ${setRow('Account', 'New Password', `${S.hasPassword === false ? 'Also lets you sign in with your email. ' : ''}At least 10 characters. Signs you out everywhere else.`, '<input class="input" type="password" name="next" minlength="10" autocomplete="new-password" required>')}
       <div class="save-bar"><button class="btn primary lg" type="submit">${S.hasPassword === false ? 'Set password' : 'Change password'}</button></div></form>`;
 }
 // AI settings in the VS Code Settings-editor look: each setting is a title, a description and a control.
@@ -1097,16 +1119,22 @@ function membersBody() {
   const myRole = ME().role;
   const canManage = (m) => m.id !== D.me && m.role !== 'Owner' && (myRole === 'Owner' || (myRole === 'Admin' && m.role !== 'Admin'));
   const roleSel = (m) => canManage(m)
-    ? `<select class="input" data-act="role" data-id="${esc(m.id)}" aria-label="Role for ${esc(m.name)}">${['Admin', 'Editor', 'Viewer'].filter((r) => myRole === 'Owner' || r !== 'Admin').map((r) => `<option ${m.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select>`
+    ? `<select class="input mem-role" data-act="role" data-id="${esc(m.id)}" aria-label="Role for ${esc(m.name)}">${['Admin', 'Editor', 'Viewer'].filter((r) => myRole === 'Owner' || r !== 'Admin').map((r) => `<option ${m.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select>`
     : `<span class="badge ${m.role === 'Owner' ? 'accent' : ''}">${esc(m.role)}</span>`;
-  const roles = ['Editor', 'Viewer', ...(myRole === 'Owner' ? ['Admin'] : [])];
-  return `${isAdmin() ? `<div class="set-sec"><h2 class="title">Invite teammates</h2><p>Make a link for a role, then send it yourself. Links work up to 10 times and expire in 7 days.</p>
-      <div class="invite-box"><input class="input mono" readonly value="${esc(S.lastInvite?.url ?? '')}" placeholder="Create a link to share" aria-label="Invite link" id="inv-link"><select class="input" data-act="link-role" aria-label="Link role">${roles.map((r) => `<option ${S.linkRole === r ? 'selected' : ''}>${r}</option>`).join('')}</select><button class="btn primary lg" data-act="make-link">${icon('link', 15)} ${S.lastInvite ? 'New link' : 'Create link'}</button>${S.lastInvite ? `<button class="btn ghost lg" data-act="copy-link">${icon('copy', 15)} Copy</button>` : ''}</div></div>` : ''}
-    <div class="set-sec"><h2 class="title">Members · ${S.members.length}</h2><div class="list">${S.members.map((m) => `<div class="li">${av(m.id, 'lg')}<div class="grow"><div>${esc(m.name)}${m.id === D.me ? ' <span class="faint">(you)</span>' : ''}</div><div class="sub">${esc(m.email)}</div></div>${roleSel(m)}${myRole === 'Owner' && m.id !== D.me ? `<button class="btn ghost" data-act="transfer-owner" data-id="${esc(m.id)}" data-name="${esc(m.name)}">Make owner</button>` : ''}${canManage(m) ? `<button class="icon-btn" data-act="remove-member" data-id="${esc(m.id)}" data-name="${esc(m.name)}" aria-label="Remove ${esc(m.name)}" title="Remove">${icon('user-minus', 16)}</button>` : m.id === D.me && m.role !== 'Owner' ? `<button class="btn ghost" data-act="leave-project">Leave</button>` : ''}</div>`).join('')}</div></div>
-    ${isAdmin() ? `<div class="set-sec"><h2 class="title">Invite links</h2>${S.invites.filter((i) => i.status === 'active').length ? `<div class="list">${S.invites.filter((i) => i.status === 'active').map((v) => `<div class="li"><span class="ai-av" style="background:var(--bg-elev);color:var(--text-2)">${icon('link', 13)}</span><div class="grow"><div>${esc(v.role)} link${v.email ? ` for ${esc(v.email)}` : ''}</div><div class="sub">${v.uses} of ${v.maxUses} used · expires ${new Date(v.expiresAt).toLocaleDateString()}</div></div><button class="btn danger" data-act="revoke-invite" data-id="${esc(v.id)}">Revoke</button></div>`).join('')}</div>` : `<div class="empty card" style="padding:20px">${icon('inbox', 20)}<div>No active invite links.</div></div>`}</div>` : ''}
-    <div class="set-sec"><h2 class="title">Roles</h2><div class="list">${[['Owner', 'Everything, including transfer and delete'], ['Admin', 'Invite, change roles below Admin'], ['Editor', 'Edit files and 3D, run code, prompt AI'], ['Viewer', 'Read code, watch runs, chat and read the AI thread']].map(([r, d]) => `<div class="li" style="min-height:44px"><b style="font-weight:600;width:72px">${r}</b><span class="muted">${d}</span></div>`).join('')}</div></div>
-    ${myRole === 'Owner' ? `<div class="set-sec"><h2 class="title">Danger zone</h2><div><button class="btn danger" data-act="delete-project">${icon('trash-2', 14)} Delete ${esc(project().name)}</button></div></div>` : ''}`;
+  return `${isAdmin() ? `<div class="set-sec"><h2 class="title">Invite Teammates</h2><p>Make a link for a role, then send it yourself. Links work up to 10 times and expire in 7 days.</p>
+      <div class="invite-box"><input class="input mono" readonly value="${esc(S.lastInvite?.url ?? '')}" placeholder="Create a link to share" aria-label="Invite link" id="inv-link"><select class="input" data-act="link-role" aria-label="Link role">${['Editor', 'Viewer', ...(myRole === 'Owner' ? ['Admin'] : [])].map((r) => `<option ${S.linkRole === r ? 'selected' : ''}>${r}</option>`).join('')}</select><button class="btn primary lg" data-act="make-link">${icon('link', 15)} ${S.lastInvite ? 'New link' : 'Create link'}</button>${S.lastInvite ? `<button class="btn ghost lg" data-act="copy-link">${icon('copy', 15)} Copy</button>` : ''}</div></div>` : ''}
+    <div class="set-sec"><h2 class="title">Members · ${S.members.length}</h2>
+      <table class="mem-table"><thead><tr><th scope="col">Member</th><th scope="col">Role</th><th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody>
+      ${S.members.map((m) => `<tr>
+        <td><div class="mem-who">${av(m.id, 'sm', false)}<div class="grow"><div>${esc(m.name)}${m.id === D.me ? ' <span class="faint">(you)</span>' : ''}</div><div class="faint mem-mail">${esc(m.email)}</div></div></div></td>
+        <td>${roleSel(m)}</td>
+        <td class="mem-acts">${myRole === 'Owner' && m.id !== D.me ? `<button class="btn ghost" data-act="transfer-owner" data-id="${esc(m.id)}" data-name="${esc(m.name)}">Make owner</button>` : ''}${canManage(m) ? `<button class="icon-btn" data-act="remove-member" data-id="${esc(m.id)}" data-name="${esc(m.name)}" aria-label="Remove ${esc(m.name)}" title="Remove">${icon('user-minus', 16)}</button>` : m.id === D.me && m.role !== 'Owner' ? `<button class="btn ghost" data-act="leave-project">Leave</button>` : ''}</td>
+      </tr>`).join('')}</tbody></table></div>
+    ${isAdmin() ? `<div class="set-sec"><h2 class="title">Invite Links</h2>${S.invites.filter((i) => i.status === 'active').length ? `<div class="list">${S.invites.filter((i) => i.status === 'active').map((v) => `<div class="li"><span class="ai-av" style="background:var(--bg-elev);color:var(--text-2)">${icon('link', 13)}</span><div class="grow"><div>${esc(v.role)} link${v.email ? ` for ${esc(v.email)}` : ''}</div><div class="sub">${v.uses} of ${v.maxUses} used · expires ${new Date(v.expiresAt).toLocaleDateString()}</div></div><button class="btn danger" data-act="revoke-invite" data-id="${esc(v.id)}">Revoke</button></div>`).join('')}</div>` : `<div class="empty card" style="padding:20px">${icon('inbox', 20)}<div>No active invite links.</div></div>`}</div>` : ''}
+    <div class="set-sec"><h2 class="title">Roles</h2><div class="list">${[['Owner', 'Everything, including transfer and delete'], ['Admin', 'Invite, change roles below Admin'], ['Editor', 'Edit files and 3D, run code, prompt AI'], ['Viewer', 'Read code, watch runs, chat and read the AI thread']].map(([r, d]) => `<div class="li" style="min-height:30px"><b style="font-weight:600;width:72px">${r}</b><span class="muted">${d}</span></div>`).join('')}</div></div>
+    ${myRole === 'Owner' ? `<div class="set-sec"><h2 class="title">Danger Zone</h2><div><button class="btn danger" data-act="delete-project">${icon('trash-2', 14)} Delete ${esc(project().name)}</button></div></div>` : ''}`;
 }
+
 async function loadSettingsData() {
   const t = S.settingsTab, gen = connectGen;
   try {
@@ -1114,24 +1142,31 @@ async function loadSettingsData() {
     if (t === 'ai') { [S.keys, S.grants] = await Promise.all([get('/api/ai/keys'), get('/api/ai/grants')]); if (S.project && gen === connectGen) { const members = await get(`/api/projects/${S.project}/members`); if (gen === connectGen) S.members = members; } }
     if (t === 'members' && S.project && gen === connectGen) { const members = await get(`/api/projects/${S.project}/members`); if (gen !== connectGen) return; const invites = isAdmin() ? await get(`/api/projects/${S.project}/invites`) : []; if (gen !== connectGen) return; S.members = members; S.invites = invites; }
   } catch (e) { toast(e.message, 'triangle-alert'); }
-  if (S.route === 'prefs' && S.settingsTab === t) $('#set-in') && ($('#set-in').innerHTML = settingsBody());
+  if (S.route === 'prefs' && S.settingsTab === t && $('#set-in')) { $('#set-in').innerHTML = settingsBody(); applySettingsFilter(); }
 }
 
-// ---------- Layer: popovers, dialogs, toasts ----------
-// action: optional { label, run } for a button in the toast, such as Undo; it stays a little longer.
+// ---------- Layer: popovers, dialogs, toasts, notifications ----------
+let lastFocus;
+// Toasts sit bottom-right above the status bar. ic is the icon; triangle-alert and circle-alert are errors (red), the rest info (blue).
+const TOAST_TONE = { 'triangle-alert': 'err', 'circle-alert': 'err' };
+// action: optional { label, run } for a blue button in the toast, such as Undo; it stays a little longer.
 function toast(msg, ic = 'circle-check', action) {
   const host = $('#toasts'); if (!host) return;
   const t = document.createElement('div');
-  t.className = 'toast'; t.innerHTML = `${icon(ic, 15)}<span>${esc(msg)}</span>`;
+  t.className = `toast ${TOAST_TONE[ic] ?? 'info'}`; t.setAttribute('role', 'status');
+  t.innerHTML = `<span class="toast-ic">${icon(ic, 16)}</span><span class="toast-msg">${esc(msg)}</span>`;
   if (action) {
-    const b = Object.assign(document.createElement('button'), { className: 'btn ghost', type: 'button', textContent: action.label });
+    const b = Object.assign(document.createElement('button'), { className: 'btn primary', type: 'button', textContent: action.label });
     b.onclick = () => { t.remove(); action.run(); };
     t.appendChild(b);
   }
+  const x = Object.assign(document.createElement('button'), { className: 'icon-btn toast-x', type: 'button' });
+  x.innerHTML = icon('x', 14); x.setAttribute('aria-label', 'Dismiss notification');
+  x.onclick = () => t.remove();
+  t.appendChild(x);
   host.appendChild(t);
   setTimeout(() => t.remove(), action ? 8000 : 3600);
 }
-let lastFocus;
 function closeLayer() { if ($('#layer')) $('#layer').innerHTML = ''; lastFocus?.focus?.(); }
 function popover(anchor, html, align = 'left') {
   lastFocus = anchor;
@@ -1139,9 +1174,10 @@ function popover(anchor, html, align = 'left') {
   $('#layer').innerHTML = `<div class="pop" style="top:${r.bottom + 6}px;${align === 'right' ? `right:${innerWidth - r.right}px` : `left:${r.left}px`}">${html}</div>`;
   $('#layer .pop button, #layer .pop a')?.focus();
 }
+// Modal dialog, centred over a scrim: title row, body, right-aligned buttons in foot.
 function dialog(title, body, foot = '', wide = false) {
   lastFocus = document.activeElement;
-  $('#layer').innerHTML = `<div class="scrim" data-act="scrim"><div class="dialog ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="dlg-h"><h2 class="title">${esc(title)}</h2><button class="icon-btn" data-act="close" aria-label="Close">${icon('x')}</button></div><div class="dlg-b">${body}</div>${foot ? `<div class="dlg-f">${foot}</div>` : ''}</div></div>`;
+  $('#layer').innerHTML = `<div class="scrim" data-act="scrim"><div class="dialog ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="dlg-h"><h2 class="dlg-title">${esc(title)}</h2><button class="icon-btn" data-act="close" aria-label="Close">${icon('x', 14)}</button></div><div class="dlg-b">${body}</div>${foot ? `<div class="dlg-f">${foot}</div>` : ''}</div></div>`;
   ($('#layer .dialog input:not([readonly]), #layer .dialog textarea') || $('#layer .dialog button'))?.focus();
 }
 function confirmDialog(title, text, okLabel, onOk) {
@@ -1150,7 +1186,7 @@ function confirmDialog(title, text, okLabel, onOk) {
 }
 // One-field dialog; onOk(value) may throw to show an inline error.
 function promptDialog(title, label, value, okLabel, onOk) {
-  dialog(title, `<label class="field"><span>${esc(label)}</span><input class="input mono" id="pd" value="${esc(value)}" aria-label="${esc(label)}"></label><div class="caption" id="pd-err" role="alert" style="color:#FCA5A5"></div>`, `<button class="btn ghost lg" data-act="close">Cancel</button><button class="btn primary lg" id="pd-ok">${esc(okLabel)}</button>`);
+  dialog(title, `<label class="field"><span>${esc(label)}</span><input class="input mono" id="pd" value="${esc(value)}" aria-label="${esc(label)}"></label><div class="caption" id="pd-err" role="alert" style="color:#F85149"></div>`, `<button class="btn ghost lg" data-act="close">Cancel</button><button class="btn primary lg" id="pd-ok">${esc(okLabel)}</button>`);
   const go = async () => { try { await onOk($('#pd').value.trim()); closeLayer(); } catch (e) { $('#pd-err').textContent = e.message; } };
   $('#pd-ok').onclick = go;
   $('#pd').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
@@ -1159,14 +1195,35 @@ function renderNotifs() {
   const n = S.notifs.filter((x) => !x.read).length;
   const el = $('#ncount'); if (el) { el.textContent = n; el.hidden = !n; }
 }
+// Notification center: a VS Code panel anchored bottom-right. The bell and Notifications: Toggle Notifications open and close it.
 function notifsHtml() {
-  return `<div class="notifs"><div class="h"><span class="title">Notifications</span><button class="btn ghost" data-act="notif-read">Mark all read</button></div>
-    ${S.notifs.length ? S.notifs.slice(0, 30).map((n) => `<div class="notif ${esc(n.type)}"><span class="ni">${icon(n.icon || 'bell', 14)}</span><div style="flex:1"><div>${esc(n.text)}</div><time>${esc(n.time)}</time>${n.type === 'ai' && !n.read ? `<div class="acts"><a class="btn ghost" href="#prefs" data-tab="ai">Review in AI settings</a></div>` : ''}</div></div>`).join('')
-    : `<div class="empty">${icon('bell-off', 22)}<div>You’re all caught up.</div></div>`}</div>`;
+  return `<section class="notif-center" role="region" aria-label="Notifications"><div class="nc-head"><span>NOTIFICATIONS</span><span class="nc-acts">
+    <button class="icon-btn" data-act="notif-read" aria-label="Mark all as read" title="Mark all as read">${icon('check', 14)}</button>
+    <button class="icon-btn" data-act="notif-clear" aria-label="Clear all notifications" title="Clear all">${icon('trash-2', 14)}</button>
+    <button class="icon-btn" data-act="close" aria-label="Close notifications" title="Close">${icon('x', 14)}</button></span></div>
+    <div class="nc-list">${S.notifs.length ? S.notifs.slice(0, 30).map((n) => `<div class="notif ${esc(n.type)}"><span class="ni">${icon(n.icon || 'bell', 14)}</span><div style="flex:1"><div>${esc(n.text)}</div><time>${esc(n.time)}</time>${n.type === 'ai' && !n.read ? `<div class="acts"><a class="btn ghost" href="#prefs" data-tab="ai">Review in AI settings</a></div>` : ''}</div></div>`).join('')
+    : `<div class="empty">${icon('bell-off', 22)}<div>You’re all caught up.</div></div>`}</div></section>`;
 }
+function toggleNotifs() {
+  if ($('#layer .notif-center')) return closeLayer();
+  lastFocus = document.activeElement;
+  $('#layer').innerHTML = notifsHtml();
+}
+function refreshNotifs() { if ($('#layer .notif-center')) $('#layer').innerHTML = notifsHtml(); }
+// Share dialog: create an invite link for this project and copy it. Only Owners and Admins can create links.
 function shareDialog() {
   if (!project()) return toast('Open a project first', 'info');
-  location.hash = 'members';
+  dialog(`Share ${project().name}`, `<p style="margin:0" class="muted">Teammates join with an invite link. Links work up to 10 times and expire in 7 days.</p>
+    ${isAdmin() ? `<div class="invite-box"><input class="input mono" id="sh-link" readonly placeholder="Create a link to share" aria-label="Invite link"><button class="btn primary" id="sh-make">${icon('link', 14)} Create link</button><button class="btn ghost" id="sh-copy" hidden>${icon('copy', 14)} Copy</button></div>` : '<p style="margin:0" class="muted">Only the Owner and Admins can create invite links.</p>'}`,
+    '<button class="btn ghost lg" data-act="go" data-v="members">Manage members</button>');
+  $('#sh-make')?.addEventListener('click', async () => {
+    try { const inv = await post(`/api/projects/${S.project}/invites`, { role: S.linkRole }); $('#sh-link').value = inv.url; $('#sh-copy').hidden = false; }
+    catch (e) { toast(e.message, 'triangle-alert'); }
+  });
+  $('#sh-copy')?.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('#sh-link').value); toast('Invite link copied'); }
+    catch { $('#sh-link').select(); toast('Copy is blocked here, the link is selected', 'info'); }
+  });
 }
 
 // ---------- Projects: connect, switch, bootstrap ----------
@@ -1352,32 +1409,35 @@ let signMode = 'in';
 function signinHtml() {
   const up = signMode === 'up';
   return `<div class="signin">
-    <div class="art"><div class="signin-3d" id="signin-3d"></div><div class="copy"><div class="art-tag mono">KILN 0.4 · 3D + CODE WORKSPACE</div><div class="brand" style="margin-bottom:20px"><span class="logo" style="width:32px;height:32px;border-radius:8px">${icon('flame', 18)}</span><span class="title">Kiln</span></div>
-      <h1>Code, chat and model together.</h1><p>One workspace for small game and 3D teams: live multi-cursor editing, run code in 34 languages, team chat with channels and threads, a shared AI everyone can see, and a 3D modeler you edit together.</p></div></div>
-    <div class="form"><form class="box" data-form="${up ? 'signup' : 'signin'}">
+    <div class="form">
+      <div class="si-brand">${brandMark(56)}<h1>Welcome to Kiln</h1><p>One workspace for small game and 3D teams: live multi-cursor editing, run code in 34 languages, team chat with channels and threads, a shared AI everyone can see, and a 3D modeler you edit together.</p></div>
+      <form class="box" data-form="${up ? 'signup' : 'signin'}">
       <h2>${up ? 'Create your Kiln account' : 'Sign in to Kiln'}</h2>
       ${noticeHtml()}
       ${localStorage.getItem('kiln.invite') ? `<p class="muted" style="margin:0">You’ll join the invited project after you ${up ? 'sign up' : 'sign in'}.</p>` : ''}
       <button type="button" class="btn ghost lg block" data-act="oauth" data-v="github" id="oa-github" disabled>${icon('github', 16)} Continue with GitHub</button>
       <button type="button" class="btn ghost lg block" data-act="oauth" data-v="google" id="oa-google" disabled><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.6 3.9-5.5 3.9-3.3 0-6-2.7-6-6.1s2.7-6.1 6-6.1c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.8 3.3 14.6 2.3 12 2.3 6.7 2.3 2.4 6.6 2.4 12s4.3 9.7 9.6 9.7c5.5 0 9.2-3.9 9.2-9.4 0-.6-.1-1.1-.2-1.6H12z"/></svg> Continue with Google</button>
       <div class="or">or</div>
-      ${up ? `<label class="field"><span>Name</span><input class="input" name="name" autocomplete="name" required maxlength="80" style="height:36px"></label>` : ''}
-      <label class="field"><span>Email</span><input class="input" type="email" name="email" autocomplete="email" placeholder="you@studio.com" required style="height:36px"></label>
-      <label class="field"><span>Password</span><input class="input" type="password" name="password" autocomplete="${up ? 'new-password' : 'current-password'}" ${up ? 'minlength="10"' : ''} required style="height:36px"></label>
+      ${up ? `<label class="field"><span>Name</span><input class="input" name="name" autocomplete="name" required maxlength="80"></label>` : ''}
+      <label class="field"><span>Email</span><input class="input" type="email" name="email" autocomplete="email" placeholder="you@studio.com" required></label>
+      <label class="field"><span>Password</span><input class="input" type="password" name="password" autocomplete="${up ? 'new-password' : 'current-password'}" ${up ? 'minlength="10"' : ''} required></label>
       ${up ? '' : '<button type="button" class="link-btn fp-link" data-act="forgot">Forgot password?</button>'}
-      <div class="caption" id="si-err" role="alert" style="color:#FCA5A5;min-height:16px"></div>
+      <div class="caption" id="si-err" role="alert" style="color:#F85149;min-height:16px"></div>
       <button class="btn primary lg block" type="submit">${up ? 'Create account' : 'Sign in'}</button>
       <button type="button" class="btn ghost block" data-act="sign-mode">${up ? 'Have an account? Sign in' : 'New to Kiln? Create an account'}</button>
       <div class="legal">Open source under the <a href="https://opensource.org/license/mit" target="_blank" rel="noopener">MIT license</a></div>
-    </form></div><div class="toasts" id="toasts" role="status" aria-live="polite"></div></div>`;
+      </form>
+    </div><div class="toasts" id="toasts" role="status" aria-live="polite"></div></div>`;
 }
+
 async function loadProviders() {
   try {
     const p = await auth.providers();
     for (const k of ['github', 'google']) { const b = $('#oa-' + k); if (b) { b.disabled = !p[k]; b.title = p[k] ? '' : 'Not set up on this server'; } }
   } catch { /* buttons stay disabled */ }
 }
-function initSigninArt() { signinBg3d?.dispose(); signinBg3d = null; const art = $('.signin .art'); if (!art) return; import('./bg3d.js').then((m) => { if (!art.isConnected) return; signinBg3d = m.mountSigninBg3d(art); }).catch(() => {}); }
+// The sign-in page no longer has the 3D background (it is a plain card like VS Code's welcome). Kept so callers stay the same.
+function initSigninArt() {}
 
 // ---------- Events ----------
 const A = {
@@ -1490,8 +1550,14 @@ const A = {
   'delete-project': () => confirmDialog(`Delete ${project().name}?`, 'All files, chat, the 3D scene and assets are deleted for everyone. This cannot be undone.', 'Delete project', async () => { try { await del(`/api/projects/${S.project}`); await afterProjectGone(); } catch (e) { toast(e.message, 'triangle-alert'); } }),
   'revoke-invite': async (b) => { try { await del(`/api/projects/${S.project}/invites/${b.dataset.id}`); toast('Invite link revoked'); loadSettingsData(); } catch (e) { toast(e.message, 'triangle-alert'); } },
   share: () => shareDialog(),
-  notifs: (b) => { popover(b, notifsHtml(), 'right'); },
-  'notif-read': async () => { try { await post('/api/notifications/read', {}); } catch { /* keep local state anyway */ } S.notifs.forEach((n) => (n.read = true)); renderNotifs(); $('#layer .pop').innerHTML = notifsHtml(); },
+  notifs: () => toggleNotifs(),
+  'notif-read': async () => { try { await post('/api/notifications/read', {}); } catch { /* keep local state anyway */ } S.notifs.forEach((n) => (n.read = true)); renderNotifs(); refreshNotifs(); },
+  'notif-clear': async () => { try { await post('/api/notifications/read', {}); } catch { /* the list still clears here */ } S.notifs = []; renderNotifs(); refreshNotifs(); },
+  'open-invite': () => promptDialog('Open invite link', 'Invite link', '', 'Join', (url) => {
+    const token = /invite=([A-Za-z0-9_-]+)/.exec(url)?.[1];
+    if (!token) throw new Error('That isn’t a Kiln invite link');
+    location.hash = 'invite=' + token;
+  }),
   'ws-menu': (b) => popover(b, `<div class="menu" role="menu">${D.projects.map((p) => `<button role="menuitem" data-act="open-project" data-id="${esc(p.id)}">${icon(p.icon || 'code-xml', 15)} ${esc(p.name)}${p.id === S.project ? `<span style="margin-left:auto">${icon('check', 14)}</span>` : ''}</button>`).join('')}<hr><button role="menuitem" data-act="go" data-v="hub">${icon('layout-grid', 15)} All projects</button><button role="menuitem" data-act="sign-out">${icon('log-out', 15)} Sign out</button></div>`),
   go: (b) => { closeLayer(); location.hash = b.dataset.v; },
   toast: (b) => toast(b.dataset.msg, 'info'),
@@ -1562,6 +1628,7 @@ document.addEventListener('change', async (e) => {
     catch (err) { toast(err.message, 'triangle-alert'); loadSettingsData(); }
   }
   if (t.dataset.act === 'link-role') { S.linkRole = t.value; S.lastInvite = null; loadSettingsData(); }
+  if (t.dataset.act === 'theme') setTheme(t.value);
   if (t.id === 'glb-up' && t.files[0]) {
     try {
       await ensureModeler();
@@ -1655,6 +1722,19 @@ rt.on('project.member', async (m) => {
 });
 rt.onReconnect(() => { if (S.project) rt.send({ t: 'presence.join', projectId: S.project }); });
 addEventListener('kiln:signed-out', () => { if (S.route !== 'signin') signOutLocal(); });
+
+// Commands that need this file's internals. Palette commands register in shell/palette.js.
+const goTo = (r) => (location.hash === '#' + r ? route() : (location.hash = r));
+registerPaletteCommands();
+registerCommands([
+  { id: 'workbench.action.openSettings', title: 'Open Settings', category: 'Preferences', keys: 'Ctrl+,', run: () => { if (S.route !== 'prefs') S.settingsTab = 'profile'; goTo('prefs'); } },
+  { id: 'kiln.share', title: 'Share Project...', category: 'Kiln', run: () => shareDialog() },
+  { id: 'kiln.projects', title: 'Show Welcome / Projects', category: 'Kiln', run: () => goTo('hub') },
+  { id: 'notifications.toggleList', title: 'Toggle Notifications', category: 'Notifications', run: () => toggleNotifs() },
+  { id: 'kiln.signOut', title: 'Sign Out', category: 'Kiln', run: () => A['sign-out']() },
+  { id: 'kiln.github.import', title: 'Import from GitHub...', category: 'Kiln', run: () => A['gh-import']() },
+]);
+setTheme(getTheme());
 
 // ---------- Boot ----------
 async function boot() {
