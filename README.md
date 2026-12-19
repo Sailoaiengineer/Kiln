@@ -2,7 +2,7 @@
 
 Kiln is a collaborative workspace for small game and 3D teams. You code together with live cursors, run code in 34 languages, chat in channels and threads, share one AI assistant that everyone can see, and build 3D scenes together, all in one project.
 
-**This is v3:** GitHub sync, a desktop app for Mac, Windows and Linux, teams of up to 50 per project, a shared AI that can propose file edits, and a more capable 3D modeler, on top of the v2 server with accounts, a database and realtime sync.
+**This is v4:** complete team channels, shared two-way terminals, automatic version history and rollback, email verification and password reset, Google Gemini, Mistral and Ollama AI providers, and preview console debugging — built on top of the v3 GitHub sync, desktop app, 50-member scaling, shared AI edits and 3D modeler.
 
 ![Code, run output and the chat panel](docs/run.png)
 ![3D modeler beside the code, synced live between two browsers](docs/modeler.png)
@@ -13,16 +13,26 @@ Kiln is a collaborative workspace for small game and 3D teams. You code together
 
 ## What works
 
-- **Accounts:** email and password sign-up. GitHub and Google sign-in turn on when you set their OAuth keys.
+- **Accounts:** email and password sign-up with email verification and password reset. GitHub and Google sign-in turn on when you set their OAuth keys.
 - **Projects and roles:** Owner, Admin, Editor and Viewer. Invite links carry a role. Viewers can read but not edit.
 - **Live co-editing:** files sync through Yjs, so everyone sees each other's cursors and edits as they type.
 - **Editor:** syntax highlighting, file types and icons for 95 languages (every language Monaco ships, plus Haskell, Zig, Nim, OCaml, Erlang, Fortran, Crystal, Groovy, Prolog, TOML and Makefile).
 - **Run code:** Python, JavaScript, TypeScript, Rust, C, C++, Go, Java, Ruby, PHP, Bash, C#, F#, Kotlin, Swift, Dart, Lua, Perl, R, Haskell, Elixir, Erlang, Julia, Zig, SQL, Clojure, Groovy, OCaml, Nim, Crystal, Fortran, PowerShell, Racket and Prolog. Press Ctrl+Enter (Cmd+Enter on Mac) or click Run. Compiler errors show up as red squiggles and in the Problems tab for every language except SQL (SQLite reports no file position). Format Document (Shift+Alt+F) works for JavaScript, TypeScript, JSON, CSS, HTML, Go, Dart, Swift, Elixir, Zig, Crystal and Nim. The language list and each entry-file rule are in [docs/DEPLOY.md](docs/DEPLOY.md#languages-and-entry-files).
-- **Terminal:** a restricted Kiln shell in dev mode, or a real shell inside the container in docker mode.
-- **Live preview:** `index.html` and everything it loads, served from a sandboxed origin with the page console forwarded to Kiln.
-- **Chat:** channels, threads, DMs, @mentions, edits, unread badges.
+- **Terminal:** a restricted Kiln shell in dev mode, or a real shell inside the container in docker mode, with optional two-way sharing (view-only or editors can type).
+- **Live preview:** `index.html` and everything it loads, served from a sandboxed origin with interactive console input, clickable `file:line` error links, filters, device presets and Preserve log.
+- **Chat:** public and private channels (browse, join, leave, topics, member management), threads, DMs, @mentions, edits and unread badges.
 - **Shared AI:** members connect their own provider **API key** and grant teammates access with a monthly cap. Kiln refuses a request before it reaches the provider if the cap would be exceeded. Keys are encrypted at rest and never sent back to any browser.
 - **3D co-editing:** primitives, move/rotate/scale, materials, undo, a GLB asset library, and live selection locks so two people don't drag the same object.
+
+## New in v4
+
+- **Team channels, complete:** browse and join public channels, leave them (`#general` stays), edit channel name and topic, view members, and add or remove people in private channels.
+- **Shared terminals:** share a terminal as view-only or allow editors to type; teammates get the last 64 KB of output and viewer restrictions are enforced on every keystroke.
+- **Version history and rollback:** automatic snapshots after idle edits, on delete/rename and at shutdown, with side-by-side diff, undoable restore, and deleted-file recovery.
+- **Email verification and password reset:** verification links on sign-up, unverified banner, forgot-password flow that signs out existing sessions on reset, and verified-email OAuth account linking.
+- **More AI providers:** Google Gemini, Mistral (BYOK with the same grants and caps), and local Ollama models via `KILN_OLLAMA_URL`.
+- **Preview debugging:** interactive console input, clickable `file:line` error links, level filters, repeat grouping, failed `fetch`/XHR logging, device sizes and Preserve log.
+- See [docs/V4-NOTES.md](docs/V4-NOTES.md) for upgrade notes and known limits.
 
 ## New in v3
 
@@ -72,6 +82,11 @@ Desktop app in dev: `npm run build && (cd desktop && npm install) && npm run des
 | `KILN_TRUST_PROXY` | off | Set to `1` behind a reverse proxy so rate limits use the real client IP |
 | `KILN_DOCKER_RUNTIME` | | Optional container runtime for code runs, such as `runsc` (gVisor) |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | | Turns on Google sign-in |
+| `KILN_MAIL_TRANSPORT` | `console` (dev), `resend` (production) | Email delivery transport; production refuses to start without Resend settings unless set to `console` |
+| `KILN_RESEND_API_KEY` | | Resend API key, required when `KILN_MAIL_TRANSPORT=resend` |
+| `KILN_MAIL_FROM` | | Verified Resend sender address, required when `KILN_MAIL_TRANSPORT=resend` |
+| `KILN_OLLAMA_URL` | | Optional base URL of a local Ollama server |
+| `KILN_OLLAMA_MODELS` | | Optional comma-separated list of Ollama model names to offer |
 
 ## How code runs (read before deploying)
 
@@ -83,7 +98,7 @@ Desktop app in dev: `npm run build && (cd desktop && npm install) && npm run des
 
 | Path | What it does |
 | --- | --- |
-| `server/` | Node server: `lib/` (config, db, HTTP, WebSocket hub), `modules/` (auth, projects, sync, chat, ai, run, scene, github), `test/load/` (50-user load test) |
+| `server/` | Node server: `lib/` (config, db, HTTP, WebSocket hub), `modules/` (auth, projects, sync, chat, ai, run, scene, github, history), `test/load/` (50-user load test) |
 | `src/main.js` | App shell, routing and every screen |
 | `src/editor.js` | Monaco setup and the Kiln theme |
 | `src/sync/` | Yjs client and the Monaco binding |
@@ -99,8 +114,9 @@ Desktop app in dev: `npm run build && (cd desktop && npm install) && npm run des
 ## Roadmap
 
 - **v2:** real backend, live code and 3D co-editing, run code, chat, shared AI gateway.
-- **v3 (this):** GitHub sync, desktop app, teams up to 50, production hardening, AI file edits, 3D modeler tools.
-- **Next:** voice calls, two-way terminal sync, more AI providers, signed installers.
+- **v3:** GitHub sync, desktop app, teams up to 50, production hardening, AI file edits, 3D modeler tools.
+- **v4 (this):** complete team channels, shared two-way terminals, version history, email verification and password reset, Gemini/Mistral/Ollama providers, preview debugging.
+- **Next:** voice calls, NVIDIA and Cursor providers, terminal width sync, signed Mac and Windows installers.
 
 ## License
 

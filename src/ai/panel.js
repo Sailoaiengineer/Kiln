@@ -5,7 +5,7 @@ import './ai.css';
 import { icon } from '../icons.js';
 import { renderMarkdown, esc } from './markdown.js';
 import { streamChat } from './stream.js';
-import { EDIT_INSTRUCTIONS, stripEdits, parseEdits } from './edits.js';
+import { EDIT_INSTRUCTIONS, stripEdits, parseEdits, parseStreamingEdit } from './edits.js';
 import { modelLabel } from './model-catalog.js';
 import { proposeEdits, applyProposal, rejectProposal, listProposals, observeProposals } from './edits-yjs.js';
 import {
@@ -316,6 +316,7 @@ export function renderAiThread(host, ctx) {
   }
 
   function paintStream() {
+    if (stream) c.onLiveEdit?.(parseStreamingEdit(stream.text));
     const art = el.log.querySelector('[data-key="stream"]');
     if (!art || !stream) { renderLog(); return; }
     const near = nearBottom(el.log);

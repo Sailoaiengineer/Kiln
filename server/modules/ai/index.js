@@ -1,6 +1,7 @@
 // Module: ai. Shared AI through provider API keys (plus an optional local Ollama server): keys encrypted at rest, per-member grants with monthly USD caps.
 import { keyBox } from './crypto.js';
 import { complete, streamComplete, PRICES, priceFor, FREE, ollamaBase, ollamaModels } from './providers.js';
+import { jobsMigration, initJobs } from './jobs.js';
 import { HttpError, str } from '../../lib/http.js';
 import { newId } from '../../lib/access.js';
 
@@ -28,6 +29,8 @@ const capCents = (v) => {
   if (typeof v !== 'number' || !(v >= 0.5 && v <= 1000)) throw new HttpError(400, 'monthlyCapUsd must be a number from 0.5 to 1000');
   return Math.round(v * 100);
 };
+
+const jobClosers = new WeakMap();
 
 export default {
   name: 'ai',
@@ -80,7 +83,7 @@ export default {
     INSERT INTO ai_keys_new (id, owner_id, provider, label, enc_key, hint, created_at) SELECT id, owner_id, provider, label, enc_key, hint, created_at FROM ai_keys;
     DROP TABLE ai_keys;
     ALTER TABLE ai_keys_new RENAME TO ai_keys;`,
-  }],
+  }, jobsMigration],
 
   init(ctx) {
     const { db, router } = ctx;
@@ -341,5 +344,12 @@ export default {
         remainingUsd: capMicro === null ? null : (capMicro - spent(src.id, user.id)) / MICRO,
       };
     });
+
+    const jobs = initJobs(ctx, { PROVIDERS, PRICES, ollama, localModels, keyFor, rateOf, sharesProject, spent, settle });
+    jobClosers.set(ctx, jobs);
+  },
+  async close(ctx) {
+    await jobClosers.get(ctx)?.close();
+    jobClosers.delete(ctx);
   },
 };

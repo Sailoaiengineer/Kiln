@@ -3,10 +3,10 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 
-// Background = --bg-app, cursor = --accent. ANSI colours are tuned to stay readable on #0B1120.
+// Background = --bg-app, cursor = --accent. ANSI colours are tuned to stay readable on #0B0B0C.
 const theme = {
-  background: '#0B1120', foreground: '#E2E8F0', cursor: '#F97316', cursorAccent: '#0B1120',
-  selectionBackground: 'rgba(249, 115, 22, 0.25)',
+  background: '#0B0B0C', foreground: '#ECEBE8', cursor: '#E86A2A', cursorAccent: '#0B0B0C',
+  selectionBackground: 'rgba(229, 103, 40, 0.25)',
   black: '#334155', red: '#F87171', green: '#4ADE80', yellow: '#FACC15',
   blue: '#60A5FA', magenta: '#C4A1FF', cyan: '#5EEAD4', white: '#CBD5E1',
   brightBlack: '#94A3B8', brightRed: '#FCA5A5', brightGreen: '#86EFAC', brightYellow: '#FDE68A',

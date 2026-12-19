@@ -216,3 +216,58 @@ export function summarize(proposal) {
   }
   return { path: proposal?.path ?? null, added, removed };
 }
+
+// Parses an in-progress (unclosed) edit fence during live AI streaming so the editor can
+// render the AI writing code line-by-line in real time. Returns null when not inside an edit fence.
+export function parseStreamingEdit(text) {
+  if (typeof text !== "string" || !text) return null;
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  let open = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!open) {
+      const m = FENCE_OPEN.exec(line);
+      if (!m) continue;
+      const info = EDIT_INFO.exec(m[2].trim());
+      if (info) {
+        const path = pathOf(info[1]);
+        if (path && !editPathError(path)) {
+          open = { ch: m[1][0], len: m[1].length, path, start: i + 1 };
+        }
+      }
+    } else if (closesFence(line, open.ch, open.len)) {
+      open = null;
+    }
+  }
+  if (!open) return null;
+  const body = lines.slice(open.start);
+  const completedBlocks = [];
+  let phase = "idle";
+  let search = [];
+  let replace = [];
+  for (const l of body) {
+    if (phase === "idle") {
+      if (l === SEARCH_MARK) { phase = "searching"; search = []; replace = []; }
+    } else if (phase === "searching") {
+      if (l === SPLIT_MARK) phase = "writing";
+      else search.push(l);
+    } else if (phase === "writing") {
+      if (l === REPLACE_MARK) {
+        completedBlocks.push({ search: search.join("\n"), replace: replace.join("\n") });
+        phase = "idle";
+        search = [];
+        replace = [];
+      } else {
+        replace.push(l);
+      }
+    }
+  }
+  if (phase === "idle" && !completedBlocks.length) return null;
+  return {
+    path: open.path,
+    phase: phase === "writing" ? "writing" : "searching",
+    search: search.join("\n"),
+    replace: replace.join("\n"),
+    completedBlocks,
+  };
+}

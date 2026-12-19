@@ -29,35 +29,35 @@ registerFormatters(monaco, () => projectId);
 monaco.editor.defineTheme('kiln-dark', {
   base: 'vs-dark', inherit: true,
   rules: [
-    { token: '', foreground: 'E2E8F0' },
-    { token: 'comment', foreground: '64748B', fontStyle: 'italic' },
+    { token: '', foreground: 'ECEBE8' },
+    { token: 'comment', foreground: '6B665E', fontStyle: 'italic' },
     { token: 'keyword', foreground: 'C4A1FF' },
     { token: 'string', foreground: 'FDBA74' },
     { token: 'number', foreground: 'FBBF24' },
     { token: 'type', foreground: '5EEAD4' },
     { token: 'type.identifier', foreground: '5EEAD4' },
-    { token: 'identifier', foreground: 'E2E8F0' },
-    { token: 'delimiter', foreground: '94A3B8' },
+    { token: 'identifier', foreground: 'ECEBE8' },
+    { token: 'delimiter', foreground: '9E9990' },
     { token: 'tag', foreground: '7DD3FC' },
     { token: 'attribute.name', foreground: 'C4B5FD' },
   ],
   colors: {
-    'editor.background': '#0B1120',
-    'editor.foreground': '#E2E8F0',
-    'editorLineNumber.foreground': '#475569',
-    'editorLineNumber.activeForeground': '#CBD5E1',
-    'editor.lineHighlightBackground': '#111A2E',
+    'editor.background': '#0B0B0C',
+    'editor.foreground': '#ECEBE8',
+    'editorLineNumber.foreground': '#5C574F',
+    'editorLineNumber.activeForeground': '#ECEBE8',
+    'editor.lineHighlightBackground': '#181614',
     'editor.lineHighlightBorder': '#00000000',
-    'editor.selectionBackground': '#F9731633',
-    'editor.inactiveSelectionBackground': '#F973161F',
-    'editorCursor.foreground': '#F97316',
-    'editorIndentGuide.background1': '#1E293B',
-    'editorIndentGuide.activeBackground1': '#334155',
-    'editorWidget.background': '#0F172A',
-    'editorWidget.border': '#1E293B',
-    'scrollbarSlider.background': '#33415566',
-    'scrollbarSlider.hoverBackground': '#475569aa',
-    'editorGutter.background': '#0B1120',
+    'editor.selectionBackground': '#E86A2A33',
+    'editor.inactiveSelectionBackground': '#E86A2A1F',
+    'editorCursor.foreground': '#E86A2A',
+    'editorIndentGuide.background1': '#262529',
+    'editorIndentGuide.activeBackground1': '#36322D',
+    'editorWidget.background': '#141416',
+    'editorWidget.border': '#262529',
+    'scrollbarSlider.background': '#36322D88',
+    'scrollbarSlider.hoverBackground': '#544E46aa',
+    'editorGutter.background': '#0B0B0C',
   },
 });
 
@@ -71,7 +71,7 @@ export const modelFor = (path) => {
   return models.get(path);
 };
 
-let editor, binding, current, doc, awareness;
+let editor, binding, current, doc, awareness, aiPreviewModel = null, aiDecos = [], aiSavedReadOnly = false, aiRestorePath = null;
 const viewStates = {};
 
 // Called again when the shell is re-rendered (sign out, then sign in): the old host is gone, so drop its editor and binding first.
@@ -101,7 +101,71 @@ export function attachProject(d, aw, pid) {
 }
 
 // Returns false when the file no longer exists in the project.
+export function clearAiLiveWrite() {
+  if (!aiPreviewModel) return;
+  if (editor) {
+    aiDecos = editor.deltaDecorations(aiDecos, []);
+    editor.updateOptions({ readOnly: aiSavedReadOnly });
+  }
+  const restore = aiRestorePath;
+  aiPreviewModel.dispose();
+  aiPreviewModel = null;
+  aiRestorePath = null;
+  current = null;
+  if (restore) openInEditor(restore);
+}
+
+export function setAiLiveWrite(live) {
+  if (!editor) return;
+  if (!live || !live.path) { clearAiLiveWrite(); return; }
+  const ytext = doc && filesMap(doc).get(live.path);
+  let text = ytext ? ytext.toString() : "";
+  // Apply completed blocks first, then the active streaming block
+  let startLine = 1;
+  let endLine = 1;
+  const applyOne = (src, search, replace) => {
+    if (!search) {
+      const lines = replace.split("\n");
+      startLine = 1;
+      endLine = Math.max(1, lines.length);
+      return replace;
+    }
+    const idx = src.indexOf(search);
+    if (idx === -1) return src;
+    const before = src.slice(0, idx);
+    startLine = before.split("\n").length;
+    endLine = startLine + Math.max(0, replace.split("\n").length - 1);
+    return before + replace + src.slice(idx + search.length);
+  };
+  for (const b of (live.completedBlocks || [])) text = applyOne(text, b.search, b.replace);
+  if (live.phase === "writing") text = applyOne(text, live.search, live.replace);
+
+  if (!aiPreviewModel) {
+    aiRestorePath = current || (ytext ? live.path : null);
+    aiSavedReadOnly = editor.getOption(monaco.editor.EditorOption.readOnly);
+    binding?.destroy();
+    binding = null;
+    aiPreviewModel = monaco.editor.createModel(text, langOf(live.path));
+    editor.setModel(aiPreviewModel);
+    editor.updateOptions({ readOnly: true });
+  } else {
+    if (aiPreviewModel.getLanguageId() !== langOf(live.path)) {
+      monaco.editor.setModelLanguage(aiPreviewModel, langOf(live.path));
+    }
+    if (aiPreviewModel.getValue() !== text) aiPreviewModel.setValue(text);
+  }
+  const lineCount = aiPreviewModel.getLineCount();
+  const s = Math.max(1, Math.min(startLine, lineCount));
+  const e = Math.max(s, Math.min(endLine, lineCount));
+  aiDecos = editor.deltaDecorations(aiDecos, [{
+    range: new monaco.Range(s, 1, e, aiPreviewModel.getLineMaxColumn(e)),
+    options: { isWholeLine: true, className: "ai-live-line", linesDecorationsClassName: "ai-live-gutter" },
+  }]);
+  if (live.follow !== false) editor.revealLineInCenterIfOutsideViewport(e);
+}
+
 export function openInEditor(path) {
+  if (aiPreviewModel) clearAiLiveWrite();
   const ytext = doc && filesMap(doc).get(path);
   if (!editor || !ytext) return false;
   if (path === current) return true;

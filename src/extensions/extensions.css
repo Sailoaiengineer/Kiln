@@ -1,0 +1,36 @@
+.ext-mkt { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.ext-mkt-top { padding: 10px; border-bottom: 1px solid var(--border); display: grid; gap: 8px; }
+.ext-search { height: 30px; font-size: 12px; }
+.ext-mkt-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.ext-mkt-list { flex: 1; overflow: auto; padding: 10px; display: grid; gap: 8px; align-content: start; }
+.ext-card { background: var(--bg-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: grid; gap: 6px; }
+.ext-card.is-on { border-color: rgba(232, 106, 42, 0.35); }
+.ext-card-head { display: flex; align-items: center; gap: 9px; }
+.ext-ico { width: 28px; height: 28px; border-radius: 6px; background: var(--bg-3); color: var(--accent); display: grid; place-items: center; flex-shrink: 0; }
+.ext-card-meta { min-width: 0; }
+.ext-card-title { font-size: 12.5px; font-weight: 600; color: var(--text-1); display: flex; align-items: center; gap: 6px; }
+.ext-ver { font-size: 10.5px; font-weight: 500; color: var(--text-3); }
+.ext-card-pub { font-size: 11px; color: var(--text-3); }
+.ext-card-desc { margin: 0; font-size: 12px; line-height: 1.4; color: var(--text-2); }
+.ext-card-acts { display: flex; gap: 6px; margin-top: 2px; }
+.ext-empty { padding: 18px 12px; text-align: center; font-size: 12px; color: var(--text-3); }
+.ext-list { padding: 8px; display: grid; gap: 4px; overflow: auto; flex: 1; align-content: start; }
+.ext-row { width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--text-1); text-align: left; cursor: pointer; }
+.ext-row:hover { background: var(--bg-2); border-color: var(--border); }
+.ext-row-main { min-width: 0; flex: 1; display: grid; gap: 2px; }
+.ext-row-title { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ext-row-sub { font-size: 11px; color: var(--text-3); font-family: var(--mono); }
+.ext-tag { font-size: 10px; font-weight: 700; padding: 2px 5px; border-radius: 4px; flex-shrink: 0; }
+.ext-tag.tag-todo { background: rgba(232, 106, 42, 0.2); color: #F59E0B; }
+.ext-tag.tag-fixme { background: rgba(239, 68, 68, 0.2); color: #FCA5A5; }
+.ext-tag.tag-hack { background: rgba(168, 85, 247, 0.2); color: #D8B4FE; }
+.ext-tag.tag-note { background: rgba(56, 189, 248, 0.2); color: #7DD3FC; }
+.ext-badge { font-size: 11px; color: var(--text-3); font-family: var(--mono); }
+.ext-summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 10px; border-bottom: 1px solid var(--border); }
+.ext-summary div { background: var(--bg-2); border: 1px solid var(--border); border-radius: 6px; padding: 8px 6px; text-align: center; display: grid; gap: 2px; }
+.ext-summary strong { font-size: 14px; color: var(--text-1); }
+.ext-summary span { font-size: 10.5px; color: var(--text-3); }
+.ext-rail-sep { width: 22px; height: 1px; background: var(--border); margin: 4px auto; }
+.sb-ext-items { display: inline-flex; align-items: center; gap: 6px; }
+.cmd-palette { max-width: 480px; width: 92vw; padding: 10px; display: grid; gap: 8px; }
+.cmd-list { max-height: 280px; overflow: auto; display: grid; gap: 4px; }

@@ -50,7 +50,7 @@ export function createModeler(host, {
   if (!host.hasAttribute('tabindex')) host.tabIndex = 0; // keys go to the host, so it must be focusable
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x0B1120);
+  scene.background = new THREE.Color(0x0B0B0C);
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 
@@ -60,11 +60,11 @@ export function createModeler(host, {
   const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 200);
   let camera = persp, aspect = 1, orthoHalf = 4;
 
-  const grid = new THREE.GridHelper(20, 20, 0x334155, 0x1E293B);
+  const grid = new THREE.GridHelper(20, 20, 0x36322D, 0x1F1D1A);
   scene.add(grid);
   const sun = new THREE.DirectionalLight(0xffffff, 1.6);
   sun.position.set(4, 8, 3); sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024);
-  scene.add(sun, new THREE.HemisphereLight(0xcbd5e1, 0x0B1120, 0.6));
+  scene.add(sun, new THREE.HemisphereLight(0xECEBE8, 0x0B0B0C, 0.6));
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), new THREE.ShadowMaterial({ opacity: 0.25 }));
   ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; ground.userData.helper = true;
   scene.add(ground);

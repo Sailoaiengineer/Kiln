@@ -13,6 +13,12 @@ import { mountThread } from './chat/thread.js';
 import { mountRunPanel } from './run/run-panel.js';
 import { mountPreview } from './run/preview.js';
 import { renderAiThread } from './ai/panel.js';
+import { mountBgRuns } from './ai/runs.js';
+import { createExtensionHost } from './extensions/host.js';
+import { BUILTIN_EXTENSIONS } from './extensions/builtins.js';
+import { mountExtensionsPanel } from './extensions/panel.js';
+import './extensions/extensions.css';
+import { upsertJob, summarizeRuns } from './ai/runs-model.js';
 import { PROVIDERS, providerChoices, keyNeeded, modelLines } from './ai/model-catalog.js';
 import { renderScmPage } from './scm/scm-page.js';
 import { openImportDialog } from './scm/import-dialog.js';
@@ -43,7 +49,7 @@ const S = {
   route: 'signin',
   project: null,
   openDirs: new Set(), openTabs: [], active: null,
-  side: 'chat', sideOpen: true,
+  side: 'chat', sideOpen: true, leftPane: 'explorer', aiExtTab: 'chat', aiLiveFollow: true,
   model: 'off', pane: '3d', splitW: null, // model: off | split | full; pane: 3d | preview
   settingsTab: 'profile',
   keys: [], grants: { given: [], received: [] }, sources: [], source: null, models: [], ollama: false, aiModel: null,
@@ -62,11 +68,11 @@ let P = null; // { id, proj: handle of project doc, scene: handle|null, chat, of
 
 // ---------- Rail & routes ----------
 const RAIL = [
-  ['hub', 'layout-grid', 'Projects'], ['code', 'files', 'Code'], ['search', 'search', 'Search'],
-  ['scm', 'git-branch', 'Source control'], ['modeler', 'box', '3D modeler'], ['ai', 'sparkles', 'Shared AI'], ['messages', 'message-square', 'Messages'],
+  ['hub', 'layout-grid', 'Projects'], ['code', 'files', 'Explorer'], ['search', 'search', 'Search'],
+  ['scm', 'git-branch', 'Source control'], ['modeler', 'box', '3D modeler'], ['ai', 'sparkles', 'Kiln AI'], ['extensions', 'blocks', 'Extensions'], ['messages', 'message-square', 'Messages'],
 ];
-const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'modeler', 'ai', 'messages', 'prefs', 'members']);
-const NEEDS_PROJECT = new Set(['code', 'search', 'modeler', 'ai', 'messages', 'members']);
+const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'modeler', 'ai', 'extensions', 'messages', 'prefs', 'members']);
+const NEEDS_PROJECT = new Set(['code', 'search', 'modeler', 'ai', 'extensions', 'messages', 'members']);
 
 function shellHtml() {
   return `
@@ -76,14 +82,15 @@ function shellHtml() {
       <button class="ws-switch" data-act="ws-menu" aria-haspopup="menu" id="ws-name">Kiln ${icon('chevron-down', 14)}</button>
       <div class="center" id="online"></div>
       <div class="right">
-        <button class="btn primary" data-act="share">${icon('user-plus', 14)} Share</button>
-        <button class="icon-btn" data-act="side-toggle" aria-label="Toggle chat and AI panel" title="Toggle chat and AI panel">${icon('panel-right')}</button>
+        <button class="btn ghost" data-act="share">${icon('user-plus', 14)} Share</button>
+        <button class="icon-btn" data-act="side-toggle" aria-label="Toggle team chat" title="Toggle team chat">${icon('panel-right')}</button>
         <button class="icon-btn" data-act="notifs" aria-label="Notifications" id="bell">${icon('bell')}<span class="notif-count" id="ncount" hidden></span></button>
         <a class="icon-btn" href="#prefs" aria-label="Settings">${icon('settings')}</a>
       </div>
     </header>
     <nav class="rail" aria-label="Main">
-      ${RAIL.map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 20)}<span class="tip">${t}</span>${r === 'messages' ? '<span class="rail-badge" id="chat-badge" hidden></span>' : ''}</a>`).join('')}
+      ${RAIL.map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 20)}<span class="tip">${t}</span>${r === 'messages' ? '<span class="rail-badge" id="chat-badge" hidden></span>' : r === 'ai' ? '<span class="runs-dot rail-runs-dot" id="runs-dot-rail" hidden></span>' : ''}</a>`).join('')}
+      <div id="rail-ext-panels"></div>
       <span class="sp"></span>
       <a href="#prefs" data-r="profile" data-tab="profile" aria-label="Profile" id="rail-me">${av(D.me, 'sm', false)}<span class="tip">Profile</span></a>
       <a href="#prefs" data-r="prefs" aria-label="Settings">${icon('settings', 20)}<span class="tip">Settings</span></a>
@@ -93,13 +100,10 @@ function shellHtml() {
       <section id="v-work" hidden>${workspaceHtml()}</section>
       <section id="v-page" hidden></section>
     </main>
-    <aside class="side" id="side" aria-label="Chat and AI">
+    <aside class="side" id="side" aria-label="Team chat">
       <div class="panel-head">
-        <div class="seg" role="tablist">
-          <button data-act="side-tab" data-v="chat" role="tab">${icon('message-square', 14)} Chat</button>
-          <button data-act="side-tab" data-v="ai" role="tab">${icon('sparkles', 14)} AI</button>
-        </div>
-        <button class="icon-btn" data-act="side-toggle" aria-label="Close panel">${icon('x')}</button>
+        <span class="side-title">${icon('message-square', 14)} TEAM CHAT</span>
+        <button class="icon-btn" data-act="side-toggle" aria-label="Close team chat" style="margin-left:auto">${icon('x')}</button>
       </div>
       <div class="side-body" id="side-body"></div>
     </aside>
@@ -117,16 +121,46 @@ function renderOnline() {
 // ---------- Workspace: explorer + editor + modeler/preview ----------
 function workspaceHtml() {
   return `<div class="workspace nomodel" id="ws">
-    <div class="explorer">
+    <div class="explorer" id="explorer-pane">
       <div class="panel-head"><span>EXPLORER</span><span style="margin-left:auto;display:flex;gap:2px">
         <button class="icon-btn" data-act="new-file" aria-label="New file" title="New file">${icon('file-plus', 15)}</button>
         <button class="icon-btn" data-act="collapse" aria-label="Collapse folders" title="Collapse folders">${icon('copy-minus', 15)}</button></span></div>
       <div class="tree" id="tree" role="tree"></div>
     </div>
-    <div class="editor-col" id="editor-col">
+    <aside class="ai-ext" id="ai-ext" aria-label="Kiln AI Extension" hidden>
+      <div class="panel-head">
+        <span class="ai-ext-title">${icon('sparkles', 14)} KILN AI</span>
+        <div class="seg" role="tablist" style="margin-left:auto">
+          <button data-act="ai-ext-tab" data-v="chat" role="tab">Agent</button>
+          <button data-act="ai-ext-tab" data-v="runs" role="tab">Runs<span class="runs-dot" id="runs-dot" hidden></span></button>
+        </div>
+        <button class="icon-btn" data-act="ai-ext-close" aria-label="Back to Explorer" title="Back to Explorer">${icon('x', 14)}</button>
+      </div>
+      <div class="ai-ext-body" id="ai-ext-body"></div>
+    </aside>
+    <aside class="ai-ext" id="ext-pane" aria-label="Extensions" hidden>
+      <div class="panel-head"><span class="ai-ext-title" id="ext-pane-title">${icon('blocks', 14)} EXTENSIONS</span><button class="icon-btn" data-act="ai-ext-close" aria-label="Back to Explorer" title="Back to Explorer" style="margin-left:auto">${icon('x', 14)}</button></div>
+      <div class="ai-ext-body" id="ext-pane-body" data-own-events></div>
+    </aside>
+    <div class="editor-col bg3d-on" id="editor-col">
       <div class="tabs" id="tabs" role="tablist"></div>
-      <div class="crumbs" id="crumbs"></div>
-      <div class="monaco-host" id="monaco"><div class="empty" id="ed-empty">${icon('file-code', 28)}<div class="title">No file open</div><div class="muted">Pick a file in the explorer, or create one.</div></div></div>
+      <div class="editor-stage">
+        <div class="bg3d-stage" id="bg3d"></div>
+        <div class="crumbs" id="crumbs"></div>
+        <div class="ai-live-banner" id="ai-live-banner" hidden><span class="pulse"></span><span id="ai-live-text">Kiln AI is writing…</span><button class="ai-live-follow on" id="ai-live-follow" data-act="ai-live-follow" title="Auto-follow live cursor">Follow</button></div>
+        <div class="monaco-host" id="monaco"><div class="empty" id="ed-empty"><div class="title">No file open</div><div class="muted">Drag the 3D object, or pick a file in the explorer.</div><div class="empty-acts"><button class="btn ghost" data-act="new-file">${icon('file-plus', 14)} New file</button><button class="btn ghost" data-act="model-open">${icon('box', 14)} Open 3D Modeler</button></div></div></div>
+      </div>
+      <div class="statusbar" id="statusbar">
+        <span class="mono" id="sb-lang">Plain text</span>
+        <span class="faint">·</span>
+        <span class="faint">Hold Alt + drag to orbit/move 3D</span>
+        <div class="sb-right">
+          <span class="sb-ext-items" id="sb-ext-items"></span>
+          <button class="sb-runs-pill" id="sb-runs" data-act="open-runs" hidden></button>
+          <button class="sb-btn" data-act="bg3d-cycle" title="Cycle 3D background mode (Ambient / Move 3D / Off)" aria-pressed="true">3D BG: Ambient</button>
+          <button class="sb-btn" data-act="bg3d-reset" title="Reset 3D background position">Reset 3D</button>
+        </div>
+      </div>
     </div>
     <div class="divider" id="divider" role="separator" aria-orientation="vertical" aria-label="Resize side pane" tabindex="0"></div>
     <div class="modeler" id="modeler"><div class="m-pane" id="m-3d">${modelerHtml()}</div><div class="m-pane" id="m-prev" hidden></div></div>
@@ -175,7 +209,16 @@ function renderCrumbs() {
     `<span class="viewers">${uniq.length ? `<span class="stack">${uniq.slice(0, 3).map((id) => av(id, 'sm', false)).join('')}</span><span>${esc(uniq.map(first).join(' and '))} ${uniq.length > 1 ? 'are' : 'is'} here</span>` : ''}</span>`;
 }
 
-let ed = null, edP = null, edHost = null;
+let ed = null, edP = null, edHost = null, bg3d = null, signinBg3d = null;
+function ensureBg3d() {
+  const col = $('#editor-col'); if (!col || bg3d) return;
+  import('./bg3d.js').then((m) => { if (!col.isConnected || bg3d) return; bg3d = m.mountEditorBg3d(col); bg3d?.setHasFile(!!S.active); }).catch((err) => console.warn('[bg3d]', err));
+}
+function updateStatusBar() {
+  const l = $('#sb-lang'); if (l) l.textContent = S.active ? languageForPath(S.active).name : 'No file';
+  bg3d?.setHasFile(!!S.active);
+  $('#editor-col')?.classList.toggle('has-file', !!S.active);
+}
 function ensureEditor() {
   // Sign-out and sign-in re-render the shell, so #monaco is a new element and the editor must be mounted again.
   if (edHost !== $('#monaco')) { edHost = $('#monaco'); edP = null; }
@@ -195,7 +238,7 @@ async function openFile(path) {
   for (let i = path.indexOf('/'); i > 0; i = path.indexOf('/', i + 1)) S.openDirs.add(path.slice(0, i));
   if (S.model === 'full') setModel('split');
   if (location.hash !== '#code' && location.hash !== '#modeler') location.hash = 'code';
-  renderTabs(); renderTree();
+  renderTabs(); renderTree(); updateStatusBar();
   $('#ed-empty')?.remove();
   const owner = P, editor = await ensureEditor();
   if (P !== owner || S.active !== path) return;
@@ -208,7 +251,7 @@ function closeTab(p) {
   S.openTabs.splice(i, 1);
   ed?.closeModel(p);
   if (S.active === p) { S.active = null; if (S.openTabs.length) return openFile(S.openTabs[Math.max(0, i - 1)]); }
-  renderTabs(); renderTree(); runPanel?.refresh();
+  renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh();
 }
 
 // ---------- Run panel + live preview (group 1) ----------
@@ -473,6 +516,7 @@ function aiCtx(compact) {
     listFiles: () => [...filesMap(P.proj.doc).keys()],
     getFile: (path) => filesMap(P.proj.doc).get(path)?.toString() ?? null,
     openFile: (path) => { if (!isWork()) location.hash = 'code'; openFile(path); },
+    onLiveEdit: (live) => handleAiLiveEdit(live),
     projectName: project()?.name ?? '', toast, refreshSources: () => loadAi().then(refreshAi), compact,
   };
 }
@@ -482,7 +526,237 @@ function mountAi(host, compact) {
   host.setAttribute('data-own-events', '');
   aiHost = host; aiView = renderAiThread(host, aiCtx(compact));
 }
-function disposeAi() { aiView?.dispose(); aiView = aiHost = null; }
+let runsView = null, runsHost = null, bgJobs = [];
+const runsSeenKey = () => S.project ? `kiln.runs.seen.${S.project}` : null;
+const getRunsSeenAt = () => { const k = runsSeenKey(); return k ? Number(localStorage.getItem(k) || 0) : 0; };
+function markRunsSeen() { const k = runsSeenKey(); if (k) localStorage.setItem(k, String(Date.now())); renderRunsIndicators(); }
+
+// ---------- Real Kiln Extensions Runtime ----------
+const wsChangeListeners = new Set();
+function notifyExtensionsWorkspaceChanged() {
+  for (const fn of wsChangeListeners) { try { fn(); } catch {} }
+}
+let extPanelView = null;
+const extHost = createExtensionHost(() => ({
+  getActivePath: () => S.active,
+  listFiles: () => (P ? [...filesMap(P.proj.doc).keys()] : []),
+  getText: (path) => (P ? (filesMap(P.proj.doc).get(path)?.toString() ?? null) : null),
+  setText: async (path, text, callerExtId) => {
+    if (!P || !canEdit()) return toast("Viewers can’t edit files", "info");
+    const isCustomExt = callerExtId && !String(callerExtId).startsWith('kiln.');
+    if (isCustomExt) {
+      await post(`/api/projects/${P.id}/extensions/${encodeURIComponent(callerExtId)}/write`, { path, content: String(text) });
+      notifyExtensionsWorkspaceChanged();
+      return;
+    }
+    const yt = filesMap(P.proj.doc).get(path);
+    if (!yt) return;
+    P.proj.doc.transact(() => { yt.delete(0, yt.length); yt.insert(0, String(text)); });
+    notifyExtensionsWorkspaceChanged();
+  },
+  openFile: async (path, line) => {
+    if (!isWork()) location.hash = "code";
+    await openFile(path);
+    if (line) ed?.reveal(line);
+  },
+  createFile: (path, text) => {
+    if (!P || !canEdit()) return toast("Viewers can’t create files", "info");
+    createFile(P.proj.doc, path, text || "");
+    notifyExtensionsWorkspaceChanged();
+  },
+  canWrite: () => canEdit(),
+  toast,
+  onWorkspaceChange: (fn) => { wsChangeListeners.add(fn); return () => wsChangeListeners.delete(fn); },
+}));
+for (const b of BUILTIN_EXTENSIONS) extHost.registerBuiltin(b);
+extHost.boot();
+
+function renderExtRail() {
+  const slot = $("#rail-ext-panels");
+  if (!slot) return;
+  const list = extHost.listPanels();
+  if (!list.length) { slot.innerHTML = ""; return; }
+  slot.innerHTML = `<div class="ext-rail-sep"></div>` + list.map((p) =>
+    `<button class="rail-ext-btn ${S.leftPane === "ext:" + p.id ? "on" : ""}" data-act="ext-panel" data-panel="${esc(p.id)}" aria-label="${esc(p.title)}" title="${esc(p.title)}">${icon(p.icon || "puzzle", 18)}<span class="tip">${esc(p.title)}</span></button>`
+  ).join("");
+}
+
+function renderExtStatus() {
+  const slot = $("#sb-ext-items");
+  if (!slot) return;
+  const items = extHost.listStatusItems();
+  slot.innerHTML = items.map((it, idx) =>
+    `<button class="sb-btn" data-act="ext-sb" data-idx="${idx}" title="${esc(it.title || it.text)}">${esc(it.text)}</button>`
+  ).join("");
+}
+
+function openCommandPalette() {
+  const cmds = extHost.listCommands();
+  const layer = $("#layer");
+  if (!layer) return;
+  layer.innerHTML = `<div class="modal-bg" id="cmd-bg"><div class="card cmd-palette">
+    <input class="input" id="cmd-q" placeholder="Run extension command…" autofocus>
+    <div class="cmd-list" id="cmd-list"></div>
+  </div></div>`;
+  const paint = () => {
+    const q = ($("#cmd-q")?.value || "").toLowerCase();
+    const hits = cmds.filter((c) => !q || c.label.toLowerCase().includes(q));
+    $("#cmd-list").innerHTML = hits.map((c) => `<button class="ext-row" data-run-cmd="${esc(c.id)}"><span class="ext-row-title">${esc(c.label)}</span></button>`).join("") || "<div class=ext-empty>No matching commands.</div>";
+    $("#cmd-list").querySelectorAll("[data-run-cmd]").forEach((b) => b.addEventListener("click", () => {
+      const id = b.dataset.runCmd;
+      closeLayer();
+      extHost.runCommand(id);
+    }));
+  };
+  $("#cmd-q")?.addEventListener("input", paint);
+  $("#cmd-bg")?.addEventListener("click", (ev) => { if (ev.target.id === "cmd-bg") closeLayer(); });
+  paint();
+}
+
+function openExtModal(html, wire) {
+  const layer = $("#layer");
+  if (!layer) return;
+  layer.innerHTML = `<div class="modal-bg" id="ext-modal-bg">${html}</div>`;
+  $("#ext-modal-bg")?.addEventListener("click", (ev) => { if (ev.target.id === "ext-modal-bg") closeLayer(); });
+  wire?.(layer);
+}
+
+extHost.subscribe(() => {
+  renderExtRail();
+  renderExtStatus();
+  if (S.leftPane && S.leftPane.startsWith("ext:")) {
+    if (!extHost.getPanel(S.leftPane.slice(4))) {
+      S.leftPane = "extensions";
+      renderLeftPane();
+    } else {
+      renderLeftPane();
+    }
+  }
+});
+
+function handleAiLiveEdit(live) {
+  const banner = $('#ai-live-banner');
+  const label = $('#ai-live-text');
+  if (!live) {
+    if (banner) banner.hidden = true;
+    ed?.clearAiLiveWrite?.();
+    return;
+  }
+  if (banner && label) {
+    const lines = live.replace ? live.replace.split('\n').length : 0;
+    const verb = live.phase === 'writing' ? 'writing' : 'reading';
+    label.textContent = `Kiln AI is ${verb} ${live.path}${lines > 0 ? ` · ${lines} line${lines === 1 ? '' : 's'}` : '…'}`;
+    banner.hidden = false;
+  }
+  ensureEditor().then(() => ed?.setAiLiveWrite?.({ ...live, follow: S.aiLiveFollow }));
+}
+function renderLeftPane() {
+  const exp = $('#explorer-pane'), aiEl = $('#ai-ext'), extEl = $('#ext-pane');
+  if (!exp || !aiEl || !extEl) return;
+  extPanelView?.dispose?.(); extPanelView = null;
+  const showAi = S.leftPane === 'ai';
+  const showExt = S.leftPane === 'extensions' || (S.leftPane && S.leftPane.startsWith('ext:'));
+  exp.hidden = showAi || showExt;
+  aiEl.hidden = !showAi;
+  extEl.hidden = !showExt;
+  if (showExt) {
+    disposeAi();
+    const titleEl = $('#ext-pane-title');
+    const bodyEl = $('#ext-pane-body');
+    if (S.leftPane === 'extensions') {
+      titleEl.innerHTML = `${icon('blocks', 14)} EXTENSIONS`;
+      extPanelView = mountExtensionsPanel(bodyEl, {
+        extHost,
+        isAdmin: isAdmin(),
+        openExtPanel: (pid) => { S.leftPane = 'ext:' + pid; renderLeftPane(); },
+        openCommandPalette,
+        openModal: openExtModal,
+        closeModal: closeLayer,
+        toast,
+      });
+    } else {
+      const p = extHost.getPanel(S.leftPane.slice(4));
+      if (p) {
+        titleEl.innerHTML = `${icon(p.icon || 'puzzle', 14)} ${esc(p.title)}`;
+        bodyEl.innerHTML = '';
+        p.render(bodyEl);
+      }
+    }
+  }
+  renderExtRail();
+  renderExtStatus();
+  $$('[data-act=ai-ext-tab]').forEach((b) => { b.classList.toggle('on', b.dataset.v === S.aiExtTab); b.setAttribute('aria-selected', b.dataset.v === S.aiExtTab); });
+  if (showAi) {
+    const body = $('#ai-ext-body');
+    if (S.aiExtTab === 'runs') {
+      disposeAi();
+      if (P) {
+        const h = document.createElement('div');
+        h.className = 'ai-host';
+        h.setAttribute('data-own-events', '');
+        body.replaceChildren(h);
+        runsHost = h;
+        runsView = mountBgRuns(h, runsCtx());
+        markRunsSeen();
+      }
+    } else {
+      disposeRuns();
+      const h = document.createElement('div');
+      h.className = 'ai-host';
+      body.replaceChildren(h);
+      mountAi(h, true);
+    }
+  } else {
+    disposeAi();
+  }
+  markRail();
+}
+function renderRunsIndicators() {
+  const { hasDot, pill } = summarizeRuns(bgJobs, getRunsSeenAt());
+  const dot = $('#runs-dot'); if (dot) dot.hidden = !hasDot;
+  const rdot = $('#runs-dot-rail'); if (rdot) rdot.hidden = !hasDot;
+  const sb = $('#sb-runs');
+  if (sb) {
+    sb.hidden = !pill;
+    if (pill) sb.innerHTML = (pill.kind === 'running' ? '<span class="pulse"></span>' : '') + esc(pill.text);
+  }
+}
+async function loadBgJobs() {
+  if (!S.project) { bgJobs = []; renderRunsIndicators(); return; }
+  try {
+    const list = await get(`/api/projects/${encodeURIComponent(S.project)}/ai/jobs`);
+    bgJobs = Array.isArray(list) ? list : [];
+  } catch { bgJobs = []; }
+  renderRunsIndicators();
+  runsView?.update({ jobs: bgJobs });
+}
+function runsCtx() {
+  return {
+    projectId: S.project,
+    role: String(ME().role || 'viewer').toLowerCase(),
+    api: { get, post, patch },
+    sources: S.sources, models: S.models, sourceId: S.source, model: S.aiModel,
+    jobs: bgJobs,
+    onSourceChange: (id) => { S.source = id; const ok = S.models.filter((x) => x.provider === src()?.provider); if (!ok.some((x) => x.id === S.aiModel)) S.aiModel = ok[0]?.id ?? null; refreshAi(); },
+    onModelChange: (id) => { S.aiModel = id; refreshAi(); },
+    onJobsSync: (list) => { bgJobs = list; renderRunsIndicators(); },
+    openFile: (path) => { if (!isWork()) location.hash = 'code'; openFile(path); },
+    toast,
+  };
+}
+function disposeRuns() { runsView?.dispose(); runsView = runsHost = null; }
+function renderSideRuns() {
+  disposeRuns();
+  if (!P) return;
+  const h = document.createElement('div');
+  h.className = 'ai-host';
+  h.setAttribute('data-own-events', '');
+  $('#side-body').replaceChildren(h);
+  runsHost = h;
+  runsView = mountBgRuns(h, runsCtx());
+  markRunsSeen();
+}
+function disposeAi() { aiView?.dispose(); aiView = aiHost = null; disposeRuns(); }
 function renderSideAi() { const h = document.createElement('div'); h.className = 'ai-host'; $('#side-body').replaceChildren(h); mountAi(h, true); }
 function renderAiPage() {
   $('#v-page').innerHTML = `<div class="ai-page"><div class="ai-host" id="ai-main"></div>
@@ -497,6 +771,8 @@ function renderAiPage() {
 function refreshAi() {
   if (aiHost && !aiHost.isConnected) disposeAi();
   aiView?.update(aiCtx(aiHost?.id !== 'ai-main'));
+  if (runsHost && !runsHost.isConnected) disposeRuns();
+  runsView?.update(runsCtx());
 }
 async function loadAi() {
   try {
@@ -700,7 +976,7 @@ async function loadBootstrap(projectId) {
 }
 function disconnectProject() {
   ++connectGen;
-  disposeAi(); disposeScm(); historyPanel?.close();
+  disposeAi(); disposeScm(); historyPanel?.close(); bgJobs = []; renderRunsIndicators();
   if (!P) return;
   for (const off of P.offs) off();
   disposeChat('page'); disposeChat('side');
@@ -710,6 +986,7 @@ function disconnectProject() {
   preview?.dispose(); preview = null;
   P.proj.release(); P.scene?.release();
   P = null;
+  extHost.disconnectProject();
 }
 async function connectProject(id) {
   if (P?.id === id) return;
@@ -729,7 +1006,7 @@ async function connectProject(id) {
     if (next) openFile(next);
     const files = filesMap(proj.doc);
     for (const path of [...S.openTabs]) if (!files.has(path)) closeTab(path);
-    renderTree(); renderTabs();
+    renderTree(); renderTabs(); notifyExtensionsWorkspaceChanged();
   }));
   const onAware = () => renderCrumbs();
   proj.awareness.on('change', onAware); P.offs.push(() => proj.awareness.off('change', onAware));
@@ -740,7 +1017,24 @@ async function connectProject(id) {
   ed?.setReadOnly(!canEdit());
   if (M) M.reattach();
   chat.loadProject(id).then(() => { if (gen !== connectGen) return; const c = chat.state.channels.find((x) => x.name === 'general') ?? chat.state.channels[0]; if (c && !chat.state.activeId) chat.select(c.id); if (S.route === 'messages') renderMessages(); if (isWork()) renderSide(); }).catch((e) => toast(e.message, 'triangle-alert'));
-  loadAi().then(refreshAi);
+  const jobChunkBuffers = new Map();
+  P.offs.push(rt.on('ai.job.chunk', (msg) => {
+    if (!msg || !msg.jobId) return;
+    if (msg.done) {
+      jobChunkBuffers.delete(msg.jobId);
+      handleAiLiveEdit(null);
+      return;
+    }
+    if (!msg.path) return;
+    const prev = jobChunkBuffers.get(msg.jobId) || { path: msg.path, text: "" };
+    const text = prev.path === msg.path ? prev.text + (msg.delta || "") : (msg.delta || "");
+    jobChunkBuffers.set(msg.jobId, { path: msg.path, text });
+    if (isWork()) handleAiLiveEdit({ path: msg.path, phase: "writing", search: "", replace: text, completedBlocks: [], follow: S.aiLiveFollow });
+  }));
+  P.offs.push(rt.on('ai.job', (msg) => { const j = msg?.job; if (!j || j.projectId !== id) return; bgJobs = upsertJob(bgJobs, j); if (isWork() && S.leftPane === 'ai' && S.aiExtTab === 'runs') markRunsSeen(); else renderRunsIndicators(); runsView?.onJobEvent(j); }));
+  loadAi().then(() => { refreshAi(); loadBgJobs(); });
+  extHost.syncFromServer(id, { get, post, patch, del });
+  P.offs.push(rt.on('extensions.changed', () => { if (P?.id === id) extHost.syncFromServer(id, { get, post, patch, del }); }));
   if (await proj.whenSynced === false) return;
   if (gen !== connectGen) return;
   renderTree();
@@ -757,7 +1051,7 @@ function syncSideChatPicker() {
 }
 
 // ---------- Router ----------
-const isWork = () => S.route === 'code' || S.route === 'modeler';
+const isWork = () => S.route === 'code' || S.route === 'modeler' || S.route === 'ai' || S.route === 'extensions';
 function route() {
   const link = takeEmailLink(location, history); // strips the token from the URL at once
   if (link && handleEmailLink(link)) return;
@@ -772,8 +1066,8 @@ function route() {
   if (location.hash.slice(1) !== r && !(r === 'prefs' && location.hash === '#members')) history.replaceState(null, '', '#' + r);
   S.route = r;
   const app = $('#app');
-  if (r === 'signin') { disconnectProject(); runPanel?.dispose(); runPanel = null; historyPanel?.dispose(); historyPanel = null; M?.dispose(); M = mP = assetClient = null; app.innerHTML = signinHtml(); initSigninArt(); loadProviders(); return; }
-  if (!$('.shell')) { app.innerHTML = shellHtml(); initDivider(); renderNotifs(); renderOnline(); }
+  if (r === 'signin') { disconnectProject(); bg3d?.dispose(); bg3d = null; runPanel?.dispose(); runPanel = null; historyPanel?.dispose(); historyPanel = null; M?.dispose(); M = mP = assetClient = null; app.innerHTML = signinHtml(); initSigninArt(); loadProviders(); return; }
+  if (!$('.shell')) { signinBg3d?.dispose(); signinBg3d = null; app.innerHTML = shellHtml(); ensureBg3d(); initDivider(); renderNotifs(); renderOnline(); }
   closeLayer();
   disposeChat('page');
   const work = isWork();
@@ -781,29 +1075,32 @@ function route() {
   markRail();
   $('#side').hidden = !work;
   if (work) {
+    if (r === 'ai') S.leftPane = 'ai';
+    else if (r === 'extensions') S.leftPane = 'extensions';
+    else if (r === 'code' && S.leftPane !== 'ai' && S.leftPane !== 'extensions' && !String(S.leftPane).startsWith('ext:')) S.leftPane = 'explorer';
+    ensureBg3d();
     ensureEditor().then(() => { if (S.active) ed.openInEditor(S.active); });
     ensureRunPanel();
-    renderTree(); renderTabs();
+    renderTree(); renderTabs(); renderLeftPane();
     if (r === 'modeler') { S.pane = '3d'; if (S.model === 'off') setModel('split'); else showPane(); }
     renderSide();
   } else M?.pause(true);
   if (r === 'code' && S.model !== 'off' && S.pane === '3d') M?.pause(false);
   if (r === 'prefs') loadSettingsData();
   if (r !== 'scm') disposeScm();
-  ({ hub: renderHub, search: renderSearch, scm: renderScm, messages: renderMessages, ai: renderAiPage, prefs: renderSettings }[r])?.();
+  ({ hub: renderHub, search: renderSearch, scm: renderScm, messages: renderMessages, prefs: renderSettings }[r])?.();
   if (aiHost && !aiHost.isConnected) disposeAi();
 }
 function markRail() {
-  const k = S.route === 'prefs' ? (S.settingsTab === 'profile' ? 'profile' : 'prefs') : S.route;
+  let k = S.route === 'prefs' ? (S.settingsTab === 'profile' ? 'profile' : 'prefs') : S.route;
+  if (isWork() && S.route !== 'modeler') k = S.leftPane === 'ai' ? 'ai' : S.leftPane === 'extensions' ? 'extensions' : String(S.leftPane).startsWith('ext:') ? '' : 'code';
   $$('.rail a').forEach((a) => a.classList.toggle('on', a.dataset.r === k));
 }
 function renderSide() {
   const side = $('#side');
   side.classList.toggle('closed', !S.sideOpen);
-  $$('[data-act=side-tab]').forEach((b) => { b.classList.toggle('on', b.dataset.v === S.side); b.setAttribute('aria-selected', b.dataset.v === S.side); });
   disposeChat('side');
-  if (S.sideOpen) S.side === 'chat' ? renderSideChat() : renderSideAi();
-  if (aiHost && !aiHost.isConnected) disposeAi();
+  if (S.sideOpen) renderSideChat();
 }
 
 // ---------- Sign in ----------
@@ -811,7 +1108,7 @@ let signMode = 'in';
 function signinHtml() {
   const up = signMode === 'up';
   return `<div class="signin">
-    <div class="art"><canvas id="embers"></canvas><div class="copy"><div class="brand" style="margin-bottom:20px"><span class="logo" style="width:32px;height:32px;border-radius:8px">${icon('flame', 18)}</span><span class="title">Kiln</span></div>
+    <div class="art"><div class="signin-3d" id="signin-3d"></div><div class="copy"><div class="art-tag mono">KILN 0.4 · 3D + CODE WORKSPACE</div><div class="brand" style="margin-bottom:20px"><span class="logo" style="width:32px;height:32px;border-radius:8px">${icon('flame', 18)}</span><span class="title">Kiln</span></div>
       <h1>Code, chat and model together.</h1><p>One workspace for small game and 3D teams: live multi-cursor editing, run code in 34 languages, team chat with channels and threads, a shared AI everyone can see, and a 3D modeler you edit together.</p></div></div>
     <div class="form"><form class="box" data-form="${up ? 'signup' : 'signin'}">
       <h2>${up ? 'Create your Kiln account' : 'Sign in to Kiln'}</h2>
@@ -836,27 +1133,19 @@ async function loadProviders() {
     for (const k of ['github', 'google']) { const b = $('#oa-' + k); if (b) { b.disabled = !p[k]; b.title = p[k] ? '' : 'Not set up on this server'; } }
   } catch { /* buttons stay disabled */ }
 }
-function initSigninArt() {
-  const c = $('#embers'); if (!c) return;
-  const g = c.getContext('2d');
-  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const Pt = Array.from({ length: 70 }, () => ({ x: Math.random(), y: Math.random(), r: Math.random() * 2 + 0.6, v: Math.random() * 0.0015 + 0.0005, a: Math.random() }));
-  const draw = () => {
-    if (!c.isConnected) return;
-    const w = (c.width = c.clientWidth * devicePixelRatio), h = (c.height = c.clientHeight * devicePixelRatio);
-    for (const p of Pt) {
-      if (!reduce) { p.y -= p.v; p.x += Math.sin(p.y * 20 + p.a * 6) * 0.0004; if (p.y < -0.02) { p.y = 1.02; p.x = Math.random(); } }
-      g.beginPath(); g.arc(p.x * w, p.y * h, p.r * devicePixelRatio, 0, 7);
-      g.fillStyle = `rgba(251,${140 + p.a * 60 | 0},60,${0.25 + p.a * 0.6 * (1 - Math.abs(p.y - 0.5))})`; g.fill();
-    }
-    if (!reduce) requestAnimationFrame(draw);
-  };
-  draw();
-}
+function initSigninArt() { signinBg3d?.dispose(); signinBg3d = null; const art = $('.signin .art'); if (!art) return; import('./bg3d.js').then((m) => { if (!art.isConnected) return; signinBg3d = m.mountSigninBg3d(art); }).catch(() => {}); }
 
 // ---------- Events ----------
 const A = {
   ...emailActions,
+  'bg3d-cycle': () => bg3d?.cycle(),
+  'bg3d-reset': () => bg3d?.reset(),
+  'open-runs': () => { S.leftPane = 'ai'; S.aiExtTab = 'runs'; if (!isWork()) location.hash = 'ai'; else renderLeftPane(); },
+  'ai-ext-tab': (b) => { S.aiExtTab = b.dataset.v; S.leftPane = 'ai'; renderLeftPane(); },
+  'ai-live-follow': (b) => { S.aiLiveFollow = !S.aiLiveFollow; b.classList.toggle('on', S.aiLiveFollow); },
+  'ext-panel': (b) => { const pid = b.dataset.panel; S.leftPane = S.leftPane === 'ext:' + pid ? 'explorer' : 'ext:' + pid; if (!isWork()) location.hash = 'code'; else renderLeftPane(); },
+  'ext-sb': (b) => { const it = extHost.listStatusItems()[Number(b.dataset.idx)]; if (it?.onClick) it.onClick(); else { const p = extHost.listPanels().find((x) => x.extId === it?.extId); if (p) { S.leftPane = 'ext:' + p.id; renderLeftPane(); } } },
+  'ai-ext-close': () => { S.leftPane = 'explorer'; if (S.route === 'ai') history.replaceState(null, '', '#code'); S.route = 'code'; renderLeftPane(); },
   'sign-mode': () => { signMode = signMode === 'in' ? 'up' : 'in'; $('#app').innerHTML = signinHtml(); initSigninArt(); loadProviders(); },
   oauth: (b) => { location.href = auth.oauthUrl(b.dataset.v); },
   'sign-out': async () => { await auth.signOut().catch(() => {}); signOutLocal(); },
@@ -967,6 +1256,13 @@ function signOutLocal() {
 }
 
 document.addEventListener('click', (e) => {
+  const railLink = e.target.closest('.rail a[data-r]');
+  if (railLink && isWork()) {
+    const r = railLink.dataset.r;
+    if (r === 'extensions' && S.leftPane === 'extensions') { e.preventDefault(); S.leftPane = 'explorer'; S.route = 'code'; history.replaceState(null, '', '#code'); renderLeftPane(); return; }
+    if (r === 'code' && S.leftPane !== 'explorer') { e.preventDefault(); S.leftPane = 'explorer'; S.route = 'code'; history.replaceState(null, '', '#code'); renderLeftPane(); return; }
+    if (r === 'ai' && S.leftPane === 'ai') { e.preventDefault(); S.leftPane = 'explorer'; S.route = 'code'; history.replaceState(null, '', '#code'); renderLeftPane(); return; }
+  }
   const b = e.target.closest('[data-own-events]') ? null : e.target.closest('[data-act]');
   if (b && b.tagName !== 'SELECT' && A[b.dataset.act] && !b.disabled) { if (b.tagName === 'A' && !b.getAttribute('href')) e.preventDefault(); A[b.dataset.act](b, e); }
   else if (!e.target.closest('.pop') && $('#layer .pop')) closeLayer();
@@ -1124,3 +1420,31 @@ addEventListener('hashchange', route);
 window.kilnDesktop?.onDeepLink((r) => { location.hash = r; });
 initEmail({ toast, showSignIn: () => { $('#app').innerHTML = signinHtml(); initSigninArt(); loadProviders(); }, signOut: () => signOutLocal() });
 boot();
+
+document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "a") {
+    if (!P) return;
+    e.preventDefault();
+    if (!isWork()) { S.leftPane = "ai"; location.hash = "ai"; return; }
+    S.leftPane = S.leftPane === "ai" ? "explorer" : "ai";
+    S.route = S.leftPane === "ai" ? "ai" : "code";
+    history.replaceState(null, "", "#" + S.route);
+    renderLeftPane();
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "x") {
+    if (!P) return;
+    e.preventDefault();
+    if (!isWork()) { S.leftPane = "extensions"; location.hash = "extensions"; return; }
+    S.leftPane = S.leftPane === "extensions" ? "explorer" : "extensions";
+    S.route = S.leftPane === "extensions" ? "extensions" : "code";
+    history.replaceState(null, "", "#" + S.route);
+    renderLeftPane();
+  } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "p") {
+    if (!P) return;
+    e.preventDefault();
+    openCommandPalette();
+  }
+});

@@ -101,13 +101,14 @@ function request(provider, key, model, system, messages, maxTokens, stream, base
       ...(stream ? { stream: true, stream_options: { include_usage: true } } : {}) }];
 }
 
-export async function complete({ provider, key, model, system, messages, maxTokens, fetch, baseUrl }) {
+export async function complete({ provider, key, model, system, messages, maxTokens, fetch, baseUrl, signal }) {
   const name = NAMES[provider];
   const [url, auth, body] = request(provider, key, model, system, messages, maxTokens, false, baseUrl);
   let r;
   try {
-    r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...auth }, body: JSON.stringify(body), signal: AbortSignal.timeout(TIMEOUT_MS) });
-  } catch { throw new HttpError(502, `Could not reach the ${name} API`); }
+    const sig = signal ? AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), signal]) : AbortSignal.timeout(TIMEOUT_MS);
+    r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...auth }, body: JSON.stringify(body), signal: sig });
+  } catch (e) { if (signal?.aborted) { const err = new Error('Aborted'); err.name = 'AbortError'; throw err; } throw new HttpError(502, `Could not reach the ${name} API`); }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw failure(name, r.status);
   if (provider === 'anthropic') {

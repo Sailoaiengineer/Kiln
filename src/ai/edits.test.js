@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EDIT_INSTRUCTIONS, parseEdits, applyBlocks, stripEdits, summarize, editPathError } from './edits.js';
+import { EDIT_INSTRUCTIONS, parseEdits, applyBlocks, stripEdits, summarize, editPathError , parseStreamingEdit } from "./edits.js";
 
 const F = '```';
 const fence = (path, body, f = F) => `${f}edit path=${path}\n${body}\n${f}`;
@@ -242,4 +242,15 @@ test('summarize: counts lines of search and replace over all blocks', () => {
     { search: '', replace: 'new\n' },
   ] });
   assert.deepEqual(s, { path: 'a.js', added: 4, removed: 2 });
+});
+
+test("parseStreamingEdit: detects in-progress SEARCH and REPLACE streaming live", () => {
+  assert.equal(parseStreamingEdit("Just talking about code"), null);
+  const s1 = parseStreamingEdit("Updating app.js:\n```edit path=app.js\n<<<<<<< SEARCH\nconst a = 1;\n=======\nconst a = 2;\nconst b = 3;");
+  assert.equal(s1.path, "app.js");
+  assert.equal(s1.phase, "writing");
+  assert.equal(s1.search, "const a = 1;");
+  assert.equal(s1.replace, "const a = 2;\nconst b = 3;");
+  // Once fence closes, returns null
+  assert.equal(parseStreamingEdit("Updating:\n```edit path=app.js\n<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REPLACE\n```"), null);
 });

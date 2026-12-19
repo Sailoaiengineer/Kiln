@@ -9,7 +9,7 @@
 .link-btn:hover:not(:disabled) { text-decoration: underline; }
 .link-btn:disabled { opacity: .45; }
 .email-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; min-height: 20px; }
-.verify-banner { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 4px 8px 4px 14px; background: var(--accent-soft); border-bottom: 1px solid #F9731640; font-size: 12px; flex: none; }
+.verify-banner { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 4px 8px 4px 14px; background: var(--accent-soft); border-bottom: 1px solid var(--accent-border); font-size: 12px; flex: none; }
 .verify-banner > .ic { color: var(--accent-h); }
 .verify-banner > span { flex: 1; min-width: 0; }
 .verify-banner .email-msg { min-height: 0; }

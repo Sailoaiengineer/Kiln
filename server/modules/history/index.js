@@ -240,6 +240,19 @@ export default {
       if (!v) throw new HttpError(404, 'Version not found');
       return { ...v, authors: parseAuthors(v.authors) };
     };
+    ctx.services.history = {
+      snapshot(pid, path, content, authors = [], reason = 'edit') {
+        pathOf(path);
+        const latest = latestStmt.get(pid, path);
+        if (isDup(latest, content)) { settle(pid, path); return latest.id; }
+        const id = save(pid, path, reason, content, authors);
+        settle(pid, path);
+        return id;
+      },
+      getVersion(pid, id) {
+        return oneStmt.get(versionIdOf(id), pid) ?? null;
+      },
+    };
     const r = ctx.router;
 
     r.get('/api/projects/:projectId/history', ({ params, query, user }) => {

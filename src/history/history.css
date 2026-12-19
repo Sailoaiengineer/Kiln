@@ -1,7 +1,7 @@
 /* File history drawer. Reuses .tabs, .tab, .btn, .badge, .av, .stack, .empty tokens from style.css. */
 /* The drawer is positioned against the editor column; the column is otherwise a plain flex box. */
 .editor-col { position: relative; }
-.hist { position: absolute; top: 0; right: 0; bottom: 0; z-index: 20; width: min(780px, 100%); display: flex; flex-direction: column; min-height: 0; background: var(--bg-panel); border-left: 1px solid var(--border-strong); box-shadow: -16px 0 32px -12px #000a; }
+.hist { position: absolute; top: 0; right: 0; bottom: 0; z-index: 20; width: min(560px, 55%); display: flex; flex-direction: column; min-height: 0; background: var(--bg-panel); border-left: 1px solid var(--border-strong); box-shadow: -16px 0 32px -12px #000a; }
 .hist[hidden] { display: none; }
 .hist-head { flex: none; height: 40px; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--border); }
 .hist-title { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--text); white-space: nowrap; }
@@ -9,14 +9,14 @@
 .hist-file { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-size: 12px; }
 .hist-tabs { flex: none; }
 .hist-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(200px, 250px) minmax(0, 1fr); }
-.hist-list { margin: 0; padding: 6px; list-style: none; overflow: auto; border-right: 1px solid var(--border); display: grid; align-content: start; gap: 2px; }
-.hist-item { width: 100%; display: grid; gap: 4px; padding: 8px 10px; border-radius: var(--r-sm); text-align: left; position: relative; }
+.hist-list { margin: 0; padding: 0; list-style: none; overflow: auto; border-right: 1px solid var(--border); display: grid; align-content: start; gap: 0; }
+.hist-item { width: 100%; display: grid; gap: 4px; padding: 10px 12px; border-radius: 0; border-bottom: 1px solid var(--border); text-align: left; position: relative; }
 .hist-item:hover { background: var(--bg-elev); }
 .hist-item[aria-current="true"] { background: var(--bg-sel); }
 .hist-item[aria-current="true"]::before { content: ''; position: absolute; left: 0; top: 6px; bottom: 6px; width: 2px; border-radius: 0 2px 2px 0; background: var(--accent); }
 .hist-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .hist-time { font-weight: 500; color: var(--text); white-space: nowrap; cursor: default; }
-.hist-tag { height: 18px; display: inline-flex; align-items: center; padding: 0 6px; border-radius: 99px; font-size: 10px; font-weight: 600; color: var(--accent-h); background: var(--accent-soft); border: 1px solid #F9731640; white-space: nowrap; }
+.hist-tag { height: 18px; display: inline-flex; align-items: center; padding: 0 6px; border-radius: 99px; font-size: 10px; font-weight: 600; color: var(--accent-h); background: var(--accent-soft); border: 1px solid var(--accent-border); white-space: nowrap; }
 .hist-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-size: 12px; }
 .hist-item .stack .av { --s: 18px; font-size: 8px; }
 .hist-delta { font-size: 11px; font-family: var(--mono); color: var(--text-3); }
@@ -25,7 +25,7 @@
 .hist-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .hist-bar { flex: none; min-height: 40px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 12px; border-bottom: 1px solid var(--border); }
 .hist-sel { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; margin-right: auto; }
-.hist-confirm { flex: none; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border-bottom: 1px solid #F9731640; background: var(--accent-soft); color: var(--text); font-size: 12px; }
+.hist-confirm { flex: none; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border-bottom: 1px solid var(--accent-border); background: var(--accent-soft); color: var(--text); font-size: 12px; }
 .hist-confirm > span:first-child { flex: 1 1 240px; }
 .hist-acts { display: inline-flex; gap: 8px; margin-left: auto; }
 .hist-err { flex: none; margin: 8px 12px 0; color: #FCA5A5; font-size: 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
