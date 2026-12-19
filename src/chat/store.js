@@ -71,9 +71,23 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
     return Promise.all(Array.from({ length: Math.ceil(ids.length / 200) }, (_, i) => rt.request({ t: 'chat.subscribe', channelIds: ids.slice(i * 200, i * 200 + 200) })));
   };
 
+  // Removes a channel from the sidebar (left, removed, or a public one we never joined). Returns false: nothing was added.
+  function dropChannel(id) {
+    const i = state.channels.findIndex((c) => c.id === id);
+    if (i < 0) return false;
+    state.channels.splice(i, 1);
+    state.unread.delete(id);
+    state.mentions.delete(id);
+    if (state.activeId === id) { state.activeId = null; state.openThreadId = null; emit('active', id); }
+    emit('channels', id);
+    return false;
+  }
+
+  // Public channels show in the sidebar only for members; the server pushes every change to the whole project.
   function putChannel(ch) {
     const dm = ch.kind === 'dm';
     if (!dm && ch.projectId !== state.projectId) return false;
+    if (!dm && !ch.memberIds.includes(meId)) return dropChannel(ch.id);
     const list = dm ? state.dms : state.channels;
     const isNew = !list.some((c) => c.id === ch.id);
     putChannelIn(list, ch);
@@ -243,6 +257,45 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
     return ch;
   }
 
+  // Public channels of the project that we have not joined. Read-only: nothing is stored.
+  const browse = () => api.get(`/api/chat/projects/${state.projectId}/channels/browse`);
+
+  async function join(channelId) {
+    const ch = await api.post(`/api/chat/channels/${channelId}/join`);
+    putChannel(ch);
+    subscribeAll().catch(() => {});
+    await select(ch.id);
+    return ch;
+  }
+
+  async function leave(channelId) {
+    const ch = await api.post(`/api/chat/channels/${channelId}/leave`);
+    dropChannel(channelId);
+    return ch;
+  }
+
+  // Name and topic: the server allows the creator and project Admins; the UI shows the form only to them.
+  async function updateChannel(channelId, { name, topic } = {}) {
+    const body = {};
+    if (name !== undefined) body.name = name;
+    if (topic !== undefined) body.topic = topic;
+    const ch = await api.patch(`/api/chat/channels/${channelId}`, body);
+    putChannel(ch);
+    return ch;
+  }
+
+  async function addMember(channelId, userId) {
+    const ch = await api.post(`/api/chat/channels/${channelId}/members`, { userId });
+    putChannel(ch);
+    return ch;
+  }
+
+  async function removeMember(channelId, userId) {
+    const ch = await api.del(`/api/chat/channels/${channelId}/members/${encodeURIComponent(userId)}`);
+    if (userId === meId) dropChannel(channelId); else putChannel(ch);
+    return ch;
+  }
+
   // Sends a typing signal at most once per 2 s per channel or thread. Returns whether it sent.
   function typing(channelId, parentId = null) {
     const key = `${channelId}|${parentId ?? ''}`;
@@ -336,7 +389,8 @@ export function createChatStore({ api, rt, meId, now = () => Date.now(), setTime
 
   return {
     state, meId, subscribe, loadProject, select, loadOlder, send, retry, edit, remove,
-    openThread, closeThread, openDm, createChannel, typing, typingUsers, totalUnread,
+    openThread, closeThread, openDm, createChannel, browse, join, leave, updateChannel, addMember, removeMember,
+    typing, typingUsers, totalUnread,
     dispose() { for (const off of unsubs) off(); listeners.clear(); },
   };
 }

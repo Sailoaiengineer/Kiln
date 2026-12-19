@@ -63,8 +63,8 @@ function setup() {
   });
   const base = {
     channels: [
-      { id: 'c1', projectId: PROJECT, kind: 'channel', name: 'general', isPrivate: false, memberIds: [], unread: 0 },
-      { id: 'c2', projectId: PROJECT, kind: 'channel', name: 'design', isPrivate: true, memberIds: [], unread: 0 },
+      { id: 'c1', projectId: PROJECT, kind: 'channel', name: 'general', isPrivate: false, memberIds: [ME], unread: 0 },
+      { id: 'c2', projectId: PROJECT, kind: 'channel', name: 'design', isPrivate: true, memberIds: [ME], unread: 0 },
     ],
     dms: [],
     unread: {},
@@ -320,13 +320,88 @@ test('chat.channel adds a channel once and re-subscribes; other projects are ign
   const { store, rt } = setup();
   await store.loadProject(PROJECT);
   const before = rt.requests.length;
-  const ch = { id: 'c3', projectId: PROJECT, kind: 'channel', name: 'new', isPrivate: false, memberIds: [] };
+  const ch = { id: 'c3', projectId: PROJECT, kind: 'channel', name: 'new', isPrivate: false, memberIds: [ME] };
   rt.push('chat.channel', { channel: ch });
   rt.push('chat.channel', { channel: ch });
   assert.equal(store.state.channels.filter((c) => c.id === 'c3').length, 1);
   assert.equal(rt.requests.length - before, 1, 're-subscribes only for a new channel');
   rt.push('chat.channel', { channel: { ...ch, id: 'c4', projectId: 'elsewhere' } });
   assert.equal(store.state.channels.some((c) => c.id === 'c4'), false);
+});
+
+test('a public channel I have not joined stays out of the sidebar, and one I am no longer in leaves it', async () => {
+  const { store, rt } = setup();
+  await store.loadProject(PROJECT);
+  rt.push('chat.channel', { channel: { id: 'c5', projectId: PROJECT, kind: 'channel', name: 'elsewhere', isPrivate: false, memberIds: ['alex'] } });
+  assert.equal(store.state.channels.some((c) => c.id === 'c5'), false);
+  // Someone removed me from #design (a private channel): the push carries the channel without me.
+  await store.select('c2');
+  rt.push('chat.channel', { channel: { id: 'c2', projectId: PROJECT, kind: 'channel', name: 'c2/design', isPrivate: true, memberIds: ['alex'] } });
+  assert.equal(store.state.channels.some((c) => c.id === 'c2'), false);
+  assert.equal(store.state.activeId, null);
+});
+
+test('browse lists the project public channels without touching the sidebar', async () => {
+  const { store, api } = setup();
+  await store.loadProject(PROJECT);
+  api.route('GET', new RegExp(`/api/chat/projects/${PROJECT}/channels/browse$`), () => [{ id: 'c5', name: 'random', topic: 'off topic', memberIds: ['alex'] }]);
+  const list = await store.browse();
+  assert.deepEqual(list.map((c) => [c.name, c.topic, c.memberIds.length]), [['random', 'off topic', 1]]);
+  assert.equal(store.state.channels.some((c) => c.id === 'c5'), false);
+});
+
+test('join adds the channel to the sidebar, subscribes to it and opens it', async () => {
+  const { store, api, rt } = setup();
+  await store.loadProject(PROJECT);
+  api.route('POST', /\/channels\/c5\/join$/, () => ({ id: 'c5', projectId: PROJECT, kind: 'channel', name: 'random', topic: '', isPrivate: false, memberIds: ['alex', ME] }));
+  const ch = await store.join('c5');
+  assert.equal(ch.name, 'random');
+  assert.equal(store.state.channels.some((c) => c.id === 'c5'), true);
+  assert.equal(store.state.activeId, 'c5');
+  assert.deepEqual(rt.requests.at(-1).channelIds.includes('c5'), true);
+});
+
+test('leave removes the channel at once, and clears the open view if it was open', async () => {
+  const { store, api } = setup();
+  await store.loadProject(PROJECT);
+  await store.select('c1');
+  api.route('POST', /\/channels\/c1\/leave$/, () => ({ id: 'c1', projectId: PROJECT, kind: 'channel', name: 'general', isPrivate: false, memberIds: ['alex'] }));
+  await store.leave('c1');
+  assert.equal(store.state.channels.some((c) => c.id === 'c1'), false);
+  assert.equal(store.state.activeId, null);
+});
+
+test('leave of #general is refused by the server and the channel stays in the sidebar', async () => {
+  const { store, api } = setup();
+  await store.loadProject(PROJECT);
+  api.route('POST', /\/channels\/c1\/leave$/, () => { throw new Error('#general cannot be left'); });
+  await assert.rejects(store.leave('c1'), /cannot be left/);
+  assert.equal(store.state.channels.some((c) => c.id === 'c1'), true);
+});
+
+test('rename and topic go through PATCH and update the channel in place', async () => {
+  const { store, api } = setup();
+  await store.loadProject(PROJECT);
+  const seen = [];
+  api.route('PATCH', /\/channels\/c1$/, (_, body) => { seen.push(body); return { id: 'c1', projectId: PROJECT, kind: 'channel', name: 'general', topic: body.topic, isPrivate: false, memberIds: [ME] }; });
+  await store.updateChannel('c1', { topic: 'Ship notes' });
+  assert.deepEqual(seen, [{ topic: 'Ship notes' }]);
+  assert.equal(store.state.channels.find((c) => c.id === 'c1').topic, 'Ship notes');
+});
+
+test('add and remove people on a private channel update its members; removing me drops the channel', async () => {
+  const { store, api } = setup();
+  await store.loadProject(PROJECT);
+  const members = ['alex', ME];
+  api.route('POST', /\/channels\/c2\/members$/, (_, body) => { members.push(body.userId); return { id: 'c2', projectId: PROJECT, kind: 'channel', name: 'c2/design', isPrivate: true, memberIds: [...members] }; });
+  api.route('DELETE', /\/channels\/c2\/members\/alex$/, () => { members.splice(members.indexOf('alex'), 1); return { id: 'c2', projectId: PROJECT, kind: 'channel', name: 'c2/design', isPrivate: true, memberIds: [...members] }; });
+  api.route('DELETE', /\/channels\/c2\/members\/me$/, () => ({ id: 'c2', projectId: PROJECT, kind: 'channel', name: 'c2/design', isPrivate: true, memberIds: ['alex'] }));
+  await store.addMember('c2', 'dana');
+  assert.deepEqual(store.state.channels.find((c) => c.id === 'c2').memberIds, ['alex', ME, 'dana']);
+  await store.removeMember('c2', 'alex');
+  assert.deepEqual(store.state.channels.find((c) => c.id === 'c2').memberIds, [ME, 'dana']);
+  await store.removeMember('c2', ME);
+  assert.equal(store.state.channels.some((c) => c.id === 'c2'), false);
 });
 
 test('edit and delete pushes change the stored message and emit messages', async () => {

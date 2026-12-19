@@ -208,13 +208,16 @@ test('createChannel creates and opens the channel, rejects a bad name, and the o
   await S.a.store.send(ch.id, 'design kickoff');
   assert.equal(S.a.store.state.messages.get(ch.id).at(-1).body, 'design kickoff');
 
-  // Pushed to the project topic, so B learns of the channel without a reload and subscribes to it.
-  await waitFor(() => S.b.store.state.channels.some((c) => c.id === ch.id));
+  // The push reaches B through the project topic, but B has not joined: the channel stays out of B's sidebar and is listed under Browse.
   await S.b.rt.idle();
-  // 'design kickoff' may have been sent before B subscribed, so count only what follows.
-  const before = S.b.store.state.unread.get(ch.id) ?? 0;
+  assert.equal(S.b.store.state.channels.some((c) => c.id === ch.id), false);
+  assert.equal((await S.b.store.browse()).some((c) => c.id === ch.id), true);
+
+  // Joining from Browse adds it to B's sidebar, subscribes B, and later messages arrive live.
+  await S.b.store.join(ch.id);
+  assert.equal(S.b.store.state.channels.some((c) => c.id === ch.id), true);
   await S.a.store.send(ch.id, 'live to Bo');
-  await waitFor(() => S.b.store.state.unread.get(ch.id) === before + 1);
+  await waitFor(() => S.b.store.state.messages.get(ch.id)?.some((m) => m.body === 'live to Bo'));
 
   await assert.rejects(S.a.store.createChannel({ name: 'Bad Name' }), (e) => e.status === 400 && /lowercase slug/.test(e.message));
 });

@@ -2,6 +2,7 @@ import './chat-messages.css';
 import { icon } from '../icons.js';
 import { esc, renderBody, dayLabel, timeLabel, ago, groupMessages } from './format.js';
 import { mountComposer } from './composer.js';
+import { mountChannelMenu } from './channel-admin.js';
 
 const NEAR_PX = 48;
 const initials = (name) => String(name).split(' ').map((w) => w[0]).join('').slice(0, 2);
@@ -212,7 +213,7 @@ export function createMessageList(root, store, { users = {}, meId, threadable = 
 
 // Channel or DM view: header, message list, "New messages" pill, typing line and composer.
 // compact: narrower side-panel variant (hides topic and member count).
-export function mountChannelView(host, store, { users = {}, meId, compact = false } = {}) {
+export function mountChannelView(host, store, { users = {}, meId, compact = false, getRole } = {}) {
   const ac = new AbortController();
   const opt = { signal: ac.signal };
   host.classList.add('ch-view');
@@ -237,6 +238,7 @@ export function mountChannelView(host, store, { users = {}, meId, compact = fals
   let typingText = '';
 
   const find = (id) => [...(store.state.channels ?? []), ...(store.state.dms ?? [])].find((c) => c.id === id);
+  let menu = null; // channel settings popover (page view only)
   // A DM's other participant (a self-DM points at me).
   const peerOf = (c) => c.memberIds?.find((id) => id !== meId) ?? meId;
 
@@ -247,10 +249,11 @@ export function mountChannelView(host, store, { users = {}, meId, compact = fals
       return `<span class="av" style="background:${esc(u.color)}" aria-hidden="true">${esc(initials(u.name))}</span>
         <div class="ch-title"><b>${esc(u.name)}</b><span class="ch-sub">${u.online ? 'Online' : 'Offline'}${u.title ? ` · ${esc(u.title)}` : ''}</span></div>`;
     }
-    // Private channels list their members; public channels cover the whole project.
-    const count = c.isPrivate ? c.memberIds?.length ?? 0 : Object.keys(users).length;
+    // Members are the people who joined the channel (public channels too).
+    const count = c.memberIds?.length ?? 0;
+    const settings = compact ? '' : `<button type="button" class="icon-btn ch-menu-btn" data-act="ch-menu" aria-haspopup="dialog" aria-expanded="${menu?.isOpen() ? 'true' : 'false'}" aria-label="Channel settings" title="Channel settings">${icon('ellipsis', 15)}</button>`;
     return `<div class="ch-title"><h2><span class="faint" aria-hidden="true">#</span> ${esc(c.name)}${c.isPrivate ? `<span class="ch-lock">${icon('lock', 12)}<span class="sr">Private channel</span></span>` : ''}</h2>${c.topic ? `<span class="ch-topic">${esc(c.topic)}</span>` : ''}</div>
-      <span class="ch-members">${icon('users', 13)}<span>${count}</span><span class="sr">members</span></span>`;
+      <span class="ch-members">${icon('users', 13)}<span>${count}</span><span class="sr">members</span></span>${settings}`;
   }
 
   function renderTyping() {
@@ -302,6 +305,11 @@ export function mountChannelView(host, store, { users = {}, meId, compact = fals
   }, opt);
   pill.addEventListener('click', () => { list.toBottom(); pill.hidden = true; }, opt);
 
+  if (!compact && getRole) {
+    menu = mountChannelMenu(host, store, { users, meId, getRole });
+    host.addEventListener('click', (e) => { if (e.target.closest('[data-act="ch-menu"]')) menu.toggle(); }, opt);
+  }
+
   const tick = setInterval(renderTyping, 1000);
   const unsub = store.subscribe(render);
   render();
@@ -312,6 +320,7 @@ export function mountChannelView(host, store, { users = {}, meId, compact = fals
       unsub();
       clearInterval(tick);
       ac.abort();
+      menu?.dispose();
       list.dispose();
       composer?.dispose();
       host.innerHTML = '';
