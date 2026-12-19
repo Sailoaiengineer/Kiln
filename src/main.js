@@ -1,4 +1,5 @@
 import './style.css';
+import './theme.js';
 import { icon } from './icons.js';
 import { languageForPath } from './languages/registry.js';
 import { api, get, post, patch, put, del, getToken, setToken } from './api.js';

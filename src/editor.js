@@ -26,38 +26,47 @@ tsd?.setCompilerOptions({ jsx: 2 });
 let projectId = null; // set by attachProject; Format Document posts to this project
 registerFormatters(monaco, () => projectId);
 
+// VS Code Dark Modern colours on the vs-dark base; token colours follow Dark+.
+const EDITOR_FONT = "Menlo, Monaco, Consolas, 'Droid Sans Mono', 'Courier New', monospace";
+
 monaco.editor.defineTheme('kiln-dark', {
   base: 'vs-dark', inherit: true,
   rules: [
-    { token: '', foreground: 'ECEBE8' },
-    { token: 'comment', foreground: '6B665E', fontStyle: 'italic' },
-    { token: 'keyword', foreground: 'C4A1FF' },
-    { token: 'string', foreground: 'FDBA74' },
-    { token: 'number', foreground: 'FBBF24' },
-    { token: 'type', foreground: '5EEAD4' },
-    { token: 'type.identifier', foreground: '5EEAD4' },
-    { token: 'identifier', foreground: 'ECEBE8' },
-    { token: 'delimiter', foreground: '9E9990' },
-    { token: 'tag', foreground: '7DD3FC' },
-    { token: 'attribute.name', foreground: 'C4B5FD' },
+    { token: '', foreground: 'CCCCCC' },
+    { token: 'comment', foreground: '6A9955' },
+    { token: 'keyword', foreground: '569CD6' },
+    { token: 'keyword.control', foreground: 'C586C0' },
+    { token: 'string', foreground: 'CE9178' },
+    { token: 'number', foreground: 'B5CEA8' },
+    { token: 'type', foreground: '4EC9B0' },
+    { token: 'type.identifier', foreground: '4EC9B0' },
+    { token: 'identifier', foreground: '9CDCFE' },
+    { token: 'function', foreground: 'DCDCAA' },
+    { token: 'variable', foreground: '9CDCFE' },
+    { token: 'delimiter', foreground: 'D4D4D4' },
+    { token: 'tag', foreground: '569CD6' },
+    { token: 'attribute.name', foreground: '9CDCFE' },
   ],
   colors: {
-    'editor.background': '#0B0B0C',
-    'editor.foreground': '#ECEBE8',
-    'editorLineNumber.foreground': '#5C574F',
-    'editorLineNumber.activeForeground': '#ECEBE8',
-    'editor.lineHighlightBackground': '#181614',
-    'editor.lineHighlightBorder': '#00000000',
-    'editor.selectionBackground': '#E86A2A33',
-    'editor.inactiveSelectionBackground': '#E86A2A1F',
-    'editorCursor.foreground': '#E86A2A',
-    'editorIndentGuide.background1': '#262529',
-    'editorIndentGuide.activeBackground1': '#36322D',
-    'editorWidget.background': '#141416',
-    'editorWidget.border': '#262529',
-    'scrollbarSlider.background': '#36322D88',
-    'scrollbarSlider.hoverBackground': '#544E46aa',
-    'editorGutter.background': '#0B0B0C',
+    'editor.background': '#1F1F1F',
+    'editor.foreground': '#CCCCCC',
+    'editorLineNumber.foreground': '#6E7681',
+    'editorLineNumber.activeForeground': '#CCCCCC',
+    'editor.lineHighlightBackground': '#282828',
+    'editor.lineHighlightBorder': '#282828',
+    'editor.selectionBackground': '#264F78',
+    'editor.inactiveSelectionBackground': '#3A3D41',
+    'editorCursor.foreground': '#AEAFAD',
+    'editorIndentGuide.background1': '#404040',
+    'editorIndentGuide.activeBackground1': '#707070',
+    'editorWidget.background': '#202020',
+    'editorWidget.border': '#454545',
+    'editorGutter.background': '#1F1F1F',
+    'editorOverviewRuler.border': '#00000000',
+    'minimap.background': '#1F1F1F',
+    'scrollbarSlider.background': '#79797966',
+    'scrollbarSlider.hoverBackground': '#646464B3',
+    'scrollbarSlider.activeBackground': '#BFBFBF66',
   },
 });
 
@@ -80,7 +89,7 @@ export function mountEditor(el) {
   editor?.dispose();
   editor = monaco.editor.create(el, {
     model: null, theme: 'kiln-dark',
-    fontFamily: "'JetBrains Mono', ui-monospace, monospace", fontSize: 13, lineHeight: 20,
+    fontFamily: EDITOR_FONT, fontSize: 14, lineHeight: 19,
     fontLigatures: true, minimap: { enabled: false }, automaticLayout: true,
     scrollBeyondLastLine: false, renderLineHighlight: 'line', padding: { top: 8 },
     smoothScrolling: true, cursorBlinking: 'smooth', overviewRulerBorder: false,
@@ -207,7 +216,7 @@ export function diffEditor(el, a, b, lang) {
   dOrig ??= monaco.editor.createModel('', lang, monaco.Uri.parse('file:///__diff/original.tsx'));
   dMod ??= monaco.editor.createModel('', lang, monaco.Uri.parse('file:///__diff/modified.tsx'));
   for (const [m, v] of [[dOrig, a], [dMod, b]]) { monaco.editor.setModelLanguage(m, lang); m.setValue(v); }
-  lastDiff = monaco.editor.createDiffEditor(el, { theme: 'kiln-dark', readOnly: true, renderSideBySide: false, automaticLayout: true, minimap: { enabled: false }, fontFamily: "'JetBrains Mono', monospace", fontSize: 12, lineHeight: 18, scrollBeyondLastLine: false });
+  lastDiff = monaco.editor.createDiffEditor(el, { theme: 'kiln-dark', readOnly: true, renderSideBySide: false, automaticLayout: true, minimap: { enabled: false }, fontFamily: EDITOR_FONT, fontSize: 14, lineHeight: 19, scrollBeyondLastLine: false });
   lastDiff.setModel({ original: dOrig, modified: dMod });
   return lastDiff;
 }
