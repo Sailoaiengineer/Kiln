@@ -20,8 +20,65 @@ const MIME = {
 };
 const mimeFor = (path) => MIME[path.split('.').pop().toLowerCase()] ?? TEXT;
 
-// Forwards console output and uncaught errors to the Kiln preview console (src/run/preview.js). No-op when opened top-level.
-const HOOK = `<script>(function(){if(parent===window)return;var cap=function(s){return s.length>2048?s.slice(0,2048)+'...':s};var str=function(v){if(v instanceof Error)return v.stack||String(v);if(typeof v==='string')return v;try{return JSON.stringify(v)??String(v)}catch(e){return String(v)}};var send=function(level,args){try{parent.postMessage({kilnPreview:true,level:level,args:args.map(function(a){return cap(str(a))})},'*')}catch(e){}};['log','info','warn','error'].forEach(function(m){var o=console[m];console[m]=function(){o&&o.apply(console,arguments);send(m,Array.prototype.slice.call(arguments))}});addEventListener('error',function(e){send('error',[e.error??e.message])});addEventListener('unhandledrejection',function(e){send('error',[e.reason])})})()</script>`;
+// Injected into every served HTML page. It forwards console output, uncaught errors and failed fetch/XHR calls to the
+// Kiln preview console (src/run/preview.js), and evaluates console REPL input from the parent. No-op when opened top-level.
+// Kept as a function so tests can run this exact source in a vm context.
+export function previewHook() {
+  if (parent === window) return;
+  var cap = function (s) { return s.length > 2048 ? s.slice(0, 2048) + '...' : s; };
+  var isObj = function (v) { return v !== null && typeof v === 'object' && !(v instanceof Error); };
+  var str = function (v) {
+    if (v instanceof Error) return v.stack || String(v);
+    if (typeof v === 'string') return v;
+    try { return JSON.stringify(v, null, 2) ?? String(v); } catch (e) { return String(v); }
+  };
+  var send = function (level, values, repl) {
+    try {
+      parent.postMessage({kilnPreview:true,level:level,json:level==='table'||values.some(isObj),repl:!!repl,args:values.map(function (v) { return cap(str(v)); })}, '*');
+    } catch (e) {}
+  };
+  ['log', 'info', 'warn', 'error', 'debug', 'table'].forEach(function (m) {
+    var o = console[m];
+    console[m] = function () { if (o) o.apply(console, arguments); send(m, Array.prototype.slice.call(arguments)); };
+  });
+  addEventListener('error', function (e) { send('error', [e.error ?? e.message]); });
+  addEventListener('unhandledrejection', function (e) { send('error', [e.reason]); });
+  var urlOf = function (u) { return typeof u === 'string' ? u : (u && u.url) || String(u); };
+  if (window.fetch) {
+    var fetch0 = window.fetch;
+    window.fetch = function (input) {
+      var url = urlOf(input);
+      return fetch0.apply(window, arguments).then(function (r) {
+        if (!r.ok) send('error', ['fetch ' + url + ' failed: ' + r.status]);
+        return r;
+      }, function (err) {
+        send('error', ['fetch ' + url + ' failed: ' + ((err && err.message) || 'network error')]);
+        throw err;
+      });
+    };
+  }
+  if (window.XMLHttpRequest) {
+    var open0 = XMLHttpRequest.prototype.open, send0 = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url) { this.kilnReq = 'XHR ' + method + ' ' + urlOf(url); return open0.apply(this, arguments); };
+    XMLHttpRequest.prototype.send = function () {
+      var x = this;
+      x.addEventListener('error', function () { send('error', [x.kilnReq + ' failed: network error']); });
+      x.addEventListener('loadend', function () {
+        if (x.status && (x.status < 200 || x.status >= 300)) send('error', [x.kilnReq + ' failed: ' + x.status]);
+      });
+      return send0.apply(this, arguments);
+    };
+  }
+  // The frame is sandboxed without allow-same-origin, so its origin is opaque and eval here cannot reach Kiln's storage
+  // or cookies. Only the parent window may send (checked here), and the code is the same user's own input.
+  addEventListener('message', function (e) {
+    if (e.source !== parent || !e.data || e.data.kilnPreviewEval !== true || typeof e.data.code !== 'string') return;
+    var ok = true, value;
+    try { value = (0, eval)(e.data.code); } catch (err) { ok = false; value = err; }
+    send(ok ? 'result' : 'error', [value], true);
+  });
+}
+const HOOK = `<script>(${previewHook})()</script>`;
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const inject = (html) => {
