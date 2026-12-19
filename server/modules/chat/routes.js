@@ -29,6 +29,9 @@ export function registerRoutes(ctx, store) {
 
   router.get('/api/chat/projects/:projectId/channels', ({ params, user }) => store.listChannels(params.projectId, user.id));
 
+  // Public channels in the project that the user has not joined (no private ones).
+  router.get('/api/chat/projects/:projectId/channels/browse', ({ params, user }) => store.browseChannels(params.projectId, user.id));
+
   router.post('/api/chat/projects/:projectId/channels', ({ params, body, user }) => {
     const channel = store.createChannel({
       projectId: params.projectId, createdBy: user.id,
@@ -50,7 +53,11 @@ export function registerRoutes(ctx, store) {
     return channel;
   });
 
-  router.post('/api/chat/channels/:id/join', ({ params, user }) => store.join(params.id, user.id));
+  router.post('/api/chat/channels/:id/join', ({ params, user }) => {
+    const channel = store.join(params.id, user.id);
+    events.channelChanged(channel);
+    return channel;
+  });
 
   router.post('/api/chat/channels/:id/leave', ({ params, user }) => {
     const channel = store.leave(params.id, user.id);
@@ -62,6 +69,14 @@ export function registerRoutes(ctx, store) {
   router.post('/api/chat/channels/:id/members', ({ params, body, user }) => {
     const channel = store.addMember(params.id, id(body.userId, 'userId'), user.id);
     events.channelChanged(channel);
+    return channel;
+  });
+
+  // The removed member loses the channel's live pushes now, and is told the channel changed (their sidebar drops it).
+  router.delete('/api/chat/channels/:id/members/:userId', ({ params, user }) => {
+    const channel = store.removeMember(params.id, id(params.userId, 'userId'), user.id);
+    events.unsubscribeUser(channel.id, params.userId);
+    events.channelChanged(channel, params.userId);
     return channel;
   });
 

@@ -61,10 +61,15 @@ export const migrations = [{
   // by giving each private channel an internal name outside the public syntax.
   id: 'chat-004',
   sql: "UPDATE channels SET name = id || '/' || name WHERE is_private = 1 AND kind = 'channel';",
+}, {
+  // Public channels now record who joined them (Browse and the sidebar need it). Current members keep the ones they see.
+  id: 'chat-005',
+  sql: "INSERT OR IGNORE INTO channel_members (channel_id, user_id, joined_at) SELECT c.id, m.user_id, c.created_at FROM channels c JOIN members m ON m.project_id = c.project_id WHERE c.kind = 'channel' AND c.is_private = 0;",
 }];
 
 const SLUG = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 const TOPIC_MAX = 250;
+const GENERAL = 'general'; // the default public channel: everyone joins it and nobody can leave it
 const BODY_MAX = 8000;
 const LANG_MAX = 40;
 const SEND_WINDOW_MS = 10_000; // per user: a burst of 30 messages, then one message per 333 ms
@@ -78,6 +83,7 @@ const ACCESS = `((c.kind = 'dm' AND EXISTS (SELECT 1 FROM channel_members cm WHE
   OR (c.kind = 'channel' AND EXISTS (SELECT 1 FROM members pm WHERE pm.project_id = c.project_id AND pm.user_id = ?)
       AND (c.is_private = 0 OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = ?))))`;
 const access = (userId) => Array(6).fill(userId);
+const JOINED = 'EXISTS (SELECT 1 FROM channel_members jm WHERE jm.channel_id = c.id AND jm.user_id = ?)';
 const MSG = `SELECT m.*,
   (SELECT COUNT(*) FROM messages r WHERE r.parent_id = m.id AND r.deleted = 0) AS reply_count,
   (SELECT MAX(r.created_at) FROM messages r WHERE r.parent_id = m.id AND r.deleted = 0) AS last_reply_at
@@ -196,7 +202,7 @@ export function createChatStore(db) {
     checkName(name);
     checkText(topic, 'topic', TOPIC_MAX);
     if (!isPrivate && db.prepare('SELECT 1 FROM channels WHERE project_id = ? AND name = ?').get(projectId, name)) throw new HttpError(400, `#${name} is not available`);
-    let members = [];
+    let members = [createdBy];
     if (isPrivate) {
       if (!Array.isArray(memberIds) || memberIds.some((u) => typeof u !== 'string' || !roleIn(db, projectId, u))) throw new HttpError(400, 'memberIds must be members of this project');
       members = [...new Set([createdBy, ...memberIds])];
@@ -216,14 +222,29 @@ export function createChatStore(db) {
     return channelView(id, userId);
   };
 
-  // Lists the channels the user can see. Creates #general for a project that has no channels yet.
+  // Creates #general for a project that has no channels yet, and joins the user to it.
+  const ensureGeneral = (projectId, userId) => {
+    if (db.prepare('SELECT COUNT(*) AS n FROM channels WHERE project_id = ?').get(projectId).n === 0) {
+      const owner = db.prepare('SELECT owner_id FROM projects WHERE id = ?').get(projectId).owner_id;
+      insertChannel({ projectId, kind: 'channel', name: GENERAL, topic: '', isPrivate: false, createdBy: owner, members: [owner] });
+    }
+    db.prepare(`INSERT OR IGNORE INTO channel_members (channel_id, user_id, joined_at)
+      SELECT id, ?, ? FROM channels WHERE project_id = ? AND kind = 'channel' AND is_private = 0 AND name = ?`).run(userId, Date.now(), projectId, GENERAL);
+  };
+
+  // The channels the user has joined (private channels they are in, public ones they joined).
   const listChannels = (projectId, userId) => {
     requireRole(db, projectId, userId, 'Viewer');
-    if (db.prepare('SELECT COUNT(*) AS n FROM channels WHERE project_id = ?').get(projectId).n === 0) {
-      insertChannel({ projectId, kind: 'channel', name: 'general', topic: '', isPrivate: false, members: [],
-        createdBy: db.prepare('SELECT owner_id FROM projects WHERE id = ?').get(projectId).owner_id });
-    }
-    return selectChannels(`${ACCESS} AND c.kind = 'channel' AND c.project_id = ?`, [...access(userId), projectId], userId);
+    ensureGeneral(projectId, userId);
+    return selectChannels(`${ACCESS} AND c.kind = 'channel' AND c.project_id = ? AND ${JOINED}`, [...access(userId), projectId, userId], userId);
+  };
+
+  // Public channels in the project the user has not joined. Private channels never appear here.
+  const browseChannels = (projectId, userId) => {
+    requireRole(db, projectId, userId, 'Viewer');
+    ensureGeneral(projectId, userId);
+    return selectChannels(`${ACCESS} AND c.kind = 'channel' AND c.project_id = ? AND c.is_private = 0 AND NOT ${JOINED}`, [...access(userId), projectId, userId], userId)
+      .map(({ unread, ...channel }) => channel);
   };
 
   const getChannel = (id, userId) => {
@@ -231,18 +252,20 @@ export function createChatStore(db) {
     return channelView(id, userId);
   };
 
-  // Public channels are open to every project member, so joining one only confirms access.
+  // Any project member can read a public channel; joining adds it to their list and to the member count.
   const join = (channelId, userId) => {
     const c = requireChannel(channelId, userId);
     if (c.kind === 'dm') throw new HttpError(400, 'DMs cannot be joined');
     if (c.is_private) throw new HttpError(403, 'Private channels are joined by invitation only');
+    db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id, joined_at) VALUES (?, ?, ?)').run(channelId, userId, Date.now());
     return channelView(channelId, userId);
   };
 
+  // Members of a private channel and joined public channels may leave. #general stays joined.
   const leave = (channelId, userId) => {
     const c = requireChannel(channelId, userId);
     if (c.kind === 'dm') throw new HttpError(400, 'DMs cannot be left');
-    if (!c.is_private) throw new HttpError(400, 'Public channels cannot be left');
+    if (!c.is_private && c.name === GENERAL) throw new HttpError(400, `#${GENERAL} cannot be left`);
     db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(channelId, userId);
     return channelView(channelId, userId);
   };
@@ -255,6 +278,16 @@ export function createChatStore(db) {
     if (c.created_by !== actorId && rank(roleIn(db, c.project_id, actorId)) < rank('Admin')) throw new HttpError(403, 'Only the creator or a project Admin can add people to a private channel');
     if (typeof userId !== 'string' || !roleIn(db, c.project_id, userId)) throw new HttpError(400, 'User is not a member of this project');
     db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id, joined_at) VALUES (?, ?, ?)').run(channelId, userId, Date.now());
+    return channelView(channelId, actorId);
+  };
+
+  // Same rule as addMember: the creator or a project Admin, and the actor must be in the channel. Removal ends access at once.
+  const removeMember = (channelId, userId, actorId) => {
+    const c = requireChannel(channelId, actorId);
+    if (c.kind !== 'channel' || !c.is_private) throw new HttpError(400, 'Only private channels have explicit members');
+    if (c.created_by !== actorId && rank(roleIn(db, c.project_id, actorId)) < rank('Admin')) throw new HttpError(403, 'Only the creator or a project Admin can remove people from a private channel');
+    if (typeof userId !== 'string' || !db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channelId, userId)) throw new HttpError(400, 'User is not a member of this channel');
+    db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(channelId, userId);
     return channelView(channelId, actorId);
   };
 
@@ -351,8 +384,8 @@ export function createChatStore(db) {
   const unreadCounts = (userId) => Object.fromEntries(selectChannels(ACCESS, access(userId), userId).map((c) => [c.id, c.unread]));
 
   return {
-    createChannel, updateChannel, listChannels, getChannel, canAccess, canPost: canAccess,
-    join, leave, addMember, openDm, listDms,
+    createChannel, updateChannel, listChannels, browseChannels, getChannel, canAccess, canPost: canAccess,
+    join, leave, addMember, removeMember, openDm, listDms,
     addMessage, editMessage, deleteMessage, listMessages, listThread, getMessage,
     markRead, unreadCounts,
   };

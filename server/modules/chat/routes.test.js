@@ -81,10 +81,69 @@ run('editing a channel: creator or project Admin only', async ({ api, people, cr
   assert.equal(byCreator.data.name, 'chatter');
 });
 
-run('joining public channels; leaving them is refused', async ({ api, people, createChannel }) => {
+run('joining and leaving public channels; #general cannot be left', async ({ api, people, projectId, createChannel }) => {
+  const first = await api('GET', `/api/chat/projects/${projectId}/channels`, undefined, people.viewer.token); // creates and joins #general
+  assert.deepEqual(first.data.map((c) => c.name), ['general']);
   const channel = await createChannel('owner', { name: 'random' });
   assert.equal((await api('POST', `/api/chat/channels/${channel.id}/join`, undefined, people.viewer.token)).status, 200);
-  assert.equal((await api('POST', `/api/chat/channels/${channel.id}/leave`, undefined, people.viewer.token)).status, 400);
+  assert.equal((await api('POST', `/api/chat/channels/${channel.id}/leave`, undefined, people.viewer.token)).status, 200);
+  const listed = await api('GET', `/api/chat/projects/${projectId}/channels`, undefined, people.viewer.token);
+  assert.deepEqual(listed.data.map((c) => c.name), ['general']);
+  const general = (await api('GET', `/api/chat/projects/${projectId}/channels`, undefined, people.owner.token)).data[0];
+  assert.equal(general.name, 'general');
+  assert.equal((await api('POST', `/api/chat/channels/${general.id}/leave`, undefined, people.owner.token)).status, 400);
+});
+
+run('browse: public channels the user has not joined, with topic and members; private channels never', async ({ api, projectId, people, createChannel }) => {
+  const random = await createChannel('owner', { name: 'random', topic: 'off topic' });
+  await createChannel('owner', { name: 'secret', isPrivate: true });
+  const browse = `/api/chat/projects/${projectId}/channels/browse`;
+  const seen = await api('GET', browse, undefined, people.viewer.token);
+  assert.equal(seen.status, 200);
+  assert.deepEqual(seen.data.map((c) => c.name), ['random']);
+  assert.deepEqual([seen.data[0].topic, seen.data[0].memberIds], ['off topic', [people.owner.user.id]]);
+  assert.equal('unread' in seen.data[0], false);
+  assert.equal((await api('GET', browse, undefined, people.outsider.token)).status, 404);
+  await api('POST', `/api/chat/channels/${random.id}/join`, undefined, people.viewer.token);
+  assert.deepEqual((await api('GET', browse, undefined, people.viewer.token)).data, []);
+  assert.equal((await api('GET', `/api/chat/projects/${projectId}/channels`, undefined, people.viewer.token)).data.some((c) => c.name === 'random'), true);
+  const vault = await createChannel('owner', { name: 'vault', isPrivate: true });
+  assert.equal((await api('POST', `/api/chat/channels/${vault.id}/join`, undefined, people.editor.token)).status, 404); // not a member: cannot even see it
+});
+
+run('joining and leaving a public channel reaches the other members live; the member count follows', async ({ ctx, people, projectId, createChannel, connect, api }) => {
+  const channel = await createChannel('owner', { name: 'random' });
+  const ownerWs = await connect('owner');
+  ctx.hub.subscribe([...ctx.hub.clients].find((c) => c.user.id === people.owner.user.id), `project:${projectId}`);
+  await api('POST', `/api/chat/channels/${channel.id}/join`, undefined, people.editor.token);
+  const joined = await ownerWs.next((m) => m.t === 'chat.channel' && m.channel.id === channel.id && m.channel.memberIds.includes(people.editor.user.id));
+  assert.equal(joined.channel.memberIds.length, 2);
+  await api('POST', `/api/chat/channels/${channel.id}/leave`, undefined, people.editor.token);
+  const left = await ownerWs.next((m) => m.t === 'chat.channel' && m.channel.id === channel.id && !m.channel.memberIds.includes(people.editor.user.id));
+  assert.deepEqual(left.channel.memberIds, [people.owner.user.id]);
+});
+
+run('removing a private member: creator or Admin only, the removed member loses access live', async ({ api, people, createChannel, connect }) => {
+  const secret = await createChannel('owner', { name: 'secret', isPrivate: true, memberIds: [people.editor.user.id, people.admin.user.id] });
+  const path = (userId) => `/api/chat/channels/${secret.id}/members/${userId}`;
+  assert.equal((await api('DELETE', path(people.editor2.user.id), undefined, people.editor.token)).status, 403);
+  assert.equal((await api('DELETE', path(people.editor.user.id), undefined, people.outsider.token)).status, 404);
+  assert.equal((await api('DELETE', path(people.outsider.user.id), undefined, people.owner.token)).status, 400);
+  const editorWs = await connect('editor', [secret.id]);
+  const removed = await api('DELETE', path(people.editor.user.id), undefined, people.admin.token);
+  assert.equal(removed.status, 200, JSON.stringify(removed.data));
+  assert.equal(removed.data.memberIds.includes(people.editor.user.id), false);
+  const pushed = await editorWs.next((m) => m.t === 'chat.channel' && m.channel.id === secret.id);
+  assert.equal(pushed.channel.memberIds.includes(people.editor.user.id), false);
+  assert.equal((await api('GET', `/api/chat/channels/${secret.id}/messages`, undefined, people.editor.token)).status, 404);
+  await api('POST', `/api/chat/channels/${secret.id}/messages`, { body: 'after removal' }, people.owner.token);
+  await assert.rejects(editorWs.next('chat.message', 200));
+  assert.equal((await api('DELETE', path(people.admin.user.id), undefined, people.owner.token)).status, 200);
+});
+
+run('a public channel has no explicit member removal', async ({ api, people, createChannel }) => {
+  const random = await createChannel('owner', { name: 'random' });
+  assert.equal((await api('DELETE', `/api/chat/channels/${random.id}/members/${people.owner.user.id}`, undefined, people.owner.token)).status, 400);
 });
 
 run('private channels: only members can read; adding and leaving members', async ({ api, people, createChannel }) => {
@@ -116,6 +175,16 @@ run('removing a member drops their private-channel access for good; re-adding th
   addMember(ctx.db, projectId, people.editor.user.id, 'Editor');
   assert.equal((await api('GET', `/api/chat/projects/${projectId}/channels`, undefined, people.editor.token)).data.some((c) => c.name === 'secret'), false);
   assert.equal((await api('GET', `/api/chat/channels/${secret.id}/messages`, undefined, people.editor.token)).status, 404);
+});
+
+run('removing a project member also drops their public-channel joins; re-adding them does not restore those', async ({ api, ctx, people, projectId, createChannel }) => {
+  const random = await createChannel('owner', { name: 'random' });
+  await api('POST', `/api/chat/channels/${random.id}/join`, undefined, people.editor.token);
+  assert.equal((await api('DELETE', `/api/projects/${projectId}/members/${people.editor.user.id}`, undefined, people.owner.token)).status, 200);
+  assert.equal(ctx.db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(random.id, people.editor.user.id), undefined);
+  addMember(ctx.db, projectId, people.editor.user.id, 'Editor');
+  assert.equal((await api('GET', `/api/chat/projects/${projectId}/channels`, undefined, people.editor.token)).data.some((c) => c.name === 'random'), false);
+  assert.equal((await api('GET', `/api/chat/projects/${projectId}/channels/browse`, undefined, people.editor.token)).data.some((c) => c.name === 'random'), true);
 });
 
 run('posting and listing: author from the session, paging, field validation', async ({ api, people, createChannel, post }) => {
