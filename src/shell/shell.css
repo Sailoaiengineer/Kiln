@@ -1,0 +1,46 @@
+/* VS Code-style chrome: menu bar, dropdowns, command center, activity badges, status bar items. */
+
+/* Menu bar (inside the 30px title bar; the title bar itself is a drag region) */
+.tb-menu { display: flex; align-items: center; height: 30px; -webkit-app-region: no-drag; }
+.tb-menu-btn { height: 22px; padding: 0 8px; border: 0; border-radius: 4px; background: none; color: var(--text); font: 13px/22px var(--font); cursor: default; }
+.tb-menu-btn:hover, .tb-menu-btn.on, .tb-menu-btn:focus-visible { background: rgba(255, 255, 255, 0.1); outline: none; }
+.tb-share { height: 22px; padding: 0 8px; }
+.tb-right .icon-btn { width: 28px; height: 28px; }
+.tb-right .icon-btn.on { color: var(--text); }
+#online { gap: 6px; }
+#online .stack .av { width: 18px; height: 18px; font-size: 9px; margin-left: -4px; border: 1px solid var(--bg-panel); }
+#online .stack .av:first-child { margin-left: 0; }
+
+/* Dropdowns (VS Code widget: #202020 bg, 1px border, 6px radius, shadow) */
+.menu-pop { position: fixed; z-index: 400; min-width: 220px; padding: 4px 0; background: var(--bg-widget); border: 1px solid var(--border-strong); border-radius: 6px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36); color: var(--text); font: 13px/1.2 var(--font); }
+.menu-item { display: flex; align-items: center; justify-content: space-between; gap: 32px; width: 100%; height: 24px; padding: 0 20px 0 28px; border: 0; background: none; color: inherit; font: inherit; text-align: left; white-space: nowrap; cursor: pointer; }
+.menu-item:hover, .menu-item:focus-visible { background: var(--list-active); color: #fff; outline: none; }
+.menu-item[aria-disabled="true"] { color: var(--text-3); cursor: default; background: none; }
+.menu-item .mi-key { display: inline-flex; align-items: center; color: var(--text-2); font-size: 12px; }
+.menu-item:hover .mi-key, .menu-item:focus-visible .mi-key { color: #D7D7D7; }
+.menu-item[aria-disabled="true"] .mi-key { color: var(--text-3); }
+.menu-item .mi-arrow { margin-left: 12px; font-size: 14px; line-height: 1; }
+.menu-sep { height: 1px; margin: 4px 0; background: var(--border-strong); }
+
+/* Command center */
+.tb-command { gap: 6px; height: 22px; max-width: 100%; min-width: 0; }
+.tb-command span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tb-command:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+
+/* Activity bar: badges sit at the bottom right of the icon, separator before extension items */
+.rail-badge { top: auto; right: 6px; bottom: 6px; min-width: 16px; height: 16px; padding: 0 4px; background: var(--accent); color: #fff; font: 11px/16px var(--font); border-radius: 8px; }
+#rail-ext-panels:not(:empty)::before { content: ''; display: block; width: 24px; height: 1px; margin: 6px auto; background: var(--border-strong); }
+
+/* Status bar items are buttons when clickable */
+.statusbar button.sb-item { border: 0; background: none; color: inherit; cursor: pointer; font: inherit; }
+.statusbar button.sb-item:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.statusbar .sb-item svg { flex: none; }
+.statusbar .sb-remote svg { margin-right: 2px; }
+.statusbar .sb-remote { color: #fff; }
+.statusbar .sb-right .sb-item:last-child { padding-right: 10px; }
+.statusbar .sb-ext-items { display: inline-flex; align-items: center; }
+
+/* Shortcut reference dialog */
+.kbd-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.kbd-table td { padding: 4px 8px; border-bottom: 1px solid var(--border); }
+.kbd-table td:last-child { text-align: right; color: var(--text-2); white-space: nowrap; font-family: var(--mono); font-size: 12px; }
