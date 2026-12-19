@@ -68,47 +68,100 @@ let P = null; // { id, proj: handle of project doc, scene: handle|null, chat, of
 
 // ---------- Rail & routes ----------
 const RAIL = [
-  ['hub', 'layout-grid', 'Projects'], ['code', 'files', 'Explorer'], ['search', 'search', 'Search'],
-  ['scm', 'git-branch', 'Source control'], ['modeler', 'box', '3D modeler'], ['ai', 'sparkles', 'Kiln AI'], ['extensions', 'blocks', 'Extensions'], ['messages', 'message-square', 'Messages'],
+  ['code', 'files', 'Explorer'], ['search', 'search', 'Search'], ['scm', 'git-branch', 'Source Control'], ['extensions', 'blocks', 'Extensions'],
+  ['modeler', 'box', '3D Modeler'], ['ai', 'sparkles', 'Kiln AI'], ['messages', 'message-square', 'Chat'], ['hub', 'layout-grid', 'Projects'],
 ];
 const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'modeler', 'ai', 'extensions', 'messages', 'prefs', 'members']);
-const NEEDS_PROJECT = new Set(['code', 'search', 'modeler', 'ai', 'extensions', 'messages', 'members']);
+const NEEDS_PROJECT = new Set(['code', 'search', 'scm', 'modeler', 'ai', 'extensions', 'messages', 'members']);
 
+// VS Code-style shell. Slots (stable ids other modules rely on):
+// #titlebar (.tb-left #tb-menu, .tb-center #tb-command, .tb-right #online)
+// .rail#activitybar | aside#sidebar (#sidebar-title, views #explorer-pane #view-search #view-scm #ai-ext #ext-pane #view-chat)
+// main#main (#verify-banner, #v-work editor area, #v-page page editor, #panel bottom panel) | aside#side secondary side bar
+// footer#statusbar (#sb-left, #sb-right)
 function shellHtml() {
   return `
-  <div class="shell">
-    <header class="topbar">
-      <div class="brand"><span class="logo">${icon('flame', 14)}</span></div>
-      <button class="ws-switch" data-act="ws-menu" aria-haspopup="menu" id="ws-name">Kiln ${icon('chevron-down', 14)}</button>
-      <div class="center" id="online"></div>
-      <div class="right">
+  <div class="shell" id="shell">
+    <header class="titlebar topbar" id="titlebar">
+      <div class="tb-left">
+        <button class="tb-logo brand" data-act="ws-menu" aria-haspopup="menu" title="Kiln" id="tb-logo"><span class="logo">${icon('flame', 14)}</span></button>
+        <nav class="tb-menu" id="tb-menu" aria-label="Application menu"></nav>
+      </div>
+      <div class="tb-center">
+        <button class="tb-command ws-switch" data-act="ws-menu" aria-haspopup="menu" id="ws-name">Kiln ${icon('chevron-down', 14)}</button>
+      </div>
+      <div class="tb-right right">
+        <div class="center" id="online"></div>
         <button class="btn ghost" data-act="share">${icon('user-plus', 14)} Share</button>
-        <button class="icon-btn" data-act="side-toggle" aria-label="Toggle team chat" title="Toggle team chat">${icon('panel-right')}</button>
+        <button class="icon-btn" data-act="side-toggle" aria-label="Toggle secondary side bar" title="Toggle team chat">${icon('panel-right')}</button>
         <button class="icon-btn" data-act="notifs" aria-label="Notifications" id="bell">${icon('bell')}<span class="notif-count" id="ncount" hidden></span></button>
-        <a class="icon-btn" href="#prefs" aria-label="Settings">${icon('settings')}</a>
       </div>
     </header>
-    <nav class="rail" aria-label="Main">
-      ${RAIL.map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 20)}<span class="tip">${t}</span>${r === 'messages' ? '<span class="rail-badge" id="chat-badge" hidden></span>' : r === 'ai' ? '<span class="runs-dot rail-runs-dot" id="runs-dot-rail" hidden></span>' : ''}</a>`).join('')}
+    <nav class="rail activitybar" id="activitybar" aria-label="Main">
+      ${RAIL.map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 24)}<span class="tip">${t}</span>${r === 'messages' ? '<span class="rail-badge" id="chat-badge" hidden></span>' : r === 'ai' ? '<span class="runs-dot rail-runs-dot" id="runs-dot-rail" hidden></span>' : ''}</a>`).join('')}
       <div id="rail-ext-panels"></div>
       <span class="sp"></span>
-      <a href="#prefs" data-r="profile" data-tab="profile" aria-label="Profile" id="rail-me">${av(D.me, 'sm', false)}<span class="tip">Profile</span></a>
-      <a href="#prefs" data-r="prefs" aria-label="Settings">${icon('settings', 20)}<span class="tip">Settings</span></a>
+      <a href="#prefs" data-r="profile" data-tab="profile" aria-label="Accounts" id="rail-me">${av(D.me, 'sm', false)}<span class="tip">Accounts</span></a>
+      <a href="#prefs" data-r="prefs" aria-label="Manage">${icon('settings', 24)}<span class="tip">Manage</span></a>
     </nav>
-    <main class="main">
+    <aside class="sidebar" id="sidebar" aria-label="Primary side bar">
+      ${sidebarViewsHtml()}
+    </aside>
+    <div class="sash sash-side" id="sash-side" role="separator" aria-orientation="vertical" aria-label="Resize side bar" tabindex="0"></div>
+    <main class="main" id="main">
       <div id="verify-banner"></div>
       <section id="v-work" hidden>${workspaceHtml()}</section>
       <section id="v-page" hidden></section>
+      <div class="panel bottom-panel" id="panel" hidden></div>
     </main>
-    <aside class="side" id="side" aria-label="Team chat">
+    <aside class="side auxbar" id="side" aria-label="Team chat">
       <div class="panel-head">
         <span class="side-title">${icon('message-square', 14)} TEAM CHAT</span>
         <button class="icon-btn" data-act="side-toggle" aria-label="Close team chat" style="margin-left:auto">${icon('x')}</button>
       </div>
       <div class="side-body" id="side-body"></div>
     </aside>
+    <footer class="statusbar" id="statusbar">
+      <div class="sb-left" id="sb-left">
+        <span class="sb-item sb-remote" id="sb-remote">${icon('flame', 14)} Kiln</span>
+        <span class="mono sb-item" id="sb-lang">Plain text</span>
+      </div>
+      <div class="sb-right" id="sb-right">
+        <span class="sb-ext-items" id="sb-ext-items"></span>
+        <button class="sb-runs-pill" id="sb-runs" data-act="open-runs" hidden></button>
+      </div>
+    </footer>
   </div>
   <div id="layer"></div><div class="toasts" id="toasts" role="status" aria-live="polite"></div>`;
+}
+
+// Primary side bar views. renderLeftPane() shows exactly one, by S.leftPane.
+function sidebarViewsHtml() {
+  return `
+    <div class="explorer sb-view" id="explorer-pane">
+      <div class="panel-head"><span>EXPLORER</span><span style="margin-left:auto;display:flex;gap:2px">
+        <button class="icon-btn" data-act="new-file" aria-label="New file" title="New file">${icon('file-plus', 15)}</button>
+        <button class="icon-btn" data-act="collapse" aria-label="Collapse folders" title="Collapse folders">${icon('copy-minus', 15)}</button></span></div>
+      <div class="tree" id="tree" role="tree"></div>
+    </div>
+    <div class="sb-view" id="view-search" hidden></div>
+    <div class="sb-view" id="view-scm" hidden data-own-events></div>
+    <aside class="ai-ext sb-view" id="ai-ext" aria-label="Kiln AI" hidden>
+      <div class="panel-head">
+        <span class="ai-ext-title">${icon('sparkles', 14)} KILN AI</span>
+        <div class="seg" role="tablist" style="margin-left:auto">
+          <button data-act="ai-ext-tab" data-v="chat" role="tab">Agent</button>
+          <button data-act="ai-ext-tab" data-v="runs" role="tab">Runs<span class="runs-dot" id="runs-dot" hidden></span></button>
+        </div>
+        <button class="icon-btn" data-act="ai-ext-close" aria-label="Back to Explorer" title="Back to Explorer">${icon('x', 14)}</button>
+      </div>
+      <div class="ai-ext-body" id="ai-ext-body"></div>
+    </aside>
+    <aside class="ai-ext sb-view" id="ext-pane" aria-label="Extensions" hidden>
+      <div class="panel-head"><span class="ai-ext-title" id="ext-pane-title">${icon('blocks', 14)} EXTENSIONS</span><button class="icon-btn" data-act="ai-ext-close" aria-label="Back to Explorer" title="Back to Explorer" style="margin-left:auto">${icon('x', 14)}</button></div>
+      <div class="ai-ext-body" id="ext-pane-body" data-own-events></div>
+    </aside>
+    <div class="sb-view chat-col" id="view-chat" hidden></div>`;
 }
 
 function renderOnline() {
@@ -121,27 +174,6 @@ function renderOnline() {
 // ---------- Workspace: explorer + editor + modeler/preview ----------
 function workspaceHtml() {
   return `<div class="workspace nomodel" id="ws">
-    <div class="explorer" id="explorer-pane">
-      <div class="panel-head"><span>EXPLORER</span><span style="margin-left:auto;display:flex;gap:2px">
-        <button class="icon-btn" data-act="new-file" aria-label="New file" title="New file">${icon('file-plus', 15)}</button>
-        <button class="icon-btn" data-act="collapse" aria-label="Collapse folders" title="Collapse folders">${icon('copy-minus', 15)}</button></span></div>
-      <div class="tree" id="tree" role="tree"></div>
-    </div>
-    <aside class="ai-ext" id="ai-ext" aria-label="Kiln AI Extension" hidden>
-      <div class="panel-head">
-        <span class="ai-ext-title">${icon('sparkles', 14)} KILN AI</span>
-        <div class="seg" role="tablist" style="margin-left:auto">
-          <button data-act="ai-ext-tab" data-v="chat" role="tab">Agent</button>
-          <button data-act="ai-ext-tab" data-v="runs" role="tab">Runs<span class="runs-dot" id="runs-dot" hidden></span></button>
-        </div>
-        <button class="icon-btn" data-act="ai-ext-close" aria-label="Back to Explorer" title="Back to Explorer">${icon('x', 14)}</button>
-      </div>
-      <div class="ai-ext-body" id="ai-ext-body"></div>
-    </aside>
-    <aside class="ai-ext" id="ext-pane" aria-label="Extensions" hidden>
-      <div class="panel-head"><span class="ai-ext-title" id="ext-pane-title">${icon('blocks', 14)} EXTENSIONS</span><button class="icon-btn" data-act="ai-ext-close" aria-label="Back to Explorer" title="Back to Explorer" style="margin-left:auto">${icon('x', 14)}</button></div>
-      <div class="ai-ext-body" id="ext-pane-body" data-own-events></div>
-    </aside>
     <div class="editor-col bg3d-on" id="editor-col">
       <div class="tabs" id="tabs" role="tablist"></div>
       <div class="editor-stage">
@@ -149,17 +181,6 @@ function workspaceHtml() {
         <div class="crumbs" id="crumbs"></div>
         <div class="ai-live-banner" id="ai-live-banner" hidden><span class="pulse"></span><span id="ai-live-text">Kiln AI is writing…</span><button class="ai-live-follow on" id="ai-live-follow" data-act="ai-live-follow" title="Auto-follow live cursor">Follow</button></div>
         <div class="monaco-host" id="monaco"><div class="empty" id="ed-empty"><div class="title">No file open</div><div class="muted">Drag the 3D object, or pick a file in the explorer.</div><div class="empty-acts"><button class="btn ghost" data-act="new-file">${icon('file-plus', 14)} New file</button><button class="btn ghost" data-act="model-open">${icon('box', 14)} Open 3D Modeler</button></div></div></div>
-      </div>
-      <div class="statusbar" id="statusbar">
-        <span class="mono" id="sb-lang">Plain text</span>
-        <span class="faint">·</span>
-        <span class="faint">Hold Alt + drag to orbit/move 3D</span>
-        <div class="sb-right">
-          <span class="sb-ext-items" id="sb-ext-items"></span>
-          <button class="sb-runs-pill" id="sb-runs" data-act="open-runs" hidden></button>
-          <button class="sb-btn" data-act="bg3d-cycle" title="Cycle 3D background mode (Ambient / Move 3D / Off)" aria-pressed="true">3D BG: Ambient</button>
-          <button class="sb-btn" data-act="bg3d-reset" title="Reset 3D background position">Reset 3D</button>
-        </div>
       </div>
     </div>
     <div class="divider" id="divider" role="separator" aria-orientation="vertical" aria-label="Resize side pane" tabindex="0"></div>
@@ -458,14 +479,14 @@ function setModel(v) {
   ws.classList.toggle('nomodel', v === 'off');
   ws.classList.toggle('full', v === 'full');
   const mw = $('#modeler');
-  if (v === 'split') mw.style.width = (S.splitW ?? Math.max(420, Math.round((ws.clientWidth - 245) * 0.5))) + 'px';
+  if (v === 'split') mw.style.width = (S.splitW ?? Math.max(420, Math.round(ws.clientWidth * 0.5))) + 'px';
   $$('[data-act=mview]').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
   if (v === 'off') M?.pause(true); else showPane();
 }
 function initDivider() {
   const d = $('#divider'), mw = $('#modeler'), ws = $('#ws');
   let x0, w0;
-  const clamp = (w) => Math.max(360, Math.min(w, ws.clientWidth - 360 - ($('.explorer').offsetWidth || 0)));
+  const clamp = (w) => Math.max(360, Math.min(w, ws.clientWidth - 360));
   d.addEventListener('pointerdown', (e) => { x0 = e.clientX; w0 = mw.offsetWidth; d.setPointerCapture(e.pointerId); d.classList.add('drag'); });
   d.addEventListener('pointermove', (e) => { if (x0 == null) return; S.splitW = clamp(w0 - (e.clientX - x0)); mw.style.width = S.splitW + 'px'; });
   d.addEventListener('pointerup', () => { x0 = null; d.classList.remove('drag'); });
@@ -478,7 +499,8 @@ const disposeChat = (scope) => { chatViews = chatViews.filter((v) => { if (v.sco
 function renderMessages() {
   disposeChat('page');
   if (!P) return;
-  $('#v-page').innerHTML = `<div class="chat-page"><aside class="chat-col" id="chat-side"></aside><section class="chat-main" id="chat-main"></section><section class="chat-thread" id="chat-thread" hidden></section></div>`;
+  $('#view-chat').innerHTML = `<div class="panel-head"><span>CHAT</span></div><div class="chat-side-body" id="chat-side"></div>`;
+  $('#v-page').innerHTML = `<div class="chat-page"><section class="chat-main" id="chat-main"></section><section class="chat-thread" id="chat-thread" hidden></section></div>`;
   const opts = { users: U, meId: D.me, getRole: () => ME().role };
   chatViews.push({ scope: 'page', ...mountChatSidebar($('#chat-side'), P.chat, { users: U, onSelect: (c) => c && c.id !== P.chat.state.activeId && P.chat.select(c.id).catch((e) => toast(e.message, 'triangle-alert')) }) });
   chatViews.push({ scope: 'page', ...mountChannelView($('#chat-main'), P.chat, opts) });
@@ -656,9 +678,15 @@ function renderLeftPane() {
   extPanelView?.dispose?.(); extPanelView = null;
   const showAi = S.leftPane === 'ai';
   const showExt = S.leftPane === 'extensions' || (S.leftPane && S.leftPane.startsWith('ext:'));
-  exp.hidden = showAi || showExt;
+  const showSearch = S.leftPane === 'search', showScm = S.leftPane === 'scm', showChat = S.leftPane === 'chat';
+  exp.hidden = showAi || showExt || showSearch || showScm || showChat;
   aiEl.hidden = !showAi;
   extEl.hidden = !showExt;
+  $('#view-search').hidden = !showSearch;
+  $('#view-scm').hidden = !showScm;
+  $('#view-chat').hidden = !showChat;
+  if (showSearch) renderSearch();
+  if (showScm) renderScm(); else disposeScm();
   if (showExt) {
     disposeAi();
     const titleEl = $('#ext-pane-title');
@@ -804,10 +832,11 @@ function renderHub() {
 
 // ---------- Search: across the open project's files ----------
 function renderSearch() {
-  $('#v-page').innerHTML = `<div class="page"><div class="page-in" style="max-width:900px">
-    <div class="page-head"><div><h1 class="display">Search</h1><p>Find text across ${esc(project()?.name ?? 'the project')}</p></div></div>
-    <input class="input" id="sq" placeholder="Search files, e.g. useState" aria-label="Search files" style="height:40px;font-size:14px" autofocus>
-    <div id="sres" style="margin-top:16px;display:grid;gap:16px"></div></div></div>`;
+  const host = $('#view-search'); if (!host || !P) return;
+  if ($('#sq', host)) return;
+  host.innerHTML = `<div class="panel-head"><span>SEARCH</span></div><div class="search-view">
+    <input class="input" id="sq" placeholder="Search" aria-label="Search files" autofocus>
+    <div id="sres" class="search-results"></div></div>`;
   const run = () => {
     const q = $('#sq').value.trim();
     if (!q) { $('#sres').innerHTML = `<div class="empty">${icon('search', 24)}<div>Type to search all files.</div></div>`; return; }
@@ -824,8 +853,8 @@ function renderSearch() {
 let scmDispose = null;
 function disposeScm() { scmDispose?.(); scmDispose = null; }
 function renderScm() {
-  disposeScm();
-  const host = $('#v-page');
+  const host = $('#view-scm'); if (!host) return;
+  if (scmDispose) return;
   if (!P) {
     host.innerHTML = `<div class="page"><div class="page-in" style="max-width:640px"><div class="empty card" style="padding:40px;margin-top:40px">${icon('github', 28)}<div class="title">Open a project to sync it with GitHub</div><div class="muted">Or bring a repository in as a new project.</div><button class="btn primary" data-act="gh-import" style="margin-top:12px">${icon('download', 14)} Import from GitHub</button></div></div></div>`;
     return;
@@ -976,7 +1005,7 @@ async function loadBootstrap(projectId) {
 }
 function disconnectProject() {
   ++connectGen;
-  disposeAi(); disposeScm(); historyPanel?.close(); bgJobs = []; renderRunsIndicators();
+  disposeAi(); disposeScm(); historyPanel?.close(); for (const id of ['view-search', 'view-scm', 'view-chat']) { const v = $('#' + id); if (v) v.innerHTML = ''; } bgJobs = []; renderRunsIndicators();
   if (!P) return;
   for (const off of P.offs) off();
   disposeChat('page'); disposeChat('side');
@@ -1055,7 +1084,7 @@ function syncSideChatPicker() {
 }
 
 // ---------- Router ----------
-const isWork = () => S.route === 'code' || S.route === 'modeler' || S.route === 'ai' || S.route === 'extensions';
+const isWork = () => ['code', 'modeler', 'ai', 'extensions', 'search', 'scm'].includes(S.route);
 function route() {
   const link = takeEmailLink(location, history); // strips the token from the URL at once
   if (link && handleEmailLink(link)) return;
@@ -1076,11 +1105,15 @@ function route() {
   disposeChat('page');
   const work = isWork();
   $('#v-work').hidden = !work; $('#v-page').hidden = work;
+  // Side bar: work routes and Chat show it; Projects and Settings are full-width "editors".
+  $('#sidebar').hidden = !(work || r === 'messages'); $('#sash-side').hidden = $('#sidebar').hidden;
+  if (r === 'messages') { S.leftPane = 'chat'; renderLeftPane(); }
   markRail();
   $('#side').hidden = !work;
   if (work) {
     if (r === 'ai') S.leftPane = 'ai';
     else if (r === 'extensions') S.leftPane = 'extensions';
+    else if (r === 'search' || r === 'scm') S.leftPane = r;
     else if (r === 'code' && S.leftPane !== 'ai' && S.leftPane !== 'extensions' && !String(S.leftPane).startsWith('ext:')) S.leftPane = 'explorer';
     ensureBg3d();
     ensureEditor().then(() => { if (S.active) ed.openInEditor(S.active); });
@@ -1091,13 +1124,12 @@ function route() {
   } else M?.pause(true);
   if (r === 'code' && S.model !== 'off' && S.pane === '3d') M?.pause(false);
   if (r === 'prefs') loadSettingsData();
-  if (r !== 'scm') disposeScm();
-  ({ hub: renderHub, search: renderSearch, scm: renderScm, messages: renderMessages, prefs: renderSettings }[r])?.();
+  ({ hub: renderHub, messages: renderMessages, prefs: renderSettings }[r])?.();
   if (aiHost && !aiHost.isConnected) disposeAi();
 }
 function markRail() {
   let k = S.route === 'prefs' ? (S.settingsTab === 'profile' ? 'profile' : 'prefs') : S.route;
-  if (isWork() && S.route !== 'modeler') k = S.leftPane === 'ai' ? 'ai' : S.leftPane === 'extensions' ? 'extensions' : String(S.leftPane).startsWith('ext:') ? '' : 'code';
+  if (isWork() && S.route !== 'modeler') k = ['ai', 'extensions', 'search', 'scm'].includes(S.leftPane) ? S.leftPane : String(S.leftPane).startsWith('ext:') ? '' : 'code';
   $$('.rail a').forEach((a) => a.classList.toggle('on', a.dataset.r === k));
 }
 function renderSide() {
