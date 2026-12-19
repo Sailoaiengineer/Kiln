@@ -211,3 +211,8 @@ export function diffEditor(el, a, b, lang) {
   lastDiff.setModel({ original: dOrig, modified: dMod });
   return lastDiff;
 }
+
+// Status bar: fires with the caret position of the current editor (call again after each mountEditor).
+export function onCursorChange(fn) {
+  return editor?.onDidChangeCursorPosition((e) => fn(e.position));
+}

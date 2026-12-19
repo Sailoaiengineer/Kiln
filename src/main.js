@@ -18,6 +18,13 @@ import { createExtensionHost } from './extensions/host.js';
 import { BUILTIN_EXTENSIONS } from './extensions/builtins.js';
 import { mountExtensionsPanel } from './extensions/panel.js';
 import './extensions/extensions.css';
+import './shell/shell.css';
+import { brandMark } from './brand.js';
+import { registerCommand, registerCommands, getCommand, runCommand, listCommands, keyLabel } from './shell/commands.js';
+import { mountMenuBar } from './shell/menubar.js';
+import { initKeybindings, IS_MAC } from './shell/keybindings.js';
+import { statusBarHtml, initStatusBar, setProject, setOnline, setCursor } from './shell/statusbar.js';
+import { initSideSash } from './shell/layout.js';
 import { upsertJob, summarizeRuns } from './ai/runs-model.js';
 import { PROVIDERS, providerChoices, keyNeeded, modelLines } from './ai/model-catalog.js';
 import { renderScmPage } from './scm/scm-page.js';
@@ -84,16 +91,18 @@ function shellHtml() {
   <div class="shell" id="shell">
     <header class="titlebar topbar" id="titlebar">
       <div class="tb-left">
-        <button class="tb-logo brand" data-act="ws-menu" aria-haspopup="menu" title="Kiln" id="tb-logo"><span class="logo">${icon('flame', 14)}</span></button>
+        <button class="tb-logo brand" data-act="ws-menu" aria-haspopup="menu" title="Kiln" id="tb-logo">${brandMark(16)}</button>
         <nav class="tb-menu" id="tb-menu" aria-label="Application menu"></nav>
       </div>
       <div class="tb-center">
-        <button class="tb-command ws-switch" data-act="ws-menu" aria-haspopup="menu" id="ws-name">Kiln ${icon('chevron-down', 14)}</button>
+        <button class="tb-command ws-switch" data-act="command-center" aria-haspopup="menu" id="ws-name" title="Search and run commands">${icon('search', 14)}<span>Kiln</span></button>
       </div>
       <div class="tb-right right">
         <div class="center" id="online"></div>
-        <button class="btn ghost" data-act="share">${icon('user-plus', 14)} Share</button>
-        <button class="icon-btn" data-act="side-toggle" aria-label="Toggle secondary side bar" title="Toggle team chat">${icon('panel-right')}</button>
+        <button class="btn ghost tb-share" data-act="share" title="Share this project">${icon('user-plus', 14)} Share</button>
+        <button class="icon-btn" data-cmd="workbench.action.toggleSidebarVisibility" aria-label="Toggle primary side bar" title="Toggle Primary Side Bar (Ctrl+B)">${icon('layout-sidebar-left')}</button>
+        <button class="icon-btn" data-cmd="workbench.action.togglePanel" aria-label="Toggle panel" title="Toggle Panel">${icon('layout-panel')}</button>
+        <button class="icon-btn" data-cmd="workbench.action.toggleAuxiliaryBar" aria-label="Toggle secondary side bar" title="Toggle Secondary Side Bar (Ctrl+Alt+B)">${icon('layout-sidebar-right')}</button>
         <button class="icon-btn" data-act="notifs" aria-label="Notifications" id="bell">${icon('bell')}<span class="notif-count" id="ncount" hidden></span></button>
       </div>
     </header>
@@ -121,16 +130,7 @@ function shellHtml() {
       </div>
       <div class="side-body" id="side-body"></div>
     </aside>
-    <footer class="statusbar" id="statusbar">
-      <div class="sb-left" id="sb-left">
-        <span class="sb-item sb-remote" id="sb-remote">${icon('flame', 14)} Kiln</span>
-        <span class="mono sb-item" id="sb-lang">Plain text</span>
-      </div>
-      <div class="sb-right" id="sb-right">
-        <span class="sb-ext-items" id="sb-ext-items"></span>
-        <button class="sb-runs-pill" id="sb-runs" data-act="open-runs" hidden></button>
-      </div>
-    </footer>
+    <footer class="statusbar" id="statusbar">${statusBarHtml()}</footer>
   </div>
   <div id="layer"></div><div class="toasts" id="toasts" role="status" aria-live="polite"></div>`;
 }
@@ -167,8 +167,10 @@ function sidebarViewsHtml() {
 function renderOnline() {
   const el = $('#online'); if (!el) return;
   const others = S.online.filter((id) => id !== D.me);
-  el.innerHTML = project() ? `<span class="stack">${others.slice(0, 4).map((i) => av(i, 'sm', false)).join('')}</span><span class="dot" ${others.length ? '' : 'style="background:var(--text-3)"'}></span><span>${others.length ? `${others.length} collaborator${others.length > 1 ? 's' : ''} online` : 'Only you here'}</span>` : '';
-  $('#ws-name').innerHTML = `${esc(project()?.name ?? 'Kiln')} ${icon('chevron-down', 14)}`;
+  el.innerHTML = project() ? `<span class="stack">${others.slice(0, 4).map((i) => av(i, 'sm', false)).join('')}</span>` : '';
+  el.title = others.length ? `${others.length} collaborator${others.length > 1 ? 's' : ''} online` : 'Only you here';
+  $('#ws-name').innerHTML = `${icon('search', 14)}<span>${esc(project()?.name ?? 'Kiln')}</span>`;
+  setProject(project()?.name); setOnline(others.length);
 }
 
 // ---------- Workspace: explorer + editor + modeler/preview ----------
@@ -237,6 +239,7 @@ function ensureBg3d() {
 }
 function updateStatusBar() {
   const l = $('#sb-lang'); if (l) l.textContent = S.active ? languageForPath(S.active).name : 'No file';
+  const c = $('#sb-cursor'); if (c) c.hidden = !S.active;
   bg3d?.setHasFile(!!S.active);
   $('#editor-col')?.classList.toggle('has-file', !!S.active);
 }
@@ -250,6 +253,7 @@ async function loadEditor() {
   ed.mountEditor($('#monaco'));
   if (P) ed.attachProject(P.proj.doc, P.proj.awareness, P.id);
   ed.setReadOnly(!canEdit());
+  ed.onCursorChange?.((p) => setCursor(p.lineNumber, p.column));
   return ed;
 }
 async function openFile(path) {
@@ -1100,13 +1104,13 @@ function route() {
   S.route = r;
   const app = $('#app');
   if (r === 'signin') { disconnectProject(); bg3d?.dispose(); bg3d = null; runPanel?.dispose(); runPanel = null; historyPanel?.dispose(); historyPanel = null; M?.dispose(); M = mP = assetClient = null; app.innerHTML = signinHtml(); initSigninArt(); loadProviders(); return; }
-  if (!$('.shell')) { signinBg3d?.dispose(); signinBg3d = null; app.innerHTML = shellHtml(); ensureBg3d(); initDivider(); renderNotifs(); renderOnline(); }
+  if (!$('.shell')) { signinBg3d?.dispose(); signinBg3d = null; app.innerHTML = shellHtml(); ensureBg3d(); initDivider(); initShell(); renderNotifs(); renderOnline(); }
   closeLayer();
   disposeChat('page');
   const work = isWork();
   $('#v-work').hidden = !work; $('#v-page').hidden = work;
   // Side bar: work routes and Chat show it; Projects and Settings are full-width "editors".
-  $('#sidebar').hidden = !(work || r === 'messages'); $('#sash-side').hidden = $('#sidebar').hidden;
+  applySideVisibility();
   if (r === 'messages') { S.leftPane = 'chat'; renderLeftPane(); }
   markRail();
   $('#side').hidden = !work;
@@ -1130,7 +1134,37 @@ function route() {
 function markRail() {
   let k = S.route === 'prefs' ? (S.settingsTab === 'profile' ? 'profile' : 'prefs') : S.route;
   if (isWork() && S.route !== 'modeler') k = ['ai', 'extensions', 'search', 'scm'].includes(S.leftPane) ? S.leftPane : String(S.leftPane).startsWith('ext:') ? '' : 'code';
-  $$('.rail a').forEach((a) => a.classList.toggle('on', a.dataset.r === k));
+  $$('.rail a').forEach((a) => { const on = a.dataset.r === k; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+}
+// Side bar (primary) visibility: hidden by Ctrl+B or by clicking the active activity bar icon; always hidden where there is no side bar.
+function applySideVisibility() {
+  const show = (isWork() || S.route === 'messages') && !S.sideHidden;
+  $('#sidebar').hidden = !show; $('#sash-side').hidden = !show;
+  markRail();
+}
+function toggleSideBar() { S.sideHidden = !S.sideHidden; applySideVisibility(); }
+// Secondary side bar (team chat).
+function toggleAuxBar() { S.sideOpen = !S.sideOpen; if (!isWork()) location.hash = 'code'; else renderSide(); }
+// Shows one activity view: code | search | scm | extensions.
+function showView(view) {
+  if (!P) return;
+  S.sideHidden = false;
+  S.leftPane = view === 'code' ? 'explorer' : view;
+  if (location.hash.slice(1) === view) route(); else location.hash = view;
+}
+function toggleAiPane() {
+  if (!P) return;
+  if (!isWork()) { S.leftPane = 'ai'; location.hash = 'ai'; return; }
+  S.leftPane = S.leftPane === 'ai' ? 'explorer' : 'ai';
+  S.route = S.leftPane === 'ai' ? 'ai' : 'code';
+  history.replaceState(null, '', '#' + S.route);
+  renderLeftPane();
+}
+function initShell() {
+  if (!$('#shell')) return;
+  mountMenuBar($('#tb-menu'));
+  initSideSash($('#sash-side'), $('#shell'), $('#sidebar'));
+  initStatusBar();
 }
 function renderSide() {
   const side = $('#side');
@@ -1185,7 +1219,8 @@ const A = {
   'sign-mode': () => { signMode = signMode === 'in' ? 'up' : 'in'; $('#app').innerHTML = signinHtml(); initSigninArt(); loadProviders(); },
   oauth: (b) => { location.href = auth.oauthUrl(b.dataset.v); },
   'sign-out': async () => { await auth.signOut().catch(() => {}); signOutLocal(); },
-  'side-toggle': () => { S.sideOpen = !S.sideOpen; if (!isWork()) location.hash = 'code'; else renderSide(); },
+  'side-toggle': () => toggleAuxBar(),
+  'command-center': (b) => { if (!runCommand('workbench.action.showCommands')) A['ws-menu'](b); },
   'side-tab': (b) => { S.side = b.dataset.v; S.sideOpen = true; renderSide(); },
   dir: (b) => { const p = b.dataset.path; S.openDirs.has(p) ? S.openDirs.delete(p) : S.openDirs.add(p); renderTree(); },
   collapse: () => { S.openDirs.clear(); renderTree(); },
@@ -1293,6 +1328,9 @@ function signOutLocal() {
 
 document.addEventListener('click', (e) => {
   const railLink = e.target.closest('.rail a[data-r]');
+  // The icon of the view you are in toggles the side bar, as in VS Code.
+  if (railLink && isWork() && railLink.classList.contains('on')) { e.preventDefault(); toggleSideBar(); return; }
+  if (railLink) S.sideHidden = false;
   if (railLink && isWork()) {
     const r = railLink.dataset.r;
     if (r === 'extensions' && S.leftPane === 'extensions') { e.preventDefault(); S.leftPane = 'explorer'; S.route = 'code'; history.replaceState(null, '', '#code'); renderLeftPane(); return; }
@@ -1440,7 +1478,7 @@ async function boot() {
     }
     await loadBootstrap(null);
     if (!D.projects.some((p) => p.id === target)) target = D.projects[0]?.id;
-    if (!$('.shell')) { $('#app').innerHTML = shellHtml(); initDivider(); }
+    if (!$('.shell')) { $('#app').innerHTML = shellHtml(); initDivider(); initShell(); }
     if (target) await connectProject(target);
     renderNotifs(); renderOnline();
     if (location.hash === '#signin' || !location.hash) location.hash = target ? 'code' : 'hub';
@@ -1457,30 +1495,29 @@ window.kilnDesktop?.onDeepLink((r) => { location.hash = r; });
 initEmail({ toast, showSignIn: () => { $('#app').innerHTML = signinHtml(); initSigninArt(); loadProviders(); }, signOut: () => signOutLocal() });
 boot();
 
-document.addEventListener("keydown", (e) => {
-  if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "a") {
-    if (!P) return;
-    e.preventDefault();
-    if (!isWork()) { S.leftPane = "ai"; location.hash = "ai"; return; }
-    S.leftPane = S.leftPane === "ai" ? "explorer" : "ai";
-    S.route = S.leftPane === "ai" ? "ai" : "code";
-    history.replaceState(null, "", "#" + S.route);
-    renderLeftPane();
-  }
-});
-
-document.addEventListener("keydown", (e) => {
-  if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "x") {
-    if (!P) return;
-    e.preventDefault();
-    if (!isWork()) { S.leftPane = "extensions"; location.hash = "extensions"; return; }
-    S.leftPane = S.leftPane === "extensions" ? "explorer" : "extensions";
-    S.route = S.leftPane === "extensions" ? "extensions" : "code";
-    history.replaceState(null, "", "#" + S.route);
-    renderLeftPane();
-  } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "p") {
-    if (!P) return;
-    e.preventDefault();
-    openCommandPalette();
-  }
-});
+// ---------- Shell commands (menu bar, keys and palette run these by id) ----------
+function showShortcuts() {
+  const rows = listCommands().filter((c) => c.keys).map((c) => `<tr><td>${esc(c.title)}</td><td>${esc(keyLabel(c.keys, IS_MAC))}</td></tr>`).join('');
+  dialog('Keyboard Shortcuts', `<table class="kbd-table">${rows}</table>`, '', true);
+}
+function showAbout() {
+  dialog('About Kiln', `<div style="display:flex;gap:12px;align-items:center">${brandMark(40)}<div><div class="title">Kiln</div><div class="muted">Code, chat, shared AI and 3D modeling for small teams.</div></div></div>`);
+}
+function registerShellCommands() {
+  registerCommands([
+    { id: 'workbench.action.toggleSidebarVisibility', title: 'Toggle Primary Side Bar Visibility', category: 'View', keys: 'Ctrl+B', when: () => !!P, run: toggleSideBar },
+    { id: 'workbench.action.toggleAuxiliaryBar', title: 'Toggle Secondary Side Bar Visibility', category: 'View', keys: 'Ctrl+Alt+B', run: toggleAuxBar },
+    { id: 'workbench.view.explorer', title: 'Show Explorer', category: 'View', keys: 'Ctrl+Shift+E', when: () => !!P, run: () => showView('code') },
+    { id: 'workbench.view.search', title: 'Show Search', category: 'View', keys: 'Ctrl+Shift+F', when: () => !!P, run: () => showView('search') },
+    { id: 'workbench.view.scm', title: 'Show Source Control', category: 'View', keys: 'Ctrl+Shift+G', when: () => !!P, run: () => showView('scm') },
+    { id: 'workbench.view.extensions', title: 'Show Extensions', category: 'View', keys: 'Ctrl+Shift+X', when: () => !!P, run: () => showView('extensions') },
+    { id: 'kiln.signOut', title: 'Sign Out', category: 'File', run: () => A['sign-out']() },
+    { id: 'kiln.help.shortcuts', title: 'Keyboard Shortcuts', category: 'Help', run: showShortcuts },
+    { id: 'kiln.help.about', title: 'About Kiln', category: 'Help', run: showAbout },
+  ]);
+  // Fallbacks for the old Ctrl+Shift+A / Ctrl+Shift+P handlers; the owning feature registers its own command and replaces these.
+  if (!getCommand('kiln.ai.open')) registerCommand({ id: 'kiln.ai.open', title: 'Open Kiln AI', category: 'View', keys: 'Ctrl+Shift+A', when: () => !!P, run: toggleAiPane });
+  if (!getCommand('workbench.action.showCommands')) registerCommand({ id: 'workbench.action.showCommands', title: 'Show All Commands', category: 'View', keys: 'Ctrl+Shift+P', when: () => !!P, run: openCommandPalette });
+}
+initKeybindings();
+registerShellCommands();
