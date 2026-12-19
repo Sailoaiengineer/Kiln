@@ -182,3 +182,199 @@ test('a member demoted below Editor or removed loses the open terminal', async (
     c.close();
   } finally { await t.close(); }
 });
+
+// ---------- shared terminals ----------
+
+// Owner's terminal is open; an Editor, a Viewer and a non-member exist. Owner socket is `o`, share(mode) sets the mode.
+async function sharing(files) {
+  const s = await setup(files);
+  const { t, owner, projectId } = s;
+  const editor = makeUser(t.ctx.db, 'Edith');
+  addMember(t.ctx.db, projectId, editor.user.id, 'Editor');
+  const viewer = makeUser(t.ctx.db, 'Vic');
+  addMember(t.ctx.db, projectId, viewer.user.id, 'Viewer');
+  const stranger = makeUser(t.ctx.db, 'Stan');
+  const o = connect(t.port, owner.token); await o.opened;
+  const termId = await openTerm(o, projectId);
+  const share = (mode) => o.request({ t: 'term.share', termId, mode });
+  return { ...s, editor, viewer, stranger, o, termId, share };
+}
+
+async function openTerm(c, projectId) {
+  const { termId } = await c.request({ t: 'term.open', projectId, cols: 80, rows: 24 });
+  await until(() => screen(c, termId)().includes('kiln:/project$ '));
+  return termId;
+}
+
+// A member socket that has joined the project, so project pushes (term.shared) reach it.
+async function join(port, user, projectId) {
+  const c = connect(port, user.token); await c.opened;
+  await c.request({ t: 'presence.join', projectId });
+  return c;
+}
+
+const patchRole = (t, projectId, owner, user, role) => t.api('PATCH', `/api/projects/${projectId}/members/${user.user.id}`, { role }, owner.token);
+const removeMember = (t, projectId, owner, user) => t.api('DELETE', `/api/projects/${projectId}/members/${user.user.id}`, undefined, owner.token);
+
+test('owner shares a terminal: members get term.shared and list it; strangers get 404', async () => {
+  const { t, projectId, o, termId, share, owner, viewer, stranger } = await sharing();
+  try {
+    const v = await join(t.port, viewer, projectId);
+    const x = connect(t.port, stranger.token); await x.opened;
+    const shared = v.next((m) => m.t === 'term.shared' && m.termId === termId);
+    assert.equal((await share('view')).mode, 'view');
+    assert.deepEqual(await shared, { t: 'term.shared', projectId, termId, mode: 'view', owner: { id: owner.user.id, name: 'Owner' } });
+    assert.deepEqual((await v.request({ t: 'term.list', projectId })).terminals, [
+      { termId, owner: { id: owner.user.id, name: 'Owner' }, mode: 'view', title: 'Kiln shell' },
+    ]);
+    assert.equal((await o.request({ t: 'term.share', termId, mode: 'everyone' })).status, 400);
+    assert.equal((await v.request({ t: 'term.share', termId, mode: 'type' })).status, 404); // not attached, so no share rights
+    assert.equal((await x.request({ t: 'term.list', projectId })).status, 404);
+    assert.equal((await x.request({ t: 'term.attach', termId })).status, 404);
+    v.close(); x.close();
+  } finally { o.close(); await t.close(); }
+});
+
+test('attach replays the scrollback, then streams live output; people lists owner and watcher', async () => {
+  const { t, projectId, o, termId, share, owner, viewer } = await sharing();
+  try {
+    await share('view');
+    await type(o, termId, 'ls\r', screen(o, termId), 'README.md  main.py  src/', 5000);
+    const v = await join(t.port, viewer, projectId);
+    const ownerSees = o.next((m) => m.t === 'term.people' && m.people.length === 2);
+    const attached = await v.request({ t: 'term.attach', termId });
+    assert.equal(attached.t, 'term.attach.ok');
+    assert.equal(attached.mode, 'view');
+    assert.deepEqual(attached.owner, { id: owner.user.id, name: 'Owner' });
+    assert.ok(attached.scrollback.includes('README.md  main.py  src/'));
+    assert.deepEqual(attached.people, [
+      { id: owner.user.id, name: 'Owner', owner: true },
+      { id: viewer.user.id, name: 'Vic', owner: false },
+    ]);
+    assert.equal((await ownerSees).mode, 'view');
+    await type(o, termId, 'cat README.md\r', screen(o, termId), '# demo', 5000);
+    await until(() => screen(v, termId)().includes('# demo'));
+    v.close();
+  } finally { o.close(); await t.close(); }
+});
+
+test('watcher input: refused in view mode and for Viewers; Editors type only in type mode and only while Editor', async () => {
+  const { t, projectId, o, termId, share, editor, viewer } = await sharing();
+  try {
+    const e = await join(t.port, editor, projectId);
+    const v = await join(t.port, viewer, projectId);
+    await share('view');
+    assert.equal((await e.request({ t: 'term.attach', termId })).t, 'term.attach.ok');
+    assert.equal((await v.request({ t: 'term.attach', termId })).t, 'term.attach.ok');
+    assert.equal((await e.request({ t: 'term.input', termId, data: 'zq' })).status, 403); // view mode: nobody types
+    assert.ok(!screen(o, termId)().includes('zq'));
+
+    await share('type');
+    assert.equal((await v.request({ t: 'term.input', termId, data: 'zq' })).status, 403); // Viewer, even in type mode
+    assert.ok(!screen(o, termId)().includes('zq'));
+    await type(e, termId, 'ls\r', screen(e, termId), 'README.md  main.py  src/', 5000);
+    await until(() => screen(o, termId)().includes('README.md  main.py  src/'));
+
+    // The role is read from the db on every input: a demotion that bypassed the hook is still refused.
+    t.ctx.db.prepare('UPDATE members SET role = ? WHERE project_id = ? AND user_id = ?').run('Viewer', projectId, editor.user.id);
+    assert.equal((await e.request({ t: 'term.input', termId, data: 'zq' })).status, 403);
+    e.close(); v.close();
+  } finally { o.close(); await t.close(); }
+});
+
+test('owner set to off detaches watchers and hides the terminal; exit reaches watchers and announces off', async () => {
+  const { t, projectId, o, termId, share, editor, viewer } = await sharing();
+  try {
+    const e = await join(t.port, editor, projectId);
+    const v = await join(t.port, viewer, projectId);
+    await share('type');
+    await e.request({ t: 'term.attach', termId });
+    await v.request({ t: 'term.attach', termId });
+
+    const detached = e.next((m) => m.t === 'term.detached' && m.termId === termId);
+    await share('off');
+    assert.deepEqual(await detached, { t: 'term.detached', termId, reason: 'off' });
+    assert.equal((await e.request({ t: 'term.input', termId, data: 'ls\r' })).status, 404);
+    assert.deepEqual((await v.request({ t: 'term.list', projectId })).terminals, []);
+
+    await share('view');
+    assert.equal((await v.request({ t: 'term.attach', termId })).t, 'term.attach.ok');
+    const ended = v.next((m) => m.t === 'term.exit' && m.termId === termId);
+    const off = v.next((m) => m.t === 'term.shared' && m.termId === termId && m.mode === 'off');
+    o.send({ t: 'term.input', termId, data: 'exit\r' });
+    assert.equal((await ended).code, 0);
+    assert.equal((await off).mode, 'off');
+    assert.equal((await v.request({ t: 'term.attach', termId })).status, 404);
+    e.close(); v.close();
+  } finally { o.close(); await t.close(); }
+});
+
+test('a watcher can detach, and a closed socket detaches; the owner sees the people list shrink', async () => {
+  const { t, projectId, o, termId, share, viewer } = await sharing();
+  try {
+    await share('view');
+    const v = await join(t.port, viewer, projectId);
+    await v.request({ t: 'term.attach', termId });
+    const shrunk = o.next((m) => m.t === 'term.people' && m.people.length === 1);
+    assert.equal((await v.request({ t: 'term.detach', termId })).t, 'term.detach.ok');
+    assert.equal((await shrunk).people[0].owner, true);
+    assert.equal((await v.request({ t: 'term.input', termId, data: 'x' })).status, 404);
+
+    await v.request({ t: 'term.attach', termId });
+    const again = o.next((m) => m.t === 'term.people' && m.people.length === 1);
+    v.close();
+    assert.equal((await again).people.length, 1);
+  } finally { o.close(); await t.close(); }
+});
+
+test('demoting or removing a watcher detaches them; their input is then refused as not attached', async () => {
+  const { t, projectId, owner, o, termId, share, editor, viewer } = await sharing();
+  try {
+    await share('type');
+    const e = await join(t.port, editor, projectId);
+    const v = await join(t.port, viewer, projectId);
+    await e.request({ t: 'term.attach', termId });
+    await v.request({ t: 'term.attach', termId });
+
+    const eGone = e.next((m) => m.t === 'term.detached' && m.termId === termId);
+    assert.equal((await patchRole(t, projectId, owner, editor, 'Viewer')).status, 200);
+    assert.deepEqual(await eGone, { t: 'term.detached', termId, reason: 'access' });
+    assert.equal((await e.request({ t: 'term.input', termId, data: 'ls\r' })).status, 404);
+
+    const vGone = v.next((m) => m.t === 'term.detached' && m.termId === termId);
+    assert.equal((await removeMember(t, projectId, owner, viewer)).status, 200);
+    assert.equal((await vGone).reason, 'access');
+    assert.equal((await v.request({ t: 'term.input', termId, data: 'ls\r' })).status, 404);
+    e.close(); v.close();
+  } finally { o.close(); await t.close(); }
+});
+
+test('only the owner resizes, shares or closes; attach refuses the owner, a private terminal and strangers', async () => {
+  const { t, projectId, o, termId, share, viewer } = await sharing();
+  try {
+    await share('view');
+    const v = await join(t.port, viewer, projectId);
+    await v.request({ t: 'term.attach', termId });
+    assert.equal((await v.request({ t: 'term.resize', termId, cols: 80, rows: 24 })).status, 403);
+    assert.equal((await v.request({ t: 'term.share', termId, mode: 'type' })).status, 403);
+    assert.equal((await v.request({ t: 'term.close', termId })).status, 403);
+    assert.equal((await o.request({ t: 'term.attach', termId })).status, 400);
+    assert.equal((await v.request({ t: 'term.attach', termId: 'nope' })).status, 404);
+    await share('off');
+    assert.equal((await v.request({ t: 'term.attach', termId })).status, 404);
+    v.close();
+  } finally { o.close(); await t.close(); }
+});
+
+test('the scrollback a watcher gets is capped at the last 64 KB', async () => {
+  const { t, projectId, o, termId, share, viewer } = await sharing({ ...FILES, 'big.txt': 'a'.repeat(200 * 1024) + '\nEND\n' });
+  try {
+    await share('view');
+    await type(o, termId, 'cat big.txt\r', screen(o, termId), 'END\r\nkiln:/project$ ', 15000);
+    const v = await join(t.port, viewer, projectId);
+    const { scrollback } = await v.request({ t: 'term.attach', termId });
+    assert.equal(scrollback.length, 64 * 1024);
+    assert.ok(scrollback.endsWith('END\r\nkiln:/project$ '));
+    v.close();
+  } finally { o.close(); await t.close(); }
+});
