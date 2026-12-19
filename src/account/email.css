@@ -1,0 +1,15 @@
+/* Email verification, password reset, Forgot password and the verification banner. Colours come from the tokens in style.css. */
+.signin.solo { grid-template-columns: minmax(0, 1fr); }
+.email-hint { margin: -6px 0 0; font-size: 12px; line-height: 18px; }
+.email-msg { font-size: 12px; line-height: 16px; min-height: 16px; color: var(--text-2); }
+.email-msg.err { color: #FCA5A5; }
+.email-msg.ok { color: #86EFAC; }
+.fp-link { justify-self: end; font-size: 12px; }
+.link-btn { font-size: 12px; color: var(--accent-h); }
+.link-btn:hover:not(:disabled) { text-decoration: underline; }
+.link-btn:disabled { opacity: .45; }
+.email-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; min-height: 20px; }
+.verify-banner { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 4px 8px 4px 14px; background: var(--accent-soft); border-bottom: 1px solid #F9731640; font-size: 12px; flex: none; }
+.verify-banner > .ic { color: var(--accent-h); }
+.verify-banner > span { flex: 1; min-width: 0; }
+.verify-banner .email-msg { min-height: 0; }

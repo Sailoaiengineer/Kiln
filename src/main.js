@@ -16,6 +16,8 @@ import { renderAiThread } from './ai/panel.js';
 import { renderScmPage } from './scm/scm-page.js';
 import { openImportDialog } from './scm/import-dialog.js';
 import { mountHistory } from './history/panel.js';
+import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink, noteAccount, loadAccount, noticeHtml, clearNotice } from './account/email.js';
+import { takeEmailLink } from './account/email-model.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -86,6 +88,7 @@ function shellHtml() {
       <a href="#prefs" data-r="prefs" aria-label="Settings">${icon('settings', 20)}<span class="tip">Settings</span></a>
     </nav>
     <main class="main">
+      <div id="verify-banner"></div>
       <section id="v-work" hidden>${workspaceHtml()}</section>
       <section id="v-page" hidden></section>
     </main>
@@ -562,7 +565,7 @@ function settingsBody() {
   if (t === 'profile') return `<div class="set-sec"><h2 class="title">Profile</h2><div class="profile">${av(D.me, 'xl', false)}<div><div class="title">${esc(me.name)}</div><div class="muted">${esc(me.email)}</div><div class="faint">${esc(me.title || '')}${me.role ? ` · ${esc(me.role)} in ${esc(project()?.name ?? '')}` : ''}</div></div></div></div>
     <form class="set-sec" data-form="profile"><h2 class="title">Account details</h2>
       <label class="set-row"><span>Display name</span><input class="input" name="name" value="${esc(me.name)}" maxlength="80" required></label>
-      <label class="set-row"><span>Email address</span><input class="input" value="${esc(me.email)}" readonly aria-readonly="true"></label>
+      <div class="set-row"><span id="em-label">Email address</span><div><input class="input" value="${esc(me.email)}" readonly aria-readonly="true" aria-labelledby="em-label"><div class="email-status" id="email-status">${emailStatusHtml()}</div></div></div>
       <label class="set-row"><span>Title</span><input class="input" name="title" value="${esc(me.title || '')}" maxlength="80"></label>
       <label class="set-row"><span>Colour</span><input type="color" name="color" value="${esc(me.color)}" aria-label="Your colour for cursors and avatars"></label>
       <div class="save-bar"><button class="btn primary lg" type="submit">Save changes</button></div></form>`;
@@ -617,7 +620,7 @@ function membersBody() {
 async function loadSettingsData() {
   const t = S.settingsTab, gen = connectGen;
   try {
-    S.hasPassword = (await auth.me()).hasPassword;
+    const me = await auth.me(); S.hasPassword = me.hasPassword; noteAccount(me);
     if (t === 'ai') { [S.keys, S.grants] = await Promise.all([get('/api/ai/keys'), get('/api/ai/grants')]); if (S.project && gen === connectGen) { const members = await get(`/api/projects/${S.project}/members`); if (gen === connectGen) S.members = members; } }
     if (t === 'members' && S.project && gen === connectGen) { const members = await get(`/api/projects/${S.project}/members`); if (gen !== connectGen) return; const invites = isAdmin() ? await get(`/api/projects/${S.project}/invites`) : []; if (gen !== connectGen) return; S.members = members; S.invites = invites; }
   } catch (e) { toast(e.message, 'triangle-alert'); }
@@ -749,6 +752,8 @@ function syncSideChatPicker() {
 // ---------- Router ----------
 const isWork = () => S.route === 'code' || S.route === 'modeler';
 function route() {
+  const link = takeEmailLink(location, history); // strips the token from the URL at once
+  if (link && handleEmailLink(link)) return;
   let r = location.hash.slice(1) || 'hub';
   if (r.startsWith('open=')) { const id = r.slice(5); history.replaceState(null, '', '#code'); if (getToken() && /^p_[A-Za-z0-9_-]{12}$/.test(id)) { connectProject(id).then(route).catch((e) => { toast(e.message, 'triangle-alert'); location.hash = 'hub'; }); return; } r = 'hub'; }
   if (r.startsWith('invite=')) { localStorage.setItem('kiln.invite', r.slice(7)); history.replaceState(null, '', location.pathname + location.search); return boot(); }
@@ -803,6 +808,7 @@ function signinHtml() {
       <h1>Code, chat and model together.</h1><p>One workspace for small game and 3D teams: live multi-cursor editing, run code in 34 languages, team chat with channels and threads, a shared AI everyone can see, and a 3D modeler you edit together.</p></div></div>
     <div class="form"><form class="box" data-form="${up ? 'signup' : 'signin'}">
       <h2>${up ? 'Create your Kiln account' : 'Sign in to Kiln'}</h2>
+      ${noticeHtml()}
       ${localStorage.getItem('kiln.invite') ? `<p class="muted" style="margin:0">You’ll join the invited project after you ${up ? 'sign up' : 'sign in'}.</p>` : ''}
       <button type="button" class="btn ghost lg block" data-act="oauth" data-v="github" id="oa-github" disabled>${icon('github', 16)} Continue with GitHub</button>
       <button type="button" class="btn ghost lg block" data-act="oauth" data-v="google" id="oa-google" disabled><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.6 3.9-5.5 3.9-3.3 0-6-2.7-6-6.1s2.7-6.1 6-6.1c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.8 3.3 14.6 2.3 12 2.3 6.7 2.3 2.4 6.6 2.4 12s4.3 9.7 9.6 9.7c5.5 0 9.2-3.9 9.2-9.4 0-.6-.1-1.1-.2-1.6H12z"/></svg> Continue with Google</button>
@@ -810,11 +816,12 @@ function signinHtml() {
       ${up ? `<label class="field"><span>Name</span><input class="input" name="name" autocomplete="name" required maxlength="80" style="height:36px"></label>` : ''}
       <label class="field"><span>Email</span><input class="input" type="email" name="email" autocomplete="email" placeholder="you@studio.com" required style="height:36px"></label>
       <label class="field"><span>Password</span><input class="input" type="password" name="password" autocomplete="${up ? 'new-password' : 'current-password'}" ${up ? 'minlength="10"' : ''} required style="height:36px"></label>
+      ${up ? '' : '<button type="button" class="link-btn fp-link" data-act="forgot">Forgot password?</button>'}
       <div class="caption" id="si-err" role="alert" style="color:#FCA5A5;min-height:16px"></div>
       <button class="btn primary lg block" type="submit">${up ? 'Create account' : 'Sign in'}</button>
       <button type="button" class="btn ghost block" data-act="sign-mode">${up ? 'Have an account? Sign in' : 'New to Kiln? Create an account'}</button>
       <div class="legal">Open source under the <a href="https://opensource.org/license/mit" target="_blank" rel="noopener">MIT license</a></div>
-    </form></div></div>`;
+    </form></div><div class="toasts" id="toasts" role="status" aria-live="polite"></div></div>`;
 }
 async function loadProviders() {
   try {
@@ -842,6 +849,7 @@ function initSigninArt() {
 
 // ---------- Events ----------
 const A = {
+  ...emailActions,
   'sign-mode': () => { signMode = signMode === 'in' ? 'up' : 'in'; $('#app').innerHTML = signinHtml(); initSigninArt(); loadProviders(); },
   oauth: (b) => { location.href = auth.oauthUrl(b.dataset.v); },
   'sign-out': async () => { await auth.signOut().catch(() => {}); signOutLocal(); },
@@ -1023,8 +1031,9 @@ document.addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target, kind = f.dataset.form;
   const fail = (err) => toast(err.message, 'triangle-alert');
+  if (kind === 'forgot' || kind === 'reset') return emailSubmit(f);
   if (kind === 'signin' || kind === 'signup') {
-    const btn = f.querySelector('[type=submit]'); btn.disabled = true;
+    const btn = f.querySelector('[type=submit]'); btn.disabled = true; clearNotice();
     try {
       if (kind === 'signup') await auth.signUp({ name: f.name.value.trim(), email: f.email.value.trim(), password: f.password.value });
       else await auth.signIn({ email: f.email.value.trim(), password: f.password.value });
@@ -1087,6 +1096,7 @@ async function boot() {
     renderNotifs(); renderOnline();
     if (location.hash === '#signin' || !location.hash) location.hash = target ? 'code' : 'hub';
     route();
+    loadAccount(); // fills the verification banner once the shell exists
   } catch (e) {
     if (e.status === 401) return signOutLocal();
     $('#app').innerHTML = `<div class="empty" style="height:100vh">${icon('cloud-off', 28)}<div class="title">Can’t reach the Kiln server</div><div class="muted">${esc(e.message)}</div><button class="btn primary lg" onclick="location.reload()">Try again</button></div>`;
@@ -1095,4 +1105,5 @@ async function boot() {
 addEventListener('hashchange', route);
 // Desktop: a kiln:// link while the app is open arrives as '#invite=…' or '#open=…', the same as typing it in the address bar.
 window.kilnDesktop?.onDeepLink((r) => { location.hash = r; });
+initEmail({ toast, showSignIn: () => { $('#app').innerHTML = signinHtml(); initSigninArt(); loadProviders(); }, signOut: () => signOutLocal() });
 boot();
