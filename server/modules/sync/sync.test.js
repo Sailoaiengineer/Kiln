@@ -4,9 +4,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as Y from 'yjs';
+import * as syncProtocol from 'y-protocols/sync';
+import * as encoding from 'lib0/encoding';
 import WebSocket from 'ws';
 import { boot, makeUser, makeProject, addMember } from '../../test/helpers.js';
 import { connectY } from '../../test/yclient.js';
+import { growthOf, freedBytes, newFileKeys, unintegrated } from './index.js';
 
 const until = async (fn, ms = 3000) => {
   const t0 = Date.now();
@@ -477,5 +480,187 @@ test('a transient autosave failure retries without another edit', { timeout: 150
     files(e).set('saved.js', new Y.Text('ok'));
     await until(() => storedDoc(db, name)?.getMap('files').get('saved.js')?.toString() === 'ok', 12000);
     assert.equal(failed, true);
+  } finally { await t.close(); }
+});
+
+// Cap checks in applyEdit. The per-update bounds decide most edits without measuring the doc; these tests pin the cases
+// where a bound could let a client pass a cap, or where the exact measure must decide.
+const rawUpdate = (update) => { const enc = encoding.createEncoder(); encoding.writeVarUint(enc, 0); syncProtocol.writeUpdate(enc, update); return encoding.toUint8Array(enc); };
+
+test('the size and file-key bounds hold for random multi-client edits, including updates delivered out of order', { timeout: 30000 }, () => {
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  const ri = (n) => Math.floor(rnd() * n);
+  const word = () => ['a', 'é', '漢', '😀', ' ', '\n'][ri(6)].repeat(1 + ri(3));
+  const server = new Y.Doc(); const files = server.getMap('files');
+  const peers = Array.from({ length: 3 }, () => new Y.Doc());
+  const sent = []; const toPeer = peers.map(() => []);
+  peers.forEach((p, i) => p.on('update', (u, origin) => {
+    if (origin === 'server') return;
+    sent.push(u);
+    peers.forEach((_, j) => { if (j !== i) toPeer[j].push(u); });
+  }));
+  let pending = 0;
+  const deliver = (u) => {
+    const dec = Y.decodeUpdate(u);
+    const sizeBound = growthOf(u, dec) - freedBytes(server, dec.ds);
+    const fileBound = files.size + newFileKeys(server, files, dec.structs) + pending;
+    const before = Y.encodeStateAsUpdate(server).byteLength;
+    Y.applyUpdate(server, u);
+    pending = server.store.pendingStructs ? pending + unintegrated(server, dec.structs) : 0;
+    const grown = Y.encodeStateAsUpdate(server).byteLength - before;
+    assert.ok(grown <= sizeBound, `stored state grew ${grown}, bound ${sizeBound}`);
+    assert.ok(files.size <= fileBound, `${files.size} file keys, bound ${fileBound}`);
+  };
+  for (let r = 0; r < 1500; r++) {
+    const p = peers[ri(peers.length)]; const map = p.getMap('files');
+    const key = () => 'f' + ri(30);
+    p.transact(() => {
+      const op = ri(8); const t = map.get(key());
+      if (op < 2) map.set(key(), new Y.Text(word()));
+      else if (op < 4 && t instanceof Y.Text) t.insert(ri(t.length + 1), word());
+      else if (op < 5 && t instanceof Y.Text && t.length) { const pos = ri(t.length); t.delete(pos, Math.min(t.length - pos, 1 + ri(3))); }
+      else if (op < 6) map.delete(key());
+      else if (op < 7 && t instanceof Y.Text) for (let i = t.length - 1; i >= 0; i -= 2) t.delete(i, 1); // many split deletes
+      else map.set(key(), new Y.Map([['x', word()]]));
+    });
+    if (sent.length && rnd() < 0.7) deliver(sent.splice(rnd() < 0.2 ? ri(sent.length) : 0, 1)[0]); // sometimes out of order
+    for (let j = 0; j < peers.length; j++) if (toPeer[j].length && rnd() < 0.3) Y.applyUpdate(peers[j], toPeer[j].shift(), 'server');
+  }
+  while (sent.length) deliver(sent.shift());
+});
+
+test('a delete that frees the bytes it adds is allowed on a full doc', async () => {
+  const t = await boot({ realtime: { maxDocText: 3_500_000 } });
+  try {
+    const { pid, editor, name } = setupProject(t.ctx);
+    const e = connectY(t.port, editor.token, name);
+    await e.synced;
+    const chunk = 'a'.repeat(1_000_000);
+    for (let i = 0; i < 3; i++) e.doc.transact(() => files(e).set(`big${i}.txt`, new Y.Text(chunk)));
+    e.doc.transact(() => files(e).set('pad.txt', new Y.Text('p'.repeat(400_000)))); // 3.4 MB of 3.5 MB stored
+    await until(async () => (await t.ctx.services.sync.getProjectFiles(pid)).size === 4);
+    e.doc.transact(() => files(e).delete('big0.txt')); // frees 1 MB
+    await until(async () => !(await t.ctx.services.sync.getProjectFiles(pid)).has('big0.txt'));
+    e.doc.transact(() => files(e).set('after.txt', new Y.Text('b'.repeat(900_000)))); // fits only after the delete
+    await until(async () => (await t.ctx.services.sync.getProjectFiles(pid)).has('after.txt'));
+    assert.equal(e.ws.readyState, WebSocket.OPEN, 'neither edit closed the connection');
+    e.close();
+  } finally { await t.close(); }
+});
+
+test('a delete that only adds split and range overhead is refused with 1009: the stored state never passes the cap', { timeout: 20000 }, async () => {
+  const t = await boot({ realtime: { maxDocText: 12_000 } });
+  try {
+    const { pid, editor, name } = setupProject(t.ctx);
+    await t.ctx.services.sync.writeFile(pid, 't.txt', 'ab'.repeat(5_000)); // about 10 KB stored, 2 KB under the cap
+    const e = connectY(t.port, editor.token, name);
+    await e.synced;
+    const txt = files(e).get('t.txt');
+    assert.equal(txt.length, 10_000);
+    const code = closeCode(e.ws);
+    // Every other character: 5k delete ranges, each splitting an item. Frees about 5 KB and adds about 200 KB of overhead.
+    e.doc.transact(() => { for (let i = txt.length - 1; i >= 0; i -= 2) txt.delete(i, 1); });
+    assert.equal(await code, 1009);
+    assert.equal((await t.ctx.services.sync.getProjectFiles(pid)).get('t.txt').length, 10_000, 'the refused delete is not applied');
+  } finally { await t.close(); }
+});
+
+test('the file cap counts new keys only: re-adding a deleted key and overwriting a live one are allowed at the cap', async () => {
+  const t = await boot();
+  try {
+    const { name, editor } = setupProject(t.ctx);
+    const e = connectY(t.port, editor.token, name);
+    await e.synced;
+    e.doc.transact(() => { for (let i = 0; i < 2000; i++) files(e).set(`k${i}`, new Y.Text()); });
+    await until(async () => (await t.ctx.services.sync.getDoc(name)).getMap('files').size === 2000);
+    const closed = closeCode(e.ws);
+    e.doc.transact(() => files(e).delete('k0')); // 1999 keys
+    e.doc.transact(() => files(e).set('k0', new Y.Text('again'))); // a re-add: its origin is the deleted item, back to 2000
+    e.doc.transact(() => files(e).set('k1', new Y.Text('over'))); // an overwrite of a live key: still 2000
+    e.doc.transact(() => files(e).set('extra', new Y.Text())); // a new key: 2001, refused
+    assert.equal(await closed, 1009);
+    const m = (await t.ctx.services.sync.getDoc(name)).getMap('files');
+    assert.equal(m.size, 2000);
+    assert.equal(m.get('k0').toString(), 'again');
+    assert.equal(m.get('k1').toString(), 'over');
+    assert.ok(!m.has('extra'));
+  } finally { await t.close(); }
+});
+
+test('a file key that unlocks from a pending update counts against the file cap', async () => {
+  const t = await boot();
+  try {
+    const { name, editor } = setupProject(t.ctx);
+    const e = connectY(t.port, editor.token, name);
+    await e.synced;
+    e.doc.transact(() => { for (let i = 0; i < 1999; i++) files(e).set(`k${i}`, new Y.Text()); });
+    await until(async () => (await t.ctx.services.sync.getDoc(name)).getMap('files').size === 1999);
+    // src mirrors the server. Its second update follows the first from the same client, so sent first it stays pending.
+    const src = new Y.Doc();
+    Y.applyUpdate(src, Y.encodeStateAsUpdate(await t.ctx.services.sync.getDoc(name)));
+    const sent = []; src.on('update', (u) => sent.push(u));
+    src.transact(() => src.getMap('files').set('p1', new Y.Text()));
+    src.transact(() => src.getMap('files').set('p2', new Y.Text()));
+    const closed = closeCode(e.ws);
+    e.ws.send(rawUpdate(sent[1])); // pending: p2 fits (2000 keys)
+    e.ws.send(rawUpdate(sent[0])); // unlocks p2 and adds p1: 2001 keys, refused
+    assert.equal(await closed, 1009);
+    assert.equal((await t.ctx.services.sync.getDoc(name)).getMap('files').size, 1999);
+  } finally { await t.close(); }
+});
+
+test('edits that fit are accepted even when the size bound alone would refuse them: the exact size decides', { timeout: 20000 }, async () => {
+  const CAP = 3_000_000;
+  const t = await boot({ realtime: { maxDocText: CAP } });
+  try {
+    const { pid, editor, name } = setupProject(t.ctx);
+    const svc = t.ctx.services.sync;
+    await svc.writeFile(pid, 'base.txt', 'x'.repeat(2_990_000));
+    const e = connectY(t.port, editor.token, name);
+    await e.synced;
+    const stored = async () => Y.encodeStateAsUpdate(await svc.getDoc(name)).byteLength;
+    const before = await stored();
+    const headroom = CAP - before; // about 10 KB
+    // Each small key adds about 60 bytes but is charged about 220 (two structs): 60 of them fit, their bounds do not.
+    const sent = []; e.doc.on('update', (u, origin) => { if (origin !== 'remote') sent.push(u); });
+    const closed = closeCode(e.ws);
+    for (let i = 0; i < 60; i++) e.doc.transact(() => files(e).set(`n${i}`, new Y.Text('y')));
+    await until(async () => (await svc.getDoc(name)).getMap('files').has('n59'));
+    const bound = sent.reduce((n, u) => n + growthOf(u, Y.decodeUpdate(u)), 0);
+    const real = await stored() - before;
+    assert.ok(bound > headroom && real <= headroom, `bound ${bound}, real ${real}, headroom ${headroom}`);
+    assert.equal(e.ws.readyState, WebSocket.OPEN);
+    e.doc.transact(() => files(e).set('too-big', new Y.Text('z'.repeat(headroom + 1000))));
+    assert.equal(await closed, 1009);
+    assert.ok(await stored() <= CAP);
+  } finally { await t.close(); }
+});
+
+test('a keystroke in a 44 MB project at the file cap is relayed with p95 under 20 ms', { timeout: 60000 }, async () => {
+  const t = await boot();
+  try {
+    const { pid, owner, editor, name } = setupProject(t.ctx);
+    const svc = t.ctx.services.sync;
+    const chunk = 'a'.repeat(22_000);
+    for (let i = 0; i < 2000; i++) await svc.writeFile(pid, `f${i}.txt`, chunk);
+    const e = connectY(t.port, editor.token, name);
+    const o = connectY(t.port, owner.token, name);
+    await Promise.all([e.synced, o.synced]);
+    let next = null;
+    o.ws.on('message', (d, isBinary) => { if (isBinary && d[0] === 0 && next) { const r = next; next = null; r(); } });
+    const txt = files(e).get('f0.txt');
+    const lat = [];
+    for (let i = 0; i < 60; i++) {
+      const got = new Promise((r) => { next = r; });
+      const t0 = performance.now();
+      e.doc.transact(() => txt.insert(1 + i, 'x'));
+      await got;
+      lat.push(performance.now() - t0);
+    }
+    lat.sort((a, b) => a - b);
+    const p95 = lat[Math.floor(0.95 * lat.length)];
+    assert.ok(p95 < 20, `p95 ${p95.toFixed(1)} ms`);
+    e.close(); o.close();
   } finally { await t.close(); }
 });
