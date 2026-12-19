@@ -25,79 +25,90 @@ api.registerStatusItem({
 
 export function mountExtensionsPanel(host, { extHost, isAdmin = false, openExtPanel, openCommandPalette, openModal, closeModal, toast }) {
   let query = '';
-  let filter = 'all'; // all | installed
+  const collapsed = new Set(); // section keys folded shut
+  const managing = new Set(); // extension ids with the gear row open
 
-  function render() {
-    const list = extHost.listCatalog().filter((e) => {
-      if (filter === 'installed' && !e.enabled) return false;
-      if (!query) return true;
-      const q = query.toLowerCase();
-      return e.name.toLowerCase().includes(q) || e.description.toLowerCase().includes(q) || e.category.toLowerCase().includes(q);
-    });
+  host.innerHTML = `
+    <div class="ext-mkt">
+      <div class="ext-mkt-top">
+        <div class="ext-search-row">
+          <input class="input ext-search" id="ext-q" placeholder="Search Extensions in Kiln" aria-label="Search Extensions in Kiln" autocomplete="off" spellcheck="false">
+          <button class="icon-btn" data-ext-act="palette" title="Show Commands" aria-label="Show Commands">${icon('terminal', 14)}</button>
+        </div>
+        ${isAdmin ? `<button class="btn primary block" data-ext-act="new-custom">${icon('plus', 14)} Build Custom Extension (Sandboxed)</button>` : '<div class="ext-note">Custom extension uploads require Admin+ role.</div>'}
+      </div>
+      <div class="ext-mkt-list" id="ext-list"></div>
+    </div>`;
+  const list = host.querySelector('#ext-list');
+
+  // Sections: INSTALLED = enabled custom extensions, BUILT-IN = Kiln's own, RECOMMENDED = custom ones not enabled yet.
+  const SECTIONS = [['installed', 'Installed'], ['builtin', 'Built-in'], ['recommended', 'Recommended']];
+
+  function item(e, panelsByExt) {
+    const panelId = panelsByExt.get(e.id);
+    const perms = e.permissions?.length ? ` · ${e.permissions.map((pm) => esc(pm)).join(', ')}` : '';
+    const approve = e.enabled && e.needsApproval
+      ? `<button class="btn primary sm" data-approve="${esc(e.id)}" title="An Admin added this code. It runs in your browser only after you allow it.">Allow to run</button>` : '';
+    const main = !e.enabled
+      ? `<button class="btn primary sm" data-toggle="${esc(e.id)}" data-on="1">${e.builtin ? 'Enable' : 'Install'}</button>` : '';
+    const manage = managing.has(e.id) ? `<div class="ext-manage">
+        ${e.enabled ? `<button class="btn ghost sm" data-toggle="${esc(e.id)}" data-on="0">Disable</button>` : ''}
+        ${e.enabled && panelId ? `<button class="btn ghost sm" data-open-panel="${esc(panelId)}">Open</button>` : ''}
+        ${!e.builtin ? `<button class="btn ghost sm" data-remove="${esc(e.id)}">Remove</button>` : ''}
+      </div>` : '';
+    return `<div class="ext-item ${e.enabled ? 'is-on' : ''}">
+      <span class="ext-ico">${icon(e.icon || 'puzzle', 22)}</span>
+      <div class="ext-body">
+        <div class="ext-line1"><span class="ext-name">${esc(e.name)}</span><span class="ext-ver">v${esc(e.version)}</span></div>
+        <div class="ext-desc">${esc(e.description)}</div>
+        <div class="ext-line3"><span class="ext-pub">${esc(e.publisher)}${perms}</span></div>
+        <div class="ext-acts">${main}${approve}<button class="icon-btn ext-gear" data-manage="${esc(e.id)}" aria-expanded="${managing.has(e.id)}" title="Manage ${esc(e.name)}" aria-label="Manage ${esc(e.name)}">${icon('settings', 14)}</button></div>
+        ${e.enabled && e.needsApproval ? '<div class="ext-note">Not running. An Admin added this custom code; allow it only if you trust it.</div>' : ''}
+        ${manage}
+      </div>
+    </div>`;
+  }
+
+  function renderList() {
+    const q = query.trim().toLowerCase();
+    const all = extHost.listCatalog().filter((e) => !q || [e.name, e.description, e.category, e.publisher].some((v) => String(v ?? '').toLowerCase().includes(q)));
+    const groups = { installed: all.filter((e) => e.enabled && !e.builtin), builtin: all.filter((e) => e.builtin), recommended: all.filter((e) => !e.enabled && !e.builtin) };
     const panelsByExt = new Map();
     for (const p of extHost.listPanels()) panelsByExt.set(p.extId, p.id);
-
-    host.innerHTML = `
-      <div class="ext-mkt">
-        <div class="ext-mkt-top">
-          <input class="input ext-search" id="ext-q" placeholder="Search extensions…" value="${esc(query)}" aria-label="Search extensions">
-          <div class="ext-mkt-bar">
-            <div class="seg">
-              <button data-f="all" class="${filter === 'all' ? 'on' : ''}">Marketplace</button>
-              <button data-f="installed" class="${filter === 'installed' ? 'on' : ''}">Installed</button>
-            </div>
-            <button class="btn ghost sm" data-ext-act="palette" title="Command Palette (⌘⇧P)">${icon('terminal', 13)} Commands</button>
-          </div>
-          ${isAdmin ? `<button class="btn primary sm block" data-ext-act="new-custom">${icon('plus', 13)} Build Custom Extension (Sandboxed)</button>` : `<div class="ext-card-pub" style="padding:2px 2px 0">Custom extension uploads require Admin+ role.</div>`}
-        </div>
-        <div class="ext-mkt-list">
-          ${list.map((e) => {
-            const panelId = panelsByExt.get(e.id);
-            return `<div class="ext-card ${e.enabled ? 'is-on' : ''}">
-              <div class="ext-card-head">
-                <span class="ext-ico">${icon(e.icon || 'puzzle', 16)}</span>
-                <div class="ext-card-meta">
-                  <div class="ext-card-title">${esc(e.name)} <span class="ext-ver">v${esc(e.version)}</span></div>
-                  <div class="ext-card-pub">${esc(e.publisher)} · ${esc(e.category)}</div>
-                </div>
-              </div>
-              <p class="ext-card-desc">${esc(e.description)}</p>${e.enabled && e.needsApproval ? `<p class="ext-card-pub">Not running. An Admin added this custom code; allow it only if you trust it.</p>` : ''}${e.permissions?.length ? `<div style="display:flex;flex-wrap:wrap;gap:4px">${e.permissions.map((pm) => `<span class="ext-badge" style="background:var(--bg-3);padding:1px 5px;border-radius:4px">${esc(pm)}</span>`).join('')}</div>` : ''}
-              <div class="ext-card-acts">
-                ${e.enabled
-                  ? `<button class="btn ghost sm" data-toggle="${esc(e.id)}" data-on="0">Disable</button>`
-                  : `<button class="btn primary sm" data-toggle="${esc(e.id)}" data-on="1">Install</button>`}
-                ${e.enabled && panelId ? `<button class="btn ghost sm" data-open-panel="${esc(panelId)}">Open</button>` : ''}
-                ${e.enabled && e.needsApproval ? `<button class="btn primary sm" data-approve="${esc(e.id)}" title="An Admin added this code. It runs in your browser only after you allow it.">Allow to run</button>` : ''}
-                ${!e.builtin ? `<button class="btn ghost sm" data-remove="${esc(e.id)}">Remove</button>` : ''}
-              </div>
-            </div>`;
-          }).join('') || '<div class="ext-empty">No extensions match your search.</div>'}
-        </div>
-      </div>`;
-
-    const qEl = host.querySelector('#ext-q');
-    qEl?.addEventListener('input', (ev) => { query = ev.target.value; render(); });
-    host.querySelectorAll('[data-f]').forEach((b) => b.addEventListener('click', () => { filter = b.dataset.f; render(); }));
-    host.querySelector('[data-ext-act=palette]')?.addEventListener('click', () => openCommandPalette?.());
-    host.querySelector('[data-ext-act=new-custom]')?.addEventListener('click', () => showCustomModal());
-    host.querySelectorAll('[data-toggle]').forEach((b) => b.addEventListener('click', () => {
-      if (b.dataset.on === '1') { extHost.enable(b.dataset.toggle); toast?.('Extension installed & activated'); }
-      else { extHost.disable(b.dataset.toggle); toast?.('Extension disabled'); }
-    }));
-    host.querySelectorAll('[data-open-panel]').forEach((b) => b.addEventListener('click', () => openExtPanel?.(b.dataset.openPanel)));
-    host.querySelectorAll('[data-approve]').forEach((b) => b.addEventListener('click', () => {
-      if (extHost.approve(b.dataset.approve)) toast?.('Extension allowed and running');
-      render();
-    }));
-    host.querySelectorAll('[data-remove]').forEach((b) => b.addEventListener('click', async () => {
-      try {
-        await extHost.uninstallCustom(b.dataset.remove);
-        toast?.('Custom extension removed');
-      } catch (err) {
-        toast?.(err.message || 'Failed to remove extension', 'triangle-alert');
-      }
-    }));
+    const html = SECTIONS.map(([key, label]) => {
+      const items = groups[key];
+      if (!items.length && (q || key === 'recommended')) return '';
+      const open = !collapsed.has(key);
+      return `<section class="ext-sec">
+        <button class="ext-sec-h" data-sec="${key}" aria-expanded="${open}">${icon(open ? 'chevron-down' : 'chevron-right', 14)}<span>${label}</span><span class="badge">${items.length}</span></button>
+        ${open ? (items.map((e) => item(e, panelsByExt)).join('') || '<div class="ext-empty">None</div>') : ''}
+      </section>`;
+    }).join('');
+    list.innerHTML = html || '<div class="ext-empty">No extensions match your search.</div>';
   }
+
+  // Delegated once: the list is redrawn on every change, the search box keeps its focus.
+  list.addEventListener('click', (ev) => {
+    const t = (sel) => ev.target.closest(sel)?.dataset;
+    const sec = t('[data-sec]'), man = t('[data-manage]'), tog = t('[data-toggle]'), pan = t('[data-open-panel]');
+    const appr = t('[data-approve]'), rm = t('[data-remove]');
+    if (sec) { collapsed.has(sec.sec) ? collapsed.delete(sec.sec) : collapsed.add(sec.sec); renderList(); }
+    else if (man) { managing.has(man.manage) ? managing.delete(man.manage) : managing.add(man.manage); renderList(); }
+    else if (tog) {
+      if (tog.on === '1') { extHost.enable(tog.toggle); toast?.('Extension installed & activated'); }
+      else { extHost.disable(tog.toggle); toast?.('Extension disabled'); }
+    }
+    else if (pan) openExtPanel?.(pan.openPanel);
+    else if (appr) { if (extHost.approve(appr.approve)) toast?.('Extension allowed and running'); renderList(); }
+    else if (rm) {
+      extHost.uninstallCustom(rm.remove)
+        .then(() => toast?.('Custom extension removed'))
+        .catch((err) => toast?.(err.message || 'Failed to remove extension', 'triangle-alert'));
+    }
+  });
+  host.querySelector('#ext-q').addEventListener('input', (ev) => { query = ev.target.value; renderList(); });
+  host.querySelector('[data-ext-act=palette]')?.addEventListener('click', () => openCommandPalette?.());
+  host.querySelector('[data-ext-act=new-custom]')?.addEventListener('click', () => showCustomModal());
 
   function showCustomModal() {
     openModal?.(`
@@ -129,7 +140,7 @@ export function mountExtensionsPanel(host, { extHost, isAdmin = false, openExtPa
     });
   }
 
-  const off = extHost.subscribe(render);
-  render();
+  const off = extHost.subscribe(renderList);
+  renderList();
   return { dispose: off };
 }

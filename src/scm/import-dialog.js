@@ -22,7 +22,7 @@ export function openImportDialog({ api, toast, onCreated }) {
   let closed = false, want = null;
 
   const root = document.createElement('div');
-  root.className = 'scrim';
+  root.className = 'scrim scm-imp-scrim';
   root.innerHTML = `<div class="dialog wide scm-dialog" role="dialog" aria-modal="true" aria-labelledby="scm-imp-title">
     <div class="dlg-h"><h2 class="title" id="scm-imp-title" tabindex="-1" data-focus="dlg">Import from GitHub</h2><button class="icon-btn" type="button" data-act="imp-close" data-focus="close" aria-label="Close">${icon('x')}</button></div>
     <div class="dlg-b"></div>

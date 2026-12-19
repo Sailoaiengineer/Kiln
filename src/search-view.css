@@ -1,0 +1,44 @@
+/* Search side bar view (renderSearch in main.js). Sits in the 260px primary side bar. */
+#view-search { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.sv-head { height: 35px; padding: 0 4px 0 12px; border-bottom: 0; }
+.sv-title { font-size: 11px; color: var(--text); text-transform: uppercase; letter-spacing: 0; }
+.sv-head .icon-btn { width: 22px; height: 22px; }
+.sv { display: grid; gap: 4px; padding: 0 8px 6px; min-height: 0; }
+.sv-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.sv-row > .icon-btn { width: 22px; height: 22px; flex: none; }
+.sv-box { flex: 1; min-width: 0; height: 26px; display: flex; align-items: center; gap: 2px; padding-right: 2px; background: var(--bg-input); border: 1px solid transparent; border-radius: var(--r-sm); }
+.sv-box:focus-within { border-color: var(--accent); }
+.sv-in { flex: 1; min-width: 0; height: 100%; padding: 0 6px; background: transparent; border: 0; outline: 0; color: var(--text); font: 13px var(--font); }
+.sv-in::placeholder { color: var(--text-3); }
+.sv-opts { display: flex; gap: 2px; flex: none; }
+.sv-tg { width: 20px; height: 20px; display: inline-grid; place-items: center; border-radius: 3px; border: 1px solid transparent; color: var(--text-2); }
+.sv-tg:hover { background: var(--bg-elev); color: var(--text); }
+.sv-tg[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
+.sv-rep .sv-box { padding-right: 2px; }
+.sv-rep .sv-box .icon-btn { width: 22px; height: 22px; flex: none; }
+.sv-rep .sv-box .icon-btn:disabled { opacity: .4; }
+.sv-det { display: grid; gap: 4px; }
+.sv-det[hidden], .sv-rep[hidden] { display: none; }
+.sv-det .input { height: 26px; font-size: 12px; background: var(--bg-input); }
+.sv-lbl { font-size: 11px; color: var(--text-2); }
+.sv-sum { min-height: 16px; padding: 2px 2px 0; font-size: 11px; color: var(--text-2); }
+.sv-sum.sv-err { color: var(--danger); white-space: normal; }
+.sv-res { min-height: 0; overflow: auto; padding-bottom: 12px; }
+.sv-res .empty { padding: 20px 12px; font-size: 12px; }
+.sv-file { display: block; }
+.sv-frow { display: flex; align-items: center; gap: 4px; width: 100%; height: 22px; padding: 0 8px 0 2px; text-align: left; color: var(--text); white-space: nowrap; min-width: 0; }
+.sv-frow:hover { background: var(--bg-elev); }
+.sv-frow .ic.sv-caret { color: var(--text-2); flex: none; }
+.sv-frow .fi { flex: none; }
+.sv-name { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
+.sv-dir { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font-size: 12px; }
+.sv-count { flex: none; height: 16px; min-width: 18px; padding: 0 5px; font-size: 11px; justify-content: center; background: var(--bg-elev); border-color: transparent; }
+.sv-matches { display: block; }
+.sv-m { display: flex; align-items: center; gap: 6px; width: 100%; height: 22px; padding: 0 8px 0 22px; text-align: left; color: var(--text-2); min-width: 0; }
+.sv-m:hover { background: var(--bg-elev); color: var(--text); }
+.sv-m:focus-visible { outline-offset: -1px; }
+.sv-ln { flex: none; width: 24px; text-align: right; font: 11px var(--mono); color: var(--text-3); }
+.sv-txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; font: 12px var(--mono); }
+.sv-hit { background: rgba(234, 92, 0, 0.33); color: var(--text); border-radius: 2px; }
+.sv-m .sv-hit { color: var(--text); }
+.sv-chev-sp { width: 22px; flex: none; }

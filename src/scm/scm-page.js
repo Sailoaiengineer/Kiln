@@ -1,5 +1,6 @@
 import './scm.css';
 import { icon } from '../icons.js';
+import { languageForPath } from '../languages/registry.js';
 import {
   esc, hasRole, statusBadge, sortChanges, summarize, langOf, commitMessageError, branchError,
   repoKey, filterRepos, mergeRepos, shortSha, countOf, plural, reconcileSelection,
@@ -15,10 +16,12 @@ const loadMonaco = () => (monacoP ??= Promise.all([import('../editor.js'), impor
 // Shared by every diff and never disposed: the TS worker may still read a model that is being disposed (see editor.js).
 let diffModels = null;
 
-const page = (inner) => `<div class="page"><div class="page-in scm-narrow">${inner}</div></div>`;
-const pageHead = (sub = '') => `<div class="page-head"><div><h1 class="display">Source control</h1>${sub ? `<p>${sub}</p>` : ''}</div></div>`;
+const page = (inner) => `<div class="scm-view">${inner}</div>`;
+// Side bar title row, like VS Code's SCM view title (the sidebar CSS uppercases it).
+const sbHead = (actions = '') => `<div class="panel-head scm-sb-head"><span class="scm-sb-title">Source Control</span><span class="grow"></span>${actions}</div>`;
+const fileIcon = (path) => { const l = languageForPath(path); return icon(l.icon, 14, `fi ${l.color}`); };
 
-// Mounts the Source control page into `host`. Returns dispose(), which tears down the diff editor, realtime and listeners.
+// Mounts the Source control page into `host` (the side bar). Returns dispose(), which tears down the diff editor, realtime and listeners.
 export function renderScmPage(host, { projectId, role, api, toast, openFile, onRealtime }) {
   const { get, put, post, del } = api;
   const canLink = hasRole(role, 'Admin');
@@ -27,7 +30,7 @@ export function renderScmPage(host, { projectId, role, api, toast, openFile, onR
     view: 'loading', // loading | error | connect | repos | linked
     error: '', // shown inline on the connect form and the error view
     login: '', oauth: false,
-    link: null, changes: [], selected: new Set(), known: new Set(),
+    link: null, changes: [], selected: new Set(), known: new Set(), secOpen: true,
     focus: null, // path open in the diff column
     diffPath: null, diffBusy: false,
     conflicts: [], message: '',
@@ -65,38 +68,48 @@ export function renderScmPage(host, { projectId, role, api, toast, openFile, onR
   }
 
   const VIEWS = {
-    loading: () => page(`${pageHead()}<div class="caption faint" role="status">Loading source control…</div>`),
-    error: () => page(`${pageHead()}<div class="card empty scm-error">${icon('cloud-off', 28)}<div class="title">Source control did not load</div><div class="muted">${esc(S.error)}</div><div><button class="btn ghost" type="button" data-act="retry" data-focus="retry">Try again</button></div></div>`),
+    loading: () => page(`${sbHead()}<div class="scm-status" role="status">Loading source control…</div>`),
+    error: () => page(`${sbHead(refreshBtn())}<div class="scm-welcome scm-error">${icon('cloud-off', 24)}<div class="title">Source control did not load</div><div class="muted">${esc(S.error)}</div><div><button class="btn ghost block" type="button" data-act="retry" data-focus="retry">Try again</button></div></div>`),
     connect: connectHtml,
     repos: reposHtml,
     linked: linkedHtml,
   };
 
+  const refreshBtn = () => `<button class="icon-btn" type="button" data-act="refresh" data-focus="refresh" aria-label="Refresh source control" title="Refresh" ${S.busy ? 'disabled' : ''}>${icon('refresh', 14)}</button>`;
+  const menuHtml = () => `<div class="scm-menu-wrap">
+          <button class="icon-btn" type="button" data-act="menu" data-focus="menu" aria-haspopup="menu" aria-expanded="${S.menu}" aria-label="More source control actions" title="More Actions..." ${S.busy ? 'disabled' : ''}>${icon('ellipsis', 14)}</button>
+          ${S.menu ? `<div class="pop menu scm-menu" role="menu" aria-label="Source control actions">
+            ${canLinkAdminOnly()}
+            <button type="button" role="menuitem" data-act="disconnect" data-focus="disconnect" ${S.busy ? 'disabled' : ''}>${icon('user-minus', 14)} Disconnect GitHub account</button>
+          </div>` : ''}
+        </div>`;
+
   function connectHtml() {
-    return page(`${pageHead('Sync this project with a GitHub repository.')}
-      <div class="card scm-card">
-        <div class="scm-card-h">${icon('github', 20)}<h2 class="title">Connect GitHub</h2></div>
-        <p>Kiln reads and commits through your GitHub account. Use a fine-grained personal access token that can reach only the repositories you choose.</p>
+    return page(`${sbHead(refreshBtn())}
+      <div class="scm-welcome">
+        <p class="scm-lead">Sync this project with a GitHub repository.</p>
+        <p class="scm-hint">Kiln reads and commits through your GitHub account. Use a fine-grained personal access token that can reach only the repositories you choose.</p>
         <ol class="scm-steps">
           <li>Open <a href="${TOKEN_PAGE}" target="_blank" rel="noopener">GitHub's token page</a> and choose the repositories.</li>
           <li>Under repository permissions, set Contents to Read and write.</li>
           <li>Paste the token below.</li>
         </ol>
-        ${S.oauth ? `<button class="btn ghost lg block" type="button" data-act="oauth" data-focus="oauth" ${S.busy ? 'disabled' : ''}>${icon('github', 16)} Connect with GitHub</button><div class="scm-or">or use a token</div>` : ''}
+        ${S.oauth ? `<button class="btn primary block" type="button" data-act="oauth" data-focus="oauth" ${S.busy ? 'disabled' : ''}>${icon('github', 14)} Connect with GitHub</button><div class="scm-or">or use a token</div>` : ''}
         <form class="scm-form" data-form="connect">
           <label class="field"><span>Personal access token</span><input class="input mono" type="password" name="token" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-describedby="scm-tok-help" data-focus="token"></label>
           <div class="scm-hint" id="scm-tok-help">Encrypted on the server. Kiln never shows it again.</div>
           <div class="scm-err" role="alert">${esc(S.error)}</div>
-          <div><button class="btn primary lg" type="submit" data-focus="connect" ${S.busy ? 'disabled' : ''}>${icon('key-round', 15)} Connect</button></div>
+          <button class="btn primary block" type="submit" data-focus="connect" ${S.busy ? 'disabled' : ''}>${icon('key-round', 14)} Connect</button>
         </form>
       </div>`);
   }
 
+  const accountRow = () => `<div class="scm-account">${icon('github', 14)}<span>Connected as <b>${esc(S.login || 'GitHub account')}</b></span><button class="btn ghost" type="button" data-act="disconnect" data-focus="disconnect" ${S.busy ? 'disabled' : ''}>Disconnect</button></div>`;
+
   function reposHtml() {
-    const account = `<div class="scm-account">${icon('github', 14)}<span>Connected as <b>${esc(S.login || 'GitHub account')}</b></span><button class="btn ghost" type="button" data-act="disconnect" data-focus="disconnect" ${S.busy ? 'disabled' : ''}>Disconnect</button></div>`;
     if (!canLink) {
       const names = (S.admins ?? []).map((m) => esc(m.name)).join(', ') || 'a project owner or admin';
-      return page(`${pageHead('Link this project to a GitHub repository.')}<div class="card scm-card">${account}<div class="scm-note">${icon('lock', 15)}<span>Only owners and admins can link a repository. Ask ${names}.</span></div></div>`);
+      return page(`${sbHead(refreshBtn())}<div class="scm-welcome">${accountRow()}<div class="scm-note">${icon('lock', 14)}<span>Only owners and admins can link a repository. Ask ${names}.</span></div></div>`);
     }
     const repos = S.repos ?? [];
     const shown = filterRepos(repos, S.q);
@@ -105,27 +118,23 @@ export function renderScmPage(host, { projectId, role, api, toast, openFile, onR
       : !S.repos ? '<div class="scm-repos-empty">Loading repositories…</div>'
       : shown.length ? shown.map((r) => {
         const key = repoKey(r);
-        return `<button class="scm-repo" type="button" data-act="pick" data-key="${esc(key)}" data-focus="r:${esc(key)}" aria-pressed="${S.picked === key}" ${S.busy ? 'disabled' : ''}>${icon('folder', 14, 'faint')}<span class="nm mono">${esc(key)}</span>${r.private ? '<span class="badge">Private</span>' : ''}<span class="faint">${esc(r.defaultBranch || '')}</span></button>`;
+        return `<button class="scm-repo" type="button" data-act="pick" data-key="${esc(key)}" data-focus="r:${esc(key)}" aria-pressed="${S.picked === key}" ${S.busy ? 'disabled' : ''}>${icon('folder', 14, 'faint')}<span class="nm mono">${esc(key)}</span>${r.private ? '<span class="badge">Private</span>' : ''}</button>`;
       }).join('')
       : `<div class="scm-repos-empty">${S.q ? `No loaded repositories match “${esc(S.q)}”. Load more to search further.` : 'No repositories on this account.'}</div>`;
     const more = `<div class="scm-more"><span class="scm-hint">${plural(repos.length, 'repository', 'repositories')} loaded${S.repoMore ? ', more available' : ''}</span>${S.repoMore ? `<button class="btn ghost" type="button" data-act="more" data-focus="more" ${S.busy ? 'disabled' : ''}>Load more</button>` : ''}</div>`;
     const berr = S.picked ? branchError(S.branch) : '';
     const hint = !S.picked ? '<div class="scm-hint" id="scm-br-hint">Pick a repository to link it.</div>' : `<div class="${berr ? 'scm-err' : 'scm-hint'}" id="scm-br-hint" role="status">${esc(berr)}</div>`;
-    return page(`${pageHead('Link this project to a GitHub repository. Files in Kiln and the repo stay in step.')}
-      <div class="card scm-card">
-        ${account}
-        <h2 class="title">Choose a repository</h2>
+    return page(`${sbHead(refreshBtn())}
+      <div class="scm-welcome">
+        ${accountRow()}
+        <p class="scm-hint">Link this project to a GitHub repository. Files in Kiln and the repo stay in step.</p>
         <label class="field"><span>Search loaded repositories</span><input class="input" type="search" name="q" value="${esc(S.q)}" placeholder="owner/name" autocomplete="off" spellcheck="false" data-field="q" data-focus="q"></label>
         <div class="scm-repos" role="group" aria-label="Repositories">${list}</div>
         ${more}
-        <div class="scm-warn" role="note">${icon('triangle-alert', 15)}<span>Linking imports the repository now. Files in Kiln with the same path are replaced by the repository's version. Files only in Kiln stay and show as added.</span></div>
-        <div class="scm-foot">
-          <div class="scm-foot-row">
-            <label class="field"><span>Branch</span><input class="input mono" name="branch" value="${esc(S.branch)}" autocomplete="off" spellcheck="false" aria-describedby="scm-br-hint" data-field="branch" data-focus="branch" ${S.busy ? 'disabled' : ''}></label>
-            <button class="btn primary lg" type="button" data-act="link" data-focus="link" ${!S.picked || berr || S.busy ? 'disabled' : ''}>${icon('link', 15)} Link repository</button>
-          </div>
-          ${hint}
-        </div>
+        <div class="scm-warn" role="note">${icon('triangle-alert', 14)}<span>Linking imports the repository now. Files in Kiln with the same path are replaced by the repository's version. Files only in Kiln stay and show as added.</span></div>
+        <label class="field"><span>Branch</span><input class="input mono" name="branch" value="${esc(S.branch)}" autocomplete="off" spellcheck="false" aria-describedby="scm-br-hint" data-field="branch" data-focus="branch" ${S.busy ? 'disabled' : ''}></label>
+        ${hint}
+        <button class="btn primary block" type="button" data-act="link" data-focus="link" ${!S.picked || berr || S.busy ? 'disabled' : ''}>${icon('link', 14)} Link repository</button>
       </div>`);
   }
 
@@ -133,30 +142,26 @@ export function renderScmPage(host, { projectId, role, api, toast, openFile, onR
     const L = S.link;
     const busy = S.busy ? 'disabled' : '';
     const focusChange = S.changes.find((c) => c.path === S.focus);
+    const count = S.changes.filter((c) => S.selected.has(c.path)).length;
     return `<div class="scm-wrap">
-      <header class="scm-head">
-        ${icon('git-branch', 16)}
+      ${sbHead(refreshBtn() + menuHtml())}
+      <div class="scm-repo-row">
+        ${icon('github', 14)}
         <span class="scm-head-title mono" title="${esc(`${L.owner}/${L.repo}`)}">${esc(L.owner)}/${esc(L.repo)}</span>
         <span class="badge" title="Branch">${esc(L.branch)}</span>
         <span class="badge" title="Last synced commit">${esc(shortSha(L.baseSha))}</span>
         <span class="grow"></span>
-        ${canWrite ? `<button class="btn ghost" type="button" data-act="pull" data-focus="pull" ${busy}>${icon('download', 14)} Pull</button>` : ''}
-        <div class="scm-menu-wrap">
-          <button class="icon-btn" type="button" data-act="menu" data-focus="menu" aria-haspopup="menu" aria-expanded="${S.menu}" aria-label="More source control actions" title="More" ${busy}>${icon('ellipsis', 15)}</button>
-          ${S.menu ? `<div class="pop menu scm-menu" role="menu" aria-label="Source control actions">
-            ${canLinkAdminOnly()}
-            <button type="button" role="menuitem" data-act="disconnect" data-focus="disconnect" ${busy}>${icon('user-minus', 15)} Disconnect GitHub account</button>
-          </div>` : ''}
-        </div>
-      </header>
+        ${canWrite ? `<button class="btn ghost" type="button" data-act="pull" data-focus="pull" title="Pull from GitHub" ${busy}>${icon('download', 14)} Pull</button>` : ''}
+      </div>
       ${S.confirmUnlink ? `<div class="scm-confirm" role="group" aria-label="Confirm unlink">
         <p>Unlink ${esc(L.owner)}/${esc(L.repo)}? Files stay in Kiln. GitHub is not changed.</p>
         <button class="btn ghost" type="button" data-act="unlink-cancel" data-focus="unlink-cancel" ${busy}>Cancel</button>
         <button class="btn danger" type="button" data-act="unlink" data-focus="unlink" ${busy}>Unlink</button>
       </div>` : ''}
-      <div class="scm">
-        <aside class="scm-side" aria-label="Changes">${sideHtml()}</aside>
-        <section class="scm-main" aria-label="Diff">
+      <div class="scm-scroll">
+        ${canWrite ? commitHtml(count) : `<div class="scm-commit"><div class="scm-note">${icon('lock', 14)}<span>Viewers can read changes and diffs. Editors can pull and commit.</span></div></div>`}
+        ${changesHtml()}
+        <section class="scm-main" aria-label="Diff" ${focusChange || S.diffBusy ? '' : 'hidden'}>
           ${focusChange ? diffBarHtml(focusChange) : ''}
           ${S.diffPath ? '' : placeholderHtml()}
           <div class="scm-diff-slot" data-slot="diff" ${S.diffPath ? '' : 'hidden'}></div>
@@ -166,13 +171,13 @@ export function renderScmPage(host, { projectId, role, api, toast, openFile, onR
   }
 
   function canLinkAdminOnly() {
-    return canLink ? `<button type="button" role="menuitem" data-act="unlink-ask" data-focus="unlink-ask" ${S.busy ? 'disabled' : ''}>${icon('link', 15)} Unlink repository</button>` : '';
+    return canLink ? `<button type="button" role="menuitem" data-act="unlink-ask" data-focus="unlink-ask" ${S.busy ? 'disabled' : ''}>${icon('link', 14)} Unlink repository</button>` : '';
   }
 
   function placeholderHtml() {
-    if (S.diffBusy) return '<div class="empty" role="status">Loading diff…</div>';
-    if (!S.focus) return `<div class="empty">${icon('git-compare', 28)}<div class="title">Pick a file to compare</div><div class="muted">Left is GitHub's version at the last sync. Right is what Kiln has now.</div></div>`;
-    return `<div class="empty">${icon('git-compare', 28)}<div class="title">This diff did not load</div><div class="muted">Pick the file again to retry.</div></div>`;
+    if (S.diffBusy) return '<div class="scm-status" role="status">Loading diff…</div>';
+    if (!S.focus) return '';
+    return '<div class="scm-status">This diff did not load. Open the file again to retry.</div>';
   }
 
   function diffBarHtml(c) {
@@ -180,12 +185,12 @@ export function renderScmPage(host, { projectId, role, api, toast, openFile, onR
     return `<div class="scm-diffbar">
       <span class="st ${b.cls}" aria-hidden="true">${b.letter}</span><span class="sr">${b.label}</span>
       <span class="nm">${esc(c.path)}</span>
-      <span class="caption faint">Left: last sync · Right: Kiln now</span>
-      ${c.status !== 'deleted' ? `<button class="btn ghost" type="button" data-act="open" data-path="${esc(c.path)}" data-focus="open" ${S.busy ? 'disabled' : ''}>${icon('file-code', 14)} Open in editor</button>` : ''}
+      ${c.status !== 'deleted' ? `<button class="icon-btn" type="button" data-act="open" data-path="${esc(c.path)}" data-focus="open" aria-label="Open in editor" title="Open in editor" ${S.busy ? 'disabled' : ''}>${icon('file-code', 14)}</button>` : ''}
     </div>`;
   }
 
-  function sideHtml() {
+  // Changes section: collapsible, with a count badge, one row per changed file.
+  function changesHtml() {
     const sum = summarize(S.changes);
     const count = S.changes.filter((c) => S.selected.has(c.path)).length;
     const allOn = S.changes.length > 0 && count === S.changes.length;
@@ -193,34 +198,41 @@ export function renderScmPage(host, { projectId, role, api, toast, openFile, onR
       const b = statusBadge(c.status);
       const on = S.focus === c.path;
       const p = esc(c.path);
-      return `<div class="scm-row ${on ? 'on' : ''}">
+      const slash = c.path.lastIndexOf('/');
+      return `<div class="scm-row ${on ? 'on' : ''}" title="${p}">
         <input type="checkbox" class="scm-box" data-act="toggle" data-path="${p}" data-focus="t:${p}" ${S.selected.has(c.path) ? 'checked' : ''} ${S.busy ? 'disabled' : ''} aria-label="Include ${p} in the commit">
         <button class="change ${on ? 'on' : ''}" type="button" data-act="diff" data-path="${p}" data-focus="d:${p}" ${on ? 'aria-current="true"' : ''} ${S.busy ? 'disabled' : ''}>
-          <span class="st ${b.cls}" aria-hidden="true">${b.letter}</span><span class="sr">${b.label}: </span><span class="nm mono">${p}</span>
-        </button></div>`;
+          ${fileIcon(c.path)}<span class="nm">${esc(c.path.slice(slash + 1))}</span>${slash > 0 ? `<span class="scm-dir">${esc(c.path.slice(0, slash))}</span>` : ''}
+        </button>
+        <span class="scm-row-acts">${c.status !== 'deleted' ? `<button class="icon-btn" type="button" data-act="open" data-path="${p}" data-focus="o:${p}" aria-label="Open ${p}" title="Open file" ${S.busy ? 'disabled' : ''}>${icon('file-code', 14)}</button>` : ''}</span>
+        <span class="st ${b.cls}" aria-hidden="true">${b.letter}</span><span class="sr">${b.label}</span>
+      </div>`;
     }).join('');
     const conflicts = S.conflicts.length ? `<div class="scm-conflicts" role="region" aria-label="Conflicts">
       <p>${plural(S.conflicts.length, 'file')} changed on both sides. Kiln kept both versions with conflict markers. Resolve them, then commit.</p>
-      ${S.conflicts.map((p) => `<div class="scm-conflict"><span class="nm" title="${esc(p)}">${esc(p)}</span><button class="btn ghost" type="button" data-act="open" data-path="${esc(p)}" data-focus="open-${esc(p)}" aria-label="Open ${esc(p)}" ${S.busy ? 'disabled' : ''}>${icon('file-code', 14)} Open file</button></div>`).join('')}
+      ${S.conflicts.map((p) => `<div class="scm-conflict"><span class="nm" title="${esc(p)}">${esc(p)}</span><button class="btn ghost" type="button" data-act="open" data-path="${esc(p)}" data-focus="open-${esc(p)}" aria-label="Open ${esc(p)}" ${S.busy ? 'disabled' : ''}>${icon('file-code', 14)} Open</button></div>`).join('')}
     </div>` : '';
-    const header = `<div class="scm-side-h">
-      <div class="scm-side-h-row"><h2 class="sec-title">CHANGES · ${S.changes.length}</h2></div>
-      <div class="scm-side-h-row">
-        <label class="scm-all"><input type="checkbox" class="scm-box" data-act="all" data-focus="all" ${allOn ? 'checked' : ''} ${S.changes.length && !S.busy ? '' : 'disabled'} aria-label="Include all changes in the commit"> Include all</label>
-        <span class="scm-hint">${sum.added} added · ${sum.modified} modified · ${sum.deleted} deleted</span>
-      </div></div>`;
-    const body = S.changes.length
-      ? `<div class="scm-list">${rows}</div>`
-      : `<div class="empty">${icon('git-commit-horizontal', 24)}<div class="title">No changes</div><div class="muted">Edits you make in Kiln show up here.</div></div>`;
-    return `${header}${body}${conflicts}${canWrite ? commitHtml(count) : `<div class="scm-commit"><div class="scm-note">${icon('lock', 15)}<span>Viewers can read changes and diffs. Editors can pull and commit.</span></div></div>`}`;
+    const body = !S.secOpen ? '' : S.changes.length
+      ? `<div class="scm-hint scm-sum">${sum.added} added · ${sum.modified} modified · ${sum.deleted} deleted</div><div class="scm-list">${rows}</div>`
+      : `<div class="scm-status">${icon('git-commit-horizontal', 20)}<div>No changes. Edits you make in Kiln show up here.</div></div>`;
+    return `<div class="scm-sec">
+      <div class="scm-sec-h">
+        <button class="scm-sec-tog" type="button" data-act="sec" data-focus="sec" aria-expanded="${S.secOpen}">${icon(S.secOpen ? 'chevron-down' : 'chevron-right', 14)}<span class="sec-title">Changes</span></button>
+        <span class="badge">${S.changes.length}</span>
+        <span class="grow"></span>
+        ${S.changes.length ? `<label class="scm-all" title="Include all changes in the commit"><input type="checkbox" class="scm-box" data-act="all" data-focus="all" ${allOn ? 'checked' : ''} ${S.busy ? 'disabled' : ''} aria-label="Include all changes in the commit"> All</label>` : ''}
+      </div>
+      ${body}${conflicts}
+    </div>`;
   }
 
   function commitHtml(count) {
     const st = commitState(count);
+    const branch = S.link?.branch ?? '';
     return `<form class="scm-commit" data-form="commit">
-      <label class="field"><span>Commit message</span><textarea class="input" name="message" rows="3" placeholder="Describe the change" aria-describedby="scm-msg-hint" data-field="message" data-focus="message" ${S.busy ? 'disabled' : ''}>${esc(S.message)}</textarea></label>
+      <textarea class="input scm-msg" name="message" rows="3" placeholder="Message (Ctrl+Enter to commit on '${esc(branch)}')" aria-label="Commit message" aria-describedby="scm-msg-hint" data-field="message" data-focus="message" ${S.busy ? 'disabled' : ''}>${esc(S.message)}</textarea>
       <div class="${st.err ? 'scm-err' : 'scm-hint'}" id="scm-msg-hint" role="status">${st.hint}</div>
-      <button class="btn primary lg block" type="submit" data-focus="commit" ${st.disabled ? 'disabled' : ''}>${icon('send', 15)} Commit and push${count ? ` (${count})` : ''}</button>
+      <button class="btn primary block" type="submit" data-focus="commit" title="Commit and push to GitHub" ${st.disabled ? 'disabled' : ''}>${icon('check', 14)} Commit${count ? ` (${count})` : ''}</button>
     </form>`;
   }
 
@@ -393,7 +405,7 @@ export function renderScmPage(host, { projectId, role, api, toast, openFile, onR
   // ---------- Diff ----------
   function ensureEditor(m) {
     ed ??= m.editor.createDiffEditor(diffHost, {
-      theme: 'kiln-dark', readOnly: true, originalEditable: false, renderSideBySide: true, automaticLayout: true,
+      theme: 'kiln-dark', readOnly: true, originalEditable: false, renderSideBySide: false, automaticLayout: true,
       minimap: { enabled: false }, fontFamily: "'JetBrains Mono', ui-monospace, monospace", fontSize: 12, lineHeight: 18,
       scrollBeyondLastLine: false,
     });
@@ -459,6 +471,8 @@ export function renderScmPage(host, { projectId, role, api, toast, openFile, onR
     'unlink-cancel': () => { S.confirmUnlink = false; want = 'menu'; render(); },
     unlink: () => unlink(),
     disconnect: () => disconnect(),
+    refresh: () => load(),
+    sec: () => { S.secOpen = !S.secOpen; want = 'sec'; render(); },
   };
 
   function onClick(e) {

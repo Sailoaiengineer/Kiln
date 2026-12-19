@@ -21,6 +21,8 @@ import './extensions/extensions.css';
 import { upsertJob, summarizeRuns } from './ai/runs-model.js';
 import { PROVIDERS, providerChoices, keyNeeded, modelLines } from './ai/model-catalog.js';
 import { renderScmPage } from './scm/scm-page.js';
+import { searchFiles, previewOf, replaceInText, changeSpan } from './search-model.js';
+import './search-view.css';
 import { openImportDialog } from './scm/import-dialog.js';
 import { mountHistory } from './history/panel.js';
 import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink, noteAccount, loadAccount, noticeHtml, clearNotice } from './account/email.js';
@@ -833,20 +835,120 @@ function renderHub() {
 // ---------- Search: across the open project's files ----------
 function renderSearch() {
   const host = $('#view-search'); if (!host || !P) return;
-  if ($('#sq', host)) return;
-  host.innerHTML = `<div class="panel-head"><span>SEARCH</span></div><div class="search-view">
-    <input class="input" id="sq" placeholder="Search" aria-label="Search files" autofocus>
-    <div id="sres" class="search-results"></div></div>`;
-  const run = () => {
-    const q = $('#sq').value.trim();
-    if (!q) { $('#sres').innerHTML = `<div class="empty">${icon('search', 24)}<div>Type to search all files.</div></div>`; return; }
-    const ql = q.toLowerCase();
-    const groups = [...filesMap(P.proj.doc).entries()].map(([p, yt]) => [p, yt.toString().split('\n').map((l, i) => [i + 1, l]).filter(([, l]) => l.toLowerCase().includes(ql))]).filter(([, h]) => h.length);
-    const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-    $('#sres').innerHTML = groups.length ? groups.map(([p, hits]) => `<div class="card" style="padding:8px"><div style="padding:4px 12px 6px;display:flex;gap:8px;align-items:center">${fileIcon(p)}<b style="font-weight:500">${esc(p)}</b><span class="badge">${hits.length}</span></div>${hits.slice(0, 6).map(([n, l]) => `<button class="result" data-act="goto" data-path="${esc(p)}" data-line="${n}"><span class="faint">${String(n).padStart(3)}  </span>${esc(l.trim()).replace(re, (m) => `<mark>${m}</mark>`)}</button>`).join('')}</div>`).join('')
-      : `<div class="empty">${icon('search-x', 24)}<div>No results for “${esc(q)}”.</div></div>`;
-  };
-  $('#sq').addEventListener('input', run); run();
+  if ($('.sv', host)) return;
+  const st = { q: '', rep: '', cs: false, ww: false, re: false, inc: '', exc: '', files: [], error: '', collapsed: new Set() };
+  const ROWS_MAX = 2000; // shortcut: rows past this are not drawn (counts stay exact), upgrade: virtual list
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  host.innerHTML = `<div class="panel-head sv-head"><span class="sv-title">Search</span><span class="grow"></span>
+    <button class="icon-btn" data-sv="refresh" title="Refresh" aria-label="Refresh search results">${icon('refresh', 14)}</button>
+    <button class="icon-btn" data-sv="clear" title="Clear Search Results" aria-label="Clear search results">${icon('clear-all', 14)}</button>
+    <button class="icon-btn" data-sv="collapse" title="Collapse All" aria-label="Collapse all results">${icon('collapse-all', 14)}</button>
+  </div>
+  <div class="sv">
+    <div class="sv-row">
+      <button class="icon-btn" data-sv="rep-toggle" aria-expanded="false" aria-controls="srep-row" title="Toggle Replace" aria-label="Toggle Replace">${icon('chevron-right', 14)}</button>
+      <div class="sv-box">
+        <input class="sv-in" id="sq" placeholder="Search" aria-label="Search" spellcheck="false" autocomplete="off">
+        <span class="sv-opts">
+          <button class="sv-tg" data-sv="cs" aria-pressed="false" title="Match Case (Alt+C)" aria-label="Match Case">${icon('case-sensitive', 14)}</button>
+          <button class="sv-tg" data-sv="ww" aria-pressed="false" title="Match Whole Word (Alt+W)" aria-label="Match Whole Word">${icon('whole-word', 14)}</button>
+          <button class="sv-tg" data-sv="re" aria-pressed="false" title="Use Regular Expression (Alt+R)" aria-label="Use Regular Expression">${icon('regex', 14)}</button>
+        </span>
+      </div>
+      <button class="icon-btn" data-sv="det-toggle" aria-expanded="false" aria-controls="sdet" title="Toggle Search Details" aria-label="Toggle Search Details">${icon('ellipsis', 14)}</button>
+    </div>
+    <div class="sv-row sv-rep" id="srep-row" hidden>
+      <span class="sv-chev-sp" aria-hidden="true"></span>
+      <div class="sv-box"><input class="sv-in" id="srep" placeholder="Replace" aria-label="Replace" spellcheck="false" autocomplete="off"><button class="icon-btn" data-sv="repall" title="Replace All" aria-label="Replace All">${icon('replace-all', 14)}</button></div>
+    </div>
+    <div class="sv-det" id="sdet" hidden>
+      <label class="sv-lbl" for="sinc">files to include</label><input class="input" id="sinc" placeholder="e.g. src, *.js" spellcheck="false" autocomplete="off">
+      <label class="sv-lbl" for="sexc">files to exclude</label><input class="input" id="sexc" placeholder="e.g. node_modules, *.min.js" spellcheck="false" autocomplete="off">
+    </div>
+    <div class="sv-sum" id="ssum" role="status"></div>
+  </div>
+  <div class="sv-res" id="sres"></div>`;
+  const $s = (s) => host.querySelector(s);
+  const opts = () => ({ matchCase: st.cs, wholeWord: st.ww, regex: st.re, include: st.inc, exclude: st.exc });
+  const entries = () => [...filesMap(P.proj.doc).entries()].map(([p, yt]) => [p, yt.toString()]);
+
+  function run() {
+    if (!P || !$s('#sres')) return;
+    const r = st.q ? searchFiles(entries(), st.q, opts()) : { files: [], error: '' };
+    st.files = r.files; st.error = r.error;
+    paint();
+  }
+
+  function paint() {
+    const sum = $s('#ssum'), res = $s('#sres');
+    if (!st.q) { sum.className = 'sv-sum'; sum.textContent = ''; res.innerHTML = `<div class="empty">${icon('search', 24)}<div>Type to search all files.</div></div>`; return; }
+    if (st.error) { sum.className = 'sv-sum sv-err'; sum.textContent = st.error; res.innerHTML = ''; return; }
+    sum.className = 'sv-sum';
+    if (!st.files.length) { sum.textContent = 'No results'; res.innerHTML = `<div class="empty">${icon('search-x', 24)}<div>No results for “${esc(st.q)}”.</div></div>`; return; }
+    const hits = st.files.reduce((n, f) => n + f.matches.length, 0);
+    sum.textContent = `${plural(hits, 'result')} in ${plural(st.files.length, 'file')}`;
+    let budget = ROWS_MAX;
+    res.innerHTML = st.files.map(({ path, matches }) => {
+      const open = !st.collapsed.has(path);
+      const slash = path.lastIndexOf('/');
+      let rows = '';
+      if (open) for (const m of matches) {
+        if (budget-- <= 0) break;
+        const p = previewOf(m.lineText, m.col, m.len);
+        rows += `<button class="sv-m" data-act="goto" data-path="${esc(path)}" data-line="${m.line}" data-col="${m.col}" title="Line ${m.line}"><span class="sv-ln">${m.line}</span><span class="sv-txt">${esc(p.pre)}<mark class="sv-hit">${esc(p.hit)}</mark>${esc(p.post)}</span></button>`;
+      }
+      return `<div class="sv-file"><button class="sv-frow" data-sv="file" data-path="${esc(path)}" aria-expanded="${open}">${icon(open ? 'chevron-down' : 'chevron-right', 14, 'sv-caret')}${fileIcon(path)}<span class="sv-name">${esc(path.slice(slash + 1))}</span><span class="sv-dir">${slash > 0 ? esc(path.slice(0, slash)) : ''}</span><span class="badge sv-count">${matches.length}</span></button><div class="sv-matches">${rows}</div></div>`;
+    }).join('');
+  }
+
+  function replaceAll() {
+    if (!canEdit()) return toast('Viewers can’t replace text', 'info');
+    if (!st.q) return;
+    const o = opts();
+    const r = searchFiles(entries(), st.q, o);
+    if (r.error || !r.files.length) return run();
+    const ms = filesMap(P.proj.doc);
+    P.proj.doc.transact(() => {
+      for (const { path } of r.files) {
+        const yt = ms.get(path);
+        if (!yt) continue;
+        const a = yt.toString(), b = replaceInText(a, st.q, o, st.rep);
+        if (a === b) continue;
+        const c = changeSpan(a, b);
+        yt.delete(c.start, c.del);
+        if (c.ins) yt.insert(c.start, c.ins);
+      }
+    });
+    const hits = r.files.reduce((n, f) => n + f.matches.length, 0);
+    toast(`Replaced ${plural(hits, 'match')} in ${plural(r.files.length, 'file')}`);
+    run();
+  }
+
+  let timer = 0;
+  const later = () => { clearTimeout(timer); timer = setTimeout(run, 150); };
+  const KEYS = { c: 'cs', w: 'ww', r: 're' };
+  $s('#sq').addEventListener('input', (e) => { st.q = e.target.value; later(); });
+  $s('#sq').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { clearTimeout(timer); run(); }
+    else if (e.altKey && KEYS[e.key.toLowerCase()]) { e.preventDefault(); $s(`[data-sv=${KEYS[e.key.toLowerCase()]}]`).click(); }
+  });
+  $s('#srep').addEventListener('input', (e) => { st.rep = e.target.value; });
+  $s('#sinc').addEventListener('input', (e) => { st.inc = e.target.value; later(); });
+  $s('#sexc').addEventListener('input', (e) => { st.exc = e.target.value; later(); });
+  host.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-sv]');
+    if (!b || !host.contains(b)) return;
+    const a = b.dataset.sv;
+    if (a === 'file') { const p = b.dataset.path; st.collapsed.has(p) ? st.collapsed.delete(p) : st.collapsed.add(p); paint(); }
+    else if (a === 'collapse') { st.collapsed = new Set(st.files.map((f) => f.path)); paint(); }
+    else if (a === 'refresh') run();
+    else if (a === 'clear') { st.q = ''; $s('#sq').value = ''; st.files = []; st.error = ''; paint(); }
+    else if (a === 'rep-toggle') { const row = $s('#srep-row'); row.hidden = !row.hidden; b.setAttribute('aria-expanded', String(!row.hidden)); b.innerHTML = icon(row.hidden ? 'chevron-right' : 'chevron-down', 14); if (!row.hidden) $s('#srep').focus(); }
+    else if (a === 'det-toggle') { const d = $s('#sdet'); d.hidden = !d.hidden; b.setAttribute('aria-expanded', String(!d.hidden)); }
+    else if (a === 'cs' || a === 'ww' || a === 're') { st[a] = !st[a]; b.setAttribute('aria-pressed', String(st[a])); run(); }
+    else if (a === 'repall') replaceAll();
+  });
+  $s('#sq').focus();
 }
 
 // ---------- Source control (GitHub sync) ----------
@@ -1200,7 +1302,7 @@ const A = {
   'file-history': (b) => { closeLayer(); if (P) ensureHistory().open(b.dataset.path); },
   'file-delete': (b) => { const p = b.dataset.path; closeLayer(); confirmDialog(`Delete ${p.split('/').pop()}?`, 'It is removed for everyone in the project.', 'Delete', () => { deleteFile(P.proj.doc, p); toast(`${p} deleted`); }); },
   file: (b) => openFile(b.dataset.path),
-  goto: async (b) => { await openFile(b.dataset.path); ed?.reveal(+b.dataset.line); },
+  goto: async (b) => { await openFile(b.dataset.path); ed?.reveal(+b.dataset.line, +b.dataset.col || 1); },
   'close-tab': (b) => closeTab(b.dataset.path),
   'run-toggle': () => ensureRunPanel().toggle(),
   'preview-open': () => openPreview(),
