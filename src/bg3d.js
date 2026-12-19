@@ -230,32 +230,17 @@ function createStage(host, { interactive = true, showGrid = true, fov = 38 } = {
   };
 }
 
+// Ambient background behind the editor (opt-in; main.js mounts it only when kiln.ambient3d is on).
+// Over code the canvas is grabbed with Alt or the middle button held; with no file open it takes drags directly.
 export function mountEditorBg3d(editorCol) {
   const stage = editorCol.querySelector('#bg3d');
   if (!stage) return null;
   const ctrl = createStage(stage, { interactive: true, showGrid: true });
   if (!ctrl) return null;
 
-  let mode = localStorage.getItem('kiln.bg3d') || 'ambient'; // 'ambient' | 'move' | 'off'
-  if (!['ambient', 'move', 'off'].includes(mode)) mode = 'ambient';
   let altHeld = false;
   let middleHeld = false;
-
-  const sync = () => {
-    const grab = mode === 'move' || (mode === 'ambient' && (altHeld || middleHeld));
-    editorCol.classList.toggle('bg3d-on', mode !== 'off');
-    editorCol.classList.toggle('bg3d-grab', grab);
-    stage.hidden = mode === 'off';
-    ctrl.setPaused(mode === 'off');
-    const btn = editorCol.querySelector('[data-act="bg3d-cycle"]');
-    if (btn) {
-      const lbl = mode === 'ambient' ? '3D BG: Ambient' : mode === 'move' ? '3D BG: Move 3D' : '3D BG: Off';
-      btn.textContent = lbl;
-      btn.classList.toggle('on', mode === 'move');
-      btn.setAttribute('aria-pressed', String(mode !== 'off'));
-    }
-  };
-
+  const sync = () => editorCol.classList.toggle('bg3d-grab', altHeld || middleHeld);
   const onKeyDown = (e) => {
     if (e.key === 'Alt' && !altHeld) { altHeld = true; sync(); }
   };
@@ -266,16 +251,10 @@ export function mountEditorBg3d(editorCol) {
     if (altHeld || middleHeld) { altHeld = false; middleHeld = false; sync(); }
   };
   const onMouseDown = (e) => {
-    if (e.button === 1 && mode === 'ambient') {
-      middleHeld = true;
-      sync();
-    }
+    if (e.button === 1) { middleHeld = true; sync(); }
   };
   const onMouseUp = (e) => {
-    if (e.button === 1 && middleHeld) {
-      middleHeld = false;
-      sync();
-    }
+    if (e.button === 1 && middleHeld) { middleHeld = false; sync(); }
   };
 
   window.addEventListener('keydown', onKeyDown);
@@ -284,15 +263,7 @@ export function mountEditorBg3d(editorCol) {
   editorCol.addEventListener('mousedown', onMouseDown, true);
   window.addEventListener('mouseup', onMouseUp);
 
-  sync();
-
   return {
-    cycle() {
-      mode = mode === 'ambient' ? 'move' : mode === 'move' ? 'off' : 'ambient';
-      try { localStorage.setItem('kiln.bg3d', mode); } catch {}
-      sync();
-      return mode;
-    },
     setHasFile(hasFile) {
       editorCol.classList.toggle('has-file', !!hasFile);
     },
@@ -303,6 +274,7 @@ export function mountEditorBg3d(editorCol) {
       window.removeEventListener('blur', onBlur);
       editorCol.removeEventListener('mousedown', onMouseDown, true);
       window.removeEventListener('mouseup', onMouseUp);
+      editorCol.classList.remove('bg3d-grab');
       ctrl.dispose();
     },
   };

@@ -1,7 +1,7 @@
 /* Remote cursors for y-monaco's decoration classes. Per-user colour and name come from the rules that
    monaco-binding.js writes into one <style> element: --kiln-c (colour) and --kiln-name (label text). */
 
-/* Caret: an inline box at the boundary of the remote selection. 1.55em matches the editor's 20px line. */
+/* Caret: a 2px line in the user's colour at the edge of the remote selection, like VS Code Live Share. 1.55em matches the editor's 20px line. */
 .yRemoteSelectionHead {
   position: relative;
   display: inline-block;
@@ -21,18 +21,18 @@
   background: linear-gradient(to right, transparent 3px, var(--kiln-c, var(--text-2)) 3px, var(--kiln-c, var(--text-2)) 5px, transparent 5px);
 }
 
-/* Name label above the caret. Hidden until hover or until that user types (set in monaco-binding.js). */
+/* Small name flag above the caret, 11px. Hidden until hover or until that user types (set in monaco-binding.js). */
 .yRemoteSelectionHead::after {
   content: var(--kiln-name, '');
   display: none;
   position: absolute;
   bottom: 100%;
   left: -3px;
-  padding: 0 5px;
+  padding: 0 4px;
   background: var(--kiln-c, var(--text-2));
   color: var(--accent-ink);
-  font: 500 11px/16px Inter, sans-serif;
-  border-radius: 4px 4px 4px 0;
+  font: 500 11px/15px var(--font);
+  border-radius: 2px 2px 2px 0;
   white-space: nowrap;
   pointer-events: none;
   z-index: 5;

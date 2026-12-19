@@ -3,6 +3,8 @@ import '@vscode/codicons/dist/codicon.css';
 import './icons.css';
 import './theme.js';
 import { icon } from './icons.js';
+import { brandWatermark } from './brand.js';
+import { registerCommands } from './shell/commands.js';
 import { languageForPath } from './languages/registry.js';
 import { api, get, post, patch, put, del, getToken, setToken } from './api.js';
 import * as rt from './realtime.js';
@@ -148,10 +150,9 @@ function shellHtml() {
 function sidebarViewsHtml() {
   return `
     <div class="explorer sb-view" id="explorer-pane">
-      <div class="panel-head"><span>EXPLORER</span><span style="margin-left:auto;display:flex;gap:2px">
-        <button class="icon-btn" data-act="new-file" aria-label="New file" title="New file">${icon('file-plus', 15)}</button>
-        <button class="icon-btn" data-act="collapse" aria-label="Collapse folders" title="Collapse folders">${icon('copy-minus', 15)}</button></span></div>
-      <div class="tree" id="tree" role="tree"></div>
+      <div class="panel-head"><span>EXPLORER</span><span style="margin-left:auto;display:flex">
+        <button class="icon-btn" data-act="explorer-more" aria-label="Explorer actions" title="More Actions...">${icon('ellipsis', 16)}</button></span></div>
+      <div class="tree" id="tree" role="tree" aria-label="Explorer"></div>
     </div>
     <div class="sb-view" id="view-search" hidden></div>
     <div class="sb-view" id="view-scm" hidden data-own-events></div>
@@ -190,13 +191,13 @@ function renderOnline() {
 // ---------- Workspace: explorer + editor + modeler/preview ----------
 function workspaceHtml() {
   return `<div class="workspace nomodel" id="ws">
-    <div class="editor-col bg3d-on" id="editor-col">
+    <div class="editor-col" id="editor-col">
       <div class="tabs" id="tabs" role="tablist"></div>
       <div class="editor-stage">
         <div class="bg3d-stage" id="bg3d"></div>
         <div class="crumbs" id="crumbs"></div>
         <div class="ai-live-banner" id="ai-live-banner" hidden><span class="pulse"></span><span id="ai-live-text">Kiln AI is writing…</span><button class="ai-live-follow on" id="ai-live-follow" data-act="ai-live-follow" title="Auto-follow live cursor">Follow</button></div>
-        <div class="monaco-host" id="monaco"><div class="empty" id="ed-empty"><div class="title">No file open</div><div class="muted">Drag the 3D object, or pick a file in the explorer.</div><div class="empty-acts"><button class="btn ghost" data-act="new-file">${icon('file-plus', 14)} New file</button><button class="btn ghost" data-act="model-open">${icon('box', 14)} Open 3D Modeler</button></div></div></div>
+        <div class="monaco-host" id="monaco">${emptyHtml()}</div>
       </div>
     </div>
     <div class="divider" id="divider" role="separator" aria-orientation="vertical" aria-label="Resize side pane" tabindex="0"></div>
@@ -206,50 +207,110 @@ function workspaceHtml() {
 
 const fileIcon = (n) => {
   const l = languageForPath(n);
-  return icon(l.icon, 15, `fi ${l.color}`);
+  return icon(l.icon, 16, `fi ${l.color}`);
 };
 const tree = () => (P ? listTree(P.proj.doc) : []);
+// Collapsible explorer sections (Open Editors, project files).
+const expOpen = { editors: true, tree: true };
+// Other members' open files by path, from the project's awareness states.
+function viewersByPath() {
+  const m = new Map();
+  if (!P) return m;
+  const aw = P.proj.awareness;
+  for (const [cid, st] of aw.getStates()) {
+    if (cid === aw.clientID || !st.file || !st.user?.id || st.user.id === D.me) continue;
+    const ids = m.get(st.file) ?? [];
+    if (!ids.includes(st.user.id)) ids.push(st.user.id);
+    m.set(st.file, ids);
+  }
+  return m;
+}
+const presenceDots = (ids) => ids?.length ? `<span class="pdots" aria-hidden="true">${ids.slice(0, 3).map((id) => `<i style="background:${esc(userOf(id).color)}"></i>`).join('')}</span>` : '';
 function renderTree() {
   const host = $('#tree'); if (!host) return;
+  const viewers = viewersByPath();
+  const sec = (key, title, acts = '') => `<div class="sec-head" role="button" tabindex="0" data-act="exp-sec" data-v="${key}" aria-expanded="${expOpen[key]}"><span class="chev-s">${icon(expOpen[key] ? 'chevron-down' : 'chevron-right', 16)}</span><span class="sec-title">${esc(title)}</span><span class="sec-acts">${acts}</span></div>`;
+  // One vertical guide per ancestor level, centred under that level's chevron.
+  const guides = (depth) => Array.from({ length: depth }, (_, k) => `<i class="ig" style="left:${16 + k * 8}px"></i>`).join('');
+  const editors = S.openTabs.map((p) => {
+    const n = p.split('/').pop(), dir = p.slice(0, Math.max(0, p.length - n.length - 1));
+    return `<div class="row-wrap ed-row"><button class="row ${p === S.active ? 'sel' : ''}" style="padding-left:24px" data-act="file" data-path="${esc(p)}" role="treeitem" title="${esc(p)}">${fileIcon(n)}<span class="nm">${esc(n)}</span>${dir ? `<span class="dir-hint">${esc(dir)}</span>` : ''}</button><button class="icon-btn row-close" data-act="close-tab" data-path="${esc(p)}" aria-label="Close ${esc(n)}" title="Close">${icon('x', 14)}</button></div>`;
+  }).join('');
   const rows = [];
   const walk = (nodes, depth) => nodes.forEach((n) => {
-    const pad = 8 + depth * 14;
     if (n.type === 'dir') {
       const open = S.openDirs.has(n.path);
-      rows.push(`<button class="row ${open ? 'open' : ''}" style="padding-left:${pad}px" data-act="dir" data-path="${esc(n.path)}" role="treeitem" aria-expanded="${open}">${icon('chevron-right', 14, 'chev')}${icon(open ? 'folder-open' : 'folder', 15, 'fi dir')}<span class="nm">${esc(n.name)}</span></button>`);
+      rows.push(`<button class="row ${open ? 'open' : ''}" style="padding-left:${8 + depth * 8}px" data-act="dir" data-path="${esc(n.path)}" role="treeitem" aria-expanded="${open}">${guides(depth)}${icon(open ? 'chevron-down' : 'chevron-right', 16, 'chev')}${icon(open ? 'folder-open' : 'folder', 16, 'fi dir')}<span class="nm">${esc(n.name)}</span></button>`);
       if (open) walk(n.children, depth + 1);
     } else {
-      rows.push(`<div class="row-wrap"><button class="row ${S.active === n.path ? 'sel' : ''}" style="padding-left:${pad + 14}px" data-act="file" data-path="${esc(n.path)}" role="treeitem">${fileIcon(n.name)}<span class="nm">${esc(n.name)}</span></button>${canEdit() ? `<button class="icon-btn row-menu" data-act="file-menu" data-path="${esc(n.path)}" aria-label="Actions for ${esc(n.name)}" title="Rename or delete">${icon('ellipsis', 14)}</button>` : ''}</div>`);
+      rows.push(`<div class="row-wrap"><button class="row ${S.active === n.path ? 'sel' : ''}" style="padding-left:${24 + depth * 8}px" data-act="file" data-path="${esc(n.path)}" role="treeitem">${guides(depth)}${fileIcon(n.name)}<span class="nm">${esc(n.name)}</span>${presenceDots(viewers.get(n.path))}</button>${canEdit() ? `<button class="icon-btn row-menu" data-act="file-menu" data-path="${esc(n.path)}" aria-label="Actions for ${esc(n.name)}" title="Rename or delete">${icon('ellipsis', 14)}</button>` : ''}</div>`);
     }
   });
-  const t = tree();
-  walk(t, 0);
-  host.innerHTML = rows.join('') || `<div class="empty" style="padding:24px 12px"><span class="caption">${P ? 'No files yet' : 'Open a project'}</span></div>`;
+  walk(tree(), 0);
+  const body = rows.join('') || `<div class="empty" style="padding:24px 12px"><span class="caption">${P ? 'No files yet' : 'Open a project'}</span></div>`;
+  const editorActs = S.openTabs.length ? `<button class="icon-btn" data-act="close-all" aria-label="Close All Editors" title="Close All Editors">${icon('x', 16)}</button>` : '';
+  const treeActs = `<button class="icon-btn" data-act="new-file" aria-label="New File" title="New File">${icon('file-plus', 16)}</button><button class="icon-btn" data-act="collapse" aria-label="Collapse Folders in Explorer" title="Collapse Folders in Explorer">${icon('copy-minus', 16)}</button>`;
+  host.innerHTML = sec('editors', 'Open Editors', editorActs) + (expOpen.editors ? editors : '') + sec('tree', project()?.name ?? 'Project', treeActs) + (expOpen.tree ? body : '');
 }
 
+// Shown when no file is open: VS Code-style watermark, shortcut list, and two quiet actions.
+const EMPTY_KEYS = [['Show All Commands', 'Ctrl+Shift+P'], ['Go to File', 'Ctrl+P'], ['Find in Files', 'Ctrl+Shift+F'], ['Toggle Terminal', 'Ctrl+`'], ['Open Chat', 'Ctrl+Shift+C'], ['Kiln AI', 'Ctrl+Shift+A']];
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform || '');
+const keyCaps = (keys) => keys.split('+').map((k) => `<kbd>${({ Ctrl: MAC ? '⌘' : 'Ctrl', Shift: MAC ? '⇧' : 'Shift' })[k] ?? esc(k)}</kbd>`).join('');
+const emptyHtml = () => `<div class="ed-empty" id="ed-empty">
+  <div class="ed-logo">${brandWatermark(240)}</div>
+  <dl class="ed-keys">${EMPTY_KEYS.map(([t, k]) => `<div><dt>${esc(t)}</dt><dd>${keyCaps(k)}</dd></div>`).join('')}</dl>
+  <div class="ed-links"><button data-act="new-file">New file</button><button data-act="model-open">Open 3D Modeler</button></div>
+</div>`;
+function showEmpty() { const host = $('#monaco'); if (host && !$('#ed-empty')) host.insertAdjacentHTML('afterbegin', emptyHtml()); }
+
 function renderTabs() {
-  if (!$('#tabs')) return;
-  $('#tabs').innerHTML = S.openTabs.map((p) => {
-    const n = p.split('/').pop();
-    return `<div class="tab ${p === S.active ? 'on' : ''}" role="tab" aria-selected="${p === S.active}"><button data-act="file" data-path="${esc(p)}" style="display:flex;gap:6px;align-items:center">${fileIcon(n)}${esc(n)}</button><button class="x" data-act="close-tab" data-path="${esc(p)}" aria-label="Close ${esc(n)}">${icon('x', 13)}</button></div>`;
-  }).join('') + `<div class="tab-tools"><button class="btn ghost" data-act="history-open" title="File history" aria-label="File history">${icon('history', 14)}<span class="lbl">History</span></button><button class="btn ghost" data-act="run-toggle" title="Run panel" aria-label="Run panel">${icon('square-terminal', 14)}<span class="lbl">Run</span></button><button class="btn ghost" data-act="preview-open" title="Preview" aria-label="Preview">${icon('monitor', 14)}<span class="lbl">Preview</span></button><button class="btn ghost" data-act="model-open" title="Open 3D" aria-label="Open 3D">${icon('box', 14)}<span class="lbl">Open 3D</span></button></div>`;
+  const el = $('#tabs'); if (!el) return;
+  el.innerHTML = S.openTabs.map((p) => {
+    const n = p.split('/').pop(), on = p === S.active;
+    return `<div class="tab ${on ? 'on' : ''}" role="tab" aria-selected="${on}" data-path="${esc(p)}" title="${esc(p)}"><button data-act="file" data-path="${esc(p)}">${fileIcon(n)}<span class="tab-name">${esc(n)}</span></button><button class="x" data-act="close-tab" data-path="${esc(p)}" aria-label="Close ${esc(n)}" title="Close">${icon('x', 16)}</button></div>`;
+  }).join('') + `<div class="tab-tools">` +
+    `<button class="icon-btn" data-act="history-open" title="File history" aria-label="File history">${icon('history', 16)}</button>` +
+    `<button class="icon-btn" data-act="run-toggle" title="Run panel" aria-label="Run panel">${icon('play', 16)}</button>` +
+    `<button class="icon-btn" data-act="preview-open" title="Open Preview" aria-label="Open Preview">${icon('monitor', 16)}</button>` +
+    `<button class="icon-btn" data-act="model-open" title="Open 3D" aria-label="Open 3D">${icon('package', 16)}</button>` +
+    `<button class="icon-btn" data-act="editor-more" title="More Actions..." aria-label="More Actions">${icon('ellipsis', 16)}</button></div>`;
+  // Middle-click closes a tab, as in VS Code. mousedown stops the browser's auto-scroll on it.
+  el.onmousedown = (e) => { if (e.button === 1 && e.target.closest('.tab')) e.preventDefault(); };
+  el.onauxclick = (e) => { const t = e.target.closest('.tab'); if (e.button === 1 && t) closeTab(t.dataset.path); };
   renderCrumbs();
 }
-// Who else has this file open, from the project's awareness states.
+// Awareness fires on every cursor move: re-draw the tree only when who-has-what-open changed.
+let viewerSig = '';
+function syncViewers() {
+  const sig = JSON.stringify([...viewersByPath()]);
+  if (sig !== viewerSig) { viewerSig = sig; renderTree(); }
+  renderCrumbs();
+}
+// Path segments under the tabs, plus who else has this file open (small avatars at the right).
 function renderCrumbs() {
   const el = $('#crumbs'); if (!el) return;
   if (!S.active) { el.innerHTML = ''; return; }
-  const here = P ? [...P.proj.awareness.getStates()].filter(([cid, st]) => cid !== P.proj.awareness.clientID && st.file === S.active && st.user?.id && st.user.id !== D.me).map(([, st]) => st.user.id) : [];
-  const uniq = [...new Set(here)];
+  const here = viewersByPath().get(S.active) ?? [];
   const parts = S.active.split('/');
-  el.innerHTML = parts.map((p, i) => `<span>${esc(p)}</span>${i < parts.length - 1 ? icon('chevron-right', 12) : ''}`).join('') +
-    `<span class="viewers">${uniq.length ? `<span class="stack">${uniq.slice(0, 3).map((id) => av(id, 'sm', false)).join('')}</span><span>${esc(uniq.map(first).join(' and '))} ${uniq.length > 1 ? 'are' : 'is'} here</span>` : ''}</span>`;
+  el.innerHTML = parts.map((p, i) => `<span class="seg">${esc(p)}</span>${i < parts.length - 1 ? icon('chevron-right', 14, 'sep') : ''}`).join('') +
+    `<span class="viewers">${here.length ? `<span class="stack">${here.slice(0, 3).map((id) => av(id, 'sm', false)).join('')}</span><span>${esc(here.map(first).join(' and '))} ${here.length > 1 ? 'are' : 'is'} here</span>` : ''}</span>`;
 }
 
 let ed = null, edP = null, edHost = null, bg3d = null, signinBg3d = null;
+// Ambient 3D background is opt-in (command kiln.toggleAmbient3D). Off by default, like VS Code: no canvas is made.
+const AMBIENT_KEY = 'kiln.ambient3d';
+const ambientOn = () => localStorage.getItem(AMBIENT_KEY) === '1';
 function ensureBg3d() {
-  const col = $('#editor-col'); if (!col || bg3d) return;
-  import('./bg3d.js').then((m) => { if (!col.isConnected || bg3d) return; bg3d = m.mountEditorBg3d(col); bg3d?.setHasFile(!!S.active); }).catch((err) => console.warn('[bg3d]', err));
+  const col = $('#editor-col'); if (!col || bg3d || !ambientOn()) return;
+  col.classList.add('bg3d-on');
+  import('./bg3d.js').then((m) => { if (!col.isConnected || bg3d || !ambientOn()) return; bg3d = m.mountEditorBg3d(col); bg3d?.setHasFile(!!S.active); }).catch((err) => console.warn('[bg3d]', err));
+}
+function setAmbient3d(on) {
+  try { localStorage.setItem(AMBIENT_KEY, on ? '1' : '0'); } catch {}
+  if (on) return ensureBg3d();
+  bg3d?.dispose(); bg3d = null;
+  $('#editor-col')?.classList.remove('bg3d-on');
 }
 function updateStatusBar() {
   const l = $('#sb-lang'); if (l) l.textContent = S.active ? languageForPath(S.active).name : 'No file';
@@ -291,6 +352,16 @@ function closeTab(p) {
   ed?.closeModel(p);
   if (S.active === p) { S.active = null; if (S.openTabs.length) return openFile(S.openTabs[Math.max(0, i - 1)]); }
   renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh();
+  if (!S.active) showEmpty();
+}
+function closeAllTabs() {
+  for (const p of S.openTabs) ed?.closeModel(p);
+  S.openTabs = []; S.active = null;
+  renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh(); showEmpty();
+}
+function cycleEditor(d) {
+  const n = S.openTabs.length; if (!n) return;
+  openFile(S.openTabs[(Math.max(0, S.openTabs.indexOf(S.active)) + d + n) % n]);
 }
 
 // ---------- Run panel + live preview (group 1) ----------
@@ -1144,7 +1215,7 @@ async function connectProject(id) {
     for (const path of [...S.openTabs]) if (!files.has(path)) closeTab(path);
     renderTree(); renderTabs(); notifyExtensionsWorkspaceChanged();
   }));
-  const onAware = () => renderCrumbs();
+  const onAware = () => syncViewers();
   proj.awareness.on('change', onAware); P.offs.push(() => proj.awareness.off('change', onAware));
   P.offs.push(proj.onStatus((st) => { if (st === 'rejected') toast('Sync stopped. Copy unsaved edits before reloading.', 'triangle-alert'); if (st === 'denied') toast('You no longer have access to this project', 'triangle-alert'); }));
   P.offs.push(chat.subscribe(() => { renderChatBadge(); if (S.sideOpen && S.side === 'chat' && isWork()) syncSideChatPicker(); }));
@@ -1311,8 +1382,8 @@ function initSigninArt() { signinBg3d?.dispose(); signinBg3d = null; const art =
 // ---------- Events ----------
 const A = {
   ...emailActions,
-  'bg3d-cycle': () => bg3d?.cycle(),
   'bg3d-reset': () => bg3d?.reset(),
+  'ambient-toggle': () => { closeLayer(); setAmbient3d(!ambientOn()); },
   'open-runs': () => { S.leftPane = 'ai'; S.aiExtTab = 'runs'; if (!isWork()) location.hash = 'ai'; else renderLeftPane(); },
   'ai-ext-tab': (b) => { S.aiExtTab = b.dataset.v; S.leftPane = 'ai'; renderLeftPane(); },
   // The thread is shared, so "new chat" just moves the cursor to the prompt box.
@@ -1332,7 +1403,11 @@ const A = {
   'side-channel': () => sidePick(!sidePickOpen),
   'side-pick': (b) => { sidePick(false); P?.chat.select(b.dataset.id).catch((e) => toast(e.message, 'triangle-alert')); $('[data-act=side-channel]')?.focus(); },
   dir: (b) => { const p = b.dataset.path; S.openDirs.has(p) ? S.openDirs.delete(p) : S.openDirs.add(p); renderTree(); },
-  collapse: () => { S.openDirs.clear(); renderTree(); },
+  collapse: () => { closeLayer(); S.openDirs.clear(); renderTree(); },
+  'exp-sec': (b) => { expOpen[b.dataset.v] = !expOpen[b.dataset.v]; renderTree(); },
+  'explorer-more': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="new-file">${icon('file-plus', 15)} New File</button><button role="menuitem" data-act="collapse">${icon('copy-minus', 15)} Collapse Folders in Explorer</button></div>`, 'right'),
+  'editor-more': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="close-all">${icon('x', 15)} Close All Editors</button><button role="menuitem" data-act="ambient-toggle">${icon('box', 15)} Toggle Ambient 3D Background</button></div>`, 'right'),
+  'close-all': () => { closeLayer(); closeAllTabs(); },
   'new-file': () => {
     if (!canEdit()) return toast('Viewers can’t create files', 'info');
     const dir = S.active?.includes('/') ? S.active.slice(0, S.active.lastIndexOf('/') + 1) : '';
@@ -1434,6 +1509,16 @@ function signOutLocal() {
   S.project = null; D.projects = [];
   $('#app').innerHTML = ''; location.hash = 'signin'; route();
 }
+
+// Explorer and editor commands for the shared registry (menus, keys, palette). VS Code ids and default keys.
+registerCommands([
+  { id: 'workbench.action.files.newFile', title: 'New File...', category: 'File', keys: 'Ctrl+Alt+N', run: () => A['new-file']() },
+  { id: 'workbench.action.closeActiveEditor', title: 'Close Editor', category: 'View', keys: 'Ctrl+W', when: () => !!S.active, run: () => closeTab(S.active) },
+  { id: 'workbench.action.nextEditor', title: 'Open Next Editor', category: 'View', keys: 'Ctrl+PageDown', when: () => S.openTabs.length > 1, run: () => cycleEditor(1) },
+  { id: 'workbench.action.previousEditor', title: 'Open Previous Editor', category: 'View', keys: 'Ctrl+PageUp', when: () => S.openTabs.length > 1, run: () => cycleEditor(-1) },
+  { id: 'workbench.files.action.collapseExplorerFolders', title: 'Collapse Folders in Explorer', category: 'File', run: () => A.collapse() },
+  { id: 'kiln.toggleAmbient3D', title: 'Kiln: Toggle Ambient 3D Background', category: 'View', run: () => setAmbient3d(!ambientOn()) },
+]);
 
 document.addEventListener('click', (e) => {
   const railLink = e.target.closest('.rail a[data-r]');
