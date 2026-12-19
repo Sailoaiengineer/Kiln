@@ -34,6 +34,21 @@ function scene(db) {
 
 const general = (store, project, userId) => store.listChannels(project, userId)[0];
 
+test('migration chat-005 joins every current member to existing public channels, but not to private ones', () => {
+  const t = setup();
+  try {
+    const { db, store } = t;
+    const s = scene(db);
+    const pub = store.createChannel({ projectId: s.project, name: 'random', createdBy: s.owner.id });
+    const priv = store.createChannel({ projectId: s.project, name: 'vault', isPrivate: true, createdBy: s.owner.id });
+    db.prepare('DELETE FROM channel_members WHERE channel_id = ?').run(pub.id); // the state before chat-005
+    db.exec(migrations.find((m) => m.id === 'chat-005').sql);
+    const joined = (id) => db.prepare('SELECT user_id FROM channel_members WHERE channel_id = ? ORDER BY user_id').all(id).map((r) => r.user_id);
+    assert.deepEqual(joined(pub.id), [s.owner.id, s.editor.id, s.viewer.id].sort());
+    assert.deepEqual(joined(priv.id), [s.owner.id]);
+  } finally { t.close(); }
+});
+
 test('general is created once for a project with no channels, owned by the project owner', () => {
   const t = setup();
   try {
@@ -43,7 +58,7 @@ test('general is created once for a project with no channels, owned by the proje
     assert.deepEqual(list.map((c) => c.name), ['general']);
     assert.equal(list[0].createdBy, s.owner.id);
     assert.equal(list[0].isPrivate, false);
-    assert.deepEqual(list[0].memberIds, []);
+    assert.deepEqual([...list[0].memberIds].sort(), [s.owner.id, s.viewer.id].sort()); // the creator, then each member who lists it
     assert.equal(store.listChannels(s.project, s.owner.id).length, 1);
     assert.equal(store.listChannels(s.project, s.editor.id).length, 1);
   } finally { t.close(); }

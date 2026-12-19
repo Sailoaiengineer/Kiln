@@ -14,8 +14,10 @@ const TEMPLATE = `
 <section class="chat-sec" aria-labelledby="chat-ch-h">
   <header class="chat-sec-h">
     <h2 class="chat-sec-t" id="chat-ch-h">Channels</h2>
+    <button class="icon-btn" type="button" data-act="browse" aria-label="Browse channels" aria-expanded="false" aria-controls="chat-browse" title="Browse channels">${icon('search', 15)}</button>
     <button class="icon-btn" type="button" data-act="new-channel" aria-label="Create channel" aria-expanded="false" aria-controls="chat-new-ch" title="Create channel">${icon('plus', 15)}</button>
   </header>
+  <div class="chat-picker" id="chat-browse" hidden><ul class="chat-list" data-list="browse"></ul></div>
   <form class="chat-form" id="chat-new-ch" hidden novalidate>
     <label class="field"><span>Channel name</span>
       <input class="input" name="name" maxlength="32" autocomplete="off" spellcheck="false" placeholder="design-review" aria-describedby="chat-ch-err" required></label>
@@ -56,6 +58,9 @@ export function mountChatSidebar(host, store, { users = {}, onSelect } = {}) {
   const privateInput = form.querySelector('[name=private]');
   const submitBtn = form.querySelector('[type=submit]');
   const formErr = $('#chat-ch-err');
+  const browseBtn = $('[data-act="browse"]');
+  const browsePanel = $('#chat-browse');
+  const browseList = $('[data-list="browse"]');
   const errEl = $('[data-err]');
   const live = $('[data-live]');
   const { meId } = store;
@@ -163,6 +168,25 @@ export function mountChatSidebar(host, store, { users = {}, onSelect } = {}) {
     onSelect?.(channel);
   }
 
+  // Public channels of the project that the user has not joined. Re-fetched each time the list opens.
+  function setBrowse(open) {
+    browsePanel.hidden = !open;
+    browseBtn.setAttribute('aria-expanded', String(open));
+    if (!open) { browseBtn.focus(); return; }
+    browseList.innerHTML = emptyHtml('Loading channels…');
+    store.browse().then((list) => {
+      browseList.innerHTML = list.length
+        ? list.map((c) => `<li class="chat-browse-row"><div class="chat-browse-main"><span class="chat-browse-name"><span class="chat-hash" aria-hidden="true">#</span>${esc(c.name)}</span><span class="chat-meta">${c.memberIds.length} ${c.memberIds.length === 1 ? 'member' : 'members'}</span>${c.topic ? `<span class="chat-browse-topic">${esc(c.topic)}</span>` : ''}</div><button type="button" class="btn ghost" data-act="join" data-id="${esc(c.id)}" data-nav aria-label="Join #${esc(c.name)}">Join</button></li>`).join('')
+        : emptyHtml('You have joined every public channel.');
+      setRoving(navItems()[0]);
+    }, (e) => { browseList.innerHTML = ''; showErr(e.message); });
+  }
+
+  function joinChannel(channelId) {
+    showErr('');
+    store.join(channelId).then((ch) => { setBrowse(false); onSelect?.(ch); }, (e) => showErr(e.message));
+  }
+
   function startDm(userId) {
     showErr('');
     store.openDm(userId).then((ch) => { setPicker(false); onSelect?.(ch); }, (e) => showErr(e.message));
@@ -171,7 +195,9 @@ export function mountChatSidebar(host, store, { users = {}, onSelect } = {}) {
   root.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b || !root.contains(b)) return;
-    if (b.dataset.act === 'new-channel') setForm(form.hidden);
+    if (b.dataset.act === 'browse') setBrowse(browsePanel.hidden);
+    else if (b.dataset.act === 'join') joinChannel(b.dataset.id);
+    else if (b.dataset.act === 'new-channel') setForm(form.hidden);
     else if (b.dataset.act === 'cancel-channel') setForm(false);
     else if (b.dataset.act === 'new-dm') setPicker(picker.hidden);
     else if (b.dataset.kind === 'channel' || b.dataset.kind === 'dm') openItem(b.dataset.kind, b.dataset.id);
@@ -197,6 +223,7 @@ export function mountChatSidebar(host, store, { users = {}, onSelect } = {}) {
     if (e.key === 'Escape') {
       if (!form.hidden) setForm(false);
       else if (!picker.hidden) setPicker(false);
+      else if (!browsePanel.hidden) setBrowse(false);
       return;
     }
     const items = navItems();

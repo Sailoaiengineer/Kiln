@@ -89,11 +89,11 @@ export function registerRealtime(ctx, store) {
   });
 
   // Called when a user leaves a project: their open sockets stop receiving its channels. The store refuses their sends.
-  // Private-channel memberships go too, so a user added back to the project does not regain those channels.
+  // Channel memberships (public joins too) go, so a user added back to the project does not regain those channels.
   ctx.services.chatRealtime = {
     revoke(userId, projectId) {
       db.prepare(`DELETE FROM channel_members WHERE user_id = ? AND channel_id IN
-        (SELECT id FROM channels WHERE project_id = ? AND kind = 'channel' AND is_private = 1)`).run(userId, projectId);
+        (SELECT id FROM channels WHERE project_id = ? AND kind = 'channel')`).run(userId, projectId);
       for (const { id } of db.prepare('SELECT id FROM channels WHERE project_id = ?').all(projectId)) events.unsubscribeUser(id, userId);
       // DMs need a shared project: stop the live pushes of every DM the user can no longer read.
       for (const { id } of db.prepare(`SELECT c.id FROM channels c JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ? WHERE c.kind = 'dm'`).all(userId)) {
