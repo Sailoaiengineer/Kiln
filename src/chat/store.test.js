@@ -562,7 +562,7 @@ test('a channel created by a push during a refresh keeps its unread count', asyn
   let release;
   base.unread = new Promise((r) => { release = r; });
   rt.reconnects[0]();
-  const ch = { id: 'c3', projectId: PROJECT, kind: 'channel', name: 'new', isPrivate: false, memberIds: [] };
+  const ch = { id: 'c3', projectId: PROJECT, kind: 'channel', name: 'new', isPrivate: false, memberIds: [ME] };
   rt.push('chat.channel', { channel: ch });
   rt.push('chat.message', { channelId: 'c3', message: msg('z1', { channelId: 'c3', userId: 'sam' }) });
   base.unread = { c3: 1 };
