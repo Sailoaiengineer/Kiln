@@ -12,7 +12,8 @@ import { KEYMAP, actionFor, isMacPlatform } from './modeler-keys.js';
 export { presets } from './modeler-model.js';
 export { KEYMAP } from './modeler-keys.js';
 
-const ACCENT = 0xF97316;
+const ACCENT = 0x0078D4; // --accent: selection outline
+const AXIS = { x: '#F14C4C', y: '#73C991', z: '#3794FF', active: '#CCA700' }; // VS Code-like gizmo colours
 const LIVE_MS = 50;
 const TWEEN_MS = 240;
 const FOV = 50;
@@ -50,7 +51,7 @@ export function createModeler(host, {
   if (!host.hasAttribute('tabindex')) host.tabIndex = 0; // keys go to the host, so it must be focusable
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x0B0B0C);
+  scene.background = new THREE.Color(0x1F1F1F); // --bg-app
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 
@@ -60,7 +61,13 @@ export function createModeler(host, {
   const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 200);
   let camera = persp, aspect = 1, orthoHalf = 4;
 
-  const grid = new THREE.GridHelper(20, 20, 0x36322D, 0x1F1D1A);
+  // Grid in muted greys; the X and Z axes sit on it as faint coloured lines.
+  const grid = new THREE.GridHelper(20, 20, 0x3C3C3C, 0x2B2B2B);
+  const axisLine = (hex, a, b) => {
+    const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), new THREE.LineBasicMaterial({ color: hex, transparent: true, opacity: 0.45 }));
+    l.userData.helper = true; return l;
+  };
+  grid.add(axisLine(AXIS.x, new THREE.Vector3(-10, 0.001, 0), new THREE.Vector3(10, 0.001, 0)), axisLine(AXIS.z, new THREE.Vector3(0, 0.001, -10), new THREE.Vector3(0, 0.001, 10)));
   scene.add(grid);
   const sun = new THREE.DirectionalLight(0xffffff, 1.6);
   sun.position.set(4, 8, 3); sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024);
@@ -81,6 +88,7 @@ export function createModeler(host, {
     if (e.value) beginDrag(); else { endDrag(); onChange?.(); }
   });
   gizmo.addEventListener('objectChange', () => { followPivot(); if (drag) live(); onSelect?.(selected, meta(selected)); });
+  gizmo.setColors(AXIS.x, AXIS.y, AXIS.z, AXIS.active);
   const gizmoHelper = gizmo.getHelper();
   scene.add(gizmoHelper);
   // Group transforms: the gizmo sits on this pivot and the selected objects follow it (followPivot).
@@ -103,6 +111,9 @@ export function createModeler(host, {
 
   // Axis gizmo in the corner
   const axes = new THREE.AxesHelper(0.8);
+  const axCol = axes.geometry.attributes.color; // two vertices per axis: x, y, z
+  ['x', 'y', 'z'].forEach((k, i) => { const c = new THREE.Color(AXIS[k]); for (let v = i * 2; v < i * 2 + 2; v++) axCol.setXYZ(v, c.r, c.g, c.b); });
+  axCol.needsUpdate = true;
   const axScene = new THREE.Scene(); axScene.add(axes);
   const axCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
 

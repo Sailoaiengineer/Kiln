@@ -2,7 +2,7 @@ import './history.css';
 import { icon } from '../icons.js';
 import { createHistoryApi, historyErrorMessage } from './history-api.js';
 import {
-  relativeTime, absoluteTime, sizeChange, reasonLabel, canRestore, sortDeleted, initials, fileName, dirName,
+  relativeTime, absoluteTime, sizeChange, reasonLabel, canRestore, sortDeleted, fileName, dirName, toMs,
 } from './history-model.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -10,6 +10,15 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 // editor.js registers the 'kiln-dark' theme and the Monaco workers, so load it first.
 let monacoP = null;
 const loadMonaco = () => (monacoP ??= Promise.all([import('../editor.js'), import('monaco-editor')]).then(([ed, m]) => ({ ed, m })));
+// Timeline groups: "Today", "Yesterday", then the date.
+function dayLabel(ts) {
+  const d = new Date(toMs(ts));
+  if (Number.isNaN(d.getTime())) return 'Earlier';
+  const now = new Date(), yest = new Date(now.getTime() - 864e5);
+  if (d.toDateString() === now.toDateString()) return 'Today';
+  if (d.toDateString() === yest.toDateString()) return 'Yesterday';
+  return d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
+}
 // Shared by every history diff and never disposed: the TS worker may still read a model that is being disposed (see editor.js).
 let diffModels = null;
 
@@ -43,7 +52,6 @@ export function mountHistory(host, deps) {
 
   const api = () => createHistoryApi(deps.api, deps.projectId());
   const current = () => deps.getCurrent(S.path) ?? '';
-  const colorOf = (id) => deps.userOf?.(id)?.color ?? '#64748B';
 
   // ---------- Rendering ----------
   function render() {
@@ -56,9 +64,9 @@ export function mountHistory(host, deps) {
 
   function view() {
     const head = `<div class="hist-head">
-      <span class="hist-title">${icon('history', 15)} History</span>
+      <span class="hist-title">${icon('history', 14)} Timeline</span>
       <span class="hist-file mono" title="${esc(S.path ?? '')}">${esc(S.path ?? '')}</span>
-      <button class="icon-btn" type="button" data-act="close" aria-label="Close history" title="Close history">${icon('x', 15)}</button>
+      <button class="icon-btn" type="button" data-act="close" aria-label="Close timeline" title="Close">${icon('x', 15)}</button>
     </div>`;
     const tab = (v, label) => `<button class="tab ${S.tab === v ? 'on' : ''}" type="button" role="tab" aria-selected="${S.tab === v}" data-act="tab" data-v="${v}" data-focus="tab:${v}">${label}</button>`;
     const tabs = `<div class="tabs hist-tabs" role="tablist" aria-label="History views">${tab('versions', 'Versions')}${tab('deleted', 'Deleted files')}</div>`;
@@ -75,20 +83,27 @@ export function mountHistory(host, deps) {
     return `<div class="hist-body">${listHtml()}<div class="hist-main">${mainHtml()}</div></div>`;
   }
 
+  // Newest first, grouped by day. Each row: "Edited by <name>", the relative time, then the dim details.
   function listHtml() {
     const vs = S.versions;
-    return `<ol class="hist-list" aria-label="Versions, newest first">${vs.map((v, i) => {
+    let day = null;
+    const rows = vs.map((v, i) => {
+      const head = dayLabel(v.createdAt);
+      const groupHead = head !== day ? `<li class="hist-day" role="presentation">${esc(head)}</li>` : '';
+      day = head;
       const delta = sizeChange(v.size, vs[i + 1]?.size); // the list is newest first, so the next row is the previous version
       const tag = reasonLabel(v.reason);
       const on = v.id === S.selId;
-      const authors = (v.authors ?? []);
-      const who = authors.map((a) => a.name).join(', ') || 'Unknown author';
-      return `<li><button class="hist-item ${on ? 'on' : ''}" type="button" data-act="pick" data-id="${esc(v.id)}" data-focus="v:${esc(v.id)}" aria-current="${on}">
-        <span class="hist-row"><time class="hist-time" title="${esc(absoluteTime(v.createdAt))}">${esc(relativeTime(v.createdAt))}</time>${tag ? `<span class="hist-tag">${esc(tag)}</span>` : ''}</span>
-        <span class="hist-row"><span class="stack">${authors.slice(0, 3).map((a) => `<span class="av sm" style="background:${esc(colorOf(a.id))}" title="${esc(a.name)}">${esc(initials(a.name))}</span>`).join('')}</span><span class="hist-who">${esc(who)}</span></span>
-        <span class="hist-delta ${delta.tone}">${esc(delta.text)}</span>
+      const names = (v.authors ?? []).map((a) => a.name).filter(Boolean).join(', ');
+      return `${groupHead}<li><button class="hist-item ${on ? 'on' : ''}" type="button" data-act="pick" data-id="${esc(v.id)}" data-focus="v:${esc(v.id)}" aria-current="${on}">
+        ${icon('git-commit-horizontal', 14, 'hist-ic')}
+        <span class="hist-col">
+          <span class="hist-row"><span class="hist-who">Edited by ${esc(names || 'unknown')}</span><time class="hist-time" title="${esc(absoluteTime(v.createdAt))}">${esc(relativeTime(v.createdAt))}</time></span>
+          <span class="hist-row hist-dim"><span class="hist-delta ${delta.tone}">${esc(delta.text)}</span>${tag ? `<span>· ${esc(tag)}</span>` : ''}</span>
+        </span>
       </button></li>`;
-    }).join('')}</ol>`;
+    });
+    return `<ol class="hist-list" aria-label="Timeline, newest first">${rows.join('')}</ol>`;
   }
 
   function mainHtml() {
@@ -96,9 +111,11 @@ export function mountHistory(host, deps) {
     if (!v) return `<div class="hist-empty"><div class="muted">Pick a version to compare it with the current file.</div></div>`;
     const can = canRestore(deps.role());
     const busy = S.busy ? 'disabled' : '';
+    // VS Code diff title bar: "file.js (version time) ↔ Current", then Restore and Close.
     const bar = `<div class="hist-bar">
-      <span class="hist-sel"><span class="title">${esc(relativeTime(v.createdAt))}</span> <span class="caption muted">${esc(absoluteTime(v.createdAt))}</span></span>
-      ${can ? (S.confirming ? '' : `<button class="btn primary" type="button" data-act="ask" data-focus="ask" ${busy}>${icon('rotate-ccw', 14)} Restore this version</button>`) : '<span class="caption faint">Read only. Editors can restore versions.</span>'}
+      <span class="hist-sel mono" title="${esc(absoluteTime(v.createdAt))}">${esc(fileName(S.path))} <span class="faint">(${esc(relativeTime(v.createdAt))})</span> ↔ Current</span>
+      ${can ? (S.confirming ? '' : `<button class="btn primary" type="button" data-act="ask" data-focus="ask" ${busy}>Restore</button>`) : '<span class="caption faint">Read only. Editors can restore versions.</span>'}
+      <button class="btn ghost" type="button" data-act="close-diff" data-focus="close-diff">Close</button>
     </div>`;
     const confirm = can && S.confirming ? `<div class="hist-confirm" role="group" aria-label="Confirm restore">
         <span>Restore this version? The current text stays in history, so you can undo.</span>
@@ -108,8 +125,7 @@ export function mountHistory(host, deps) {
     const status = S.diffError
       ? `<div class="hist-err" role="alert">${esc(S.diffError)} <button class="btn ghost" type="button" data-act="pick" data-id="${esc(S.selId)}" data-focus="retry-diff">Try again</button></div>`
       : S.diffBusy ? `<div class="hist-status caption" role="status">Loading version…</div>` : '';
-    const legend = `<div class="hist-legend caption faint"><span>Left: this version</span><span>Right: current file</span></div>`;
-    return `${bar}${confirm}${err}${legend}${status}<div class="hist-slot" data-slot="diff"></div>`;
+    return `${bar}${confirm}${err}${status}<div class="hist-slot" data-slot="diff"></div>`;
   }
 
   function deletedView() {
@@ -118,6 +134,7 @@ export function mountHistory(host, deps) {
     if (!S.deleted.length) return `<div class="hist-empty">${icon('trash-2', 26)}<div class="title">No deleted files</div><div class="muted">Files you delete show up here with their history.</div></div>`;
     const can = canRestore(deps.role());
     return `${S.delOpError ? `<div class="hist-err" role="alert">${esc(S.delOpError)}</div>` : ''}
+      <div class="hist-sec">DELETED FILES</div>
       <ul class="hist-del" aria-label="Deleted files">${S.deleted.map((f) => {
         const dir = dirName(f.path);
         return `<li class="hist-del-row">
@@ -314,6 +331,7 @@ export function mountHistory(host, deps) {
       refresh();
     },
     pick: (b) => select(b.dataset.id),
+    'close-diff': () => { S.selId = null; S.confirming = false; S.opError = ''; S.diffError = ''; S.diffBusy = false; diffSeq++; render(); },
     ask: () => { S.confirming = true; S.opError = ''; render(); },
     cancel: () => { S.confirming = false; render(); },
     confirm: () => restoreSelected(),
