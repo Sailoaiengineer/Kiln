@@ -29,12 +29,15 @@ export function mountComposer(host, { onSend, onTyping, users = {}, placeholder 
         <select name="lang" aria-label="Snippet language">${LANGS.map((l) => `<option value="${l}">${l}</option>`).join('')}</select>
       </div>
       <div class="ch-pop" id="${uid}-pop" role="listbox" aria-label="Mention suggestions" hidden></div>
-      <div class="ch-cmp-row">
-        <button type="button" class="icon-btn ch-snip" aria-pressed="false" aria-label="Code snippet" title="Code snippet">${icon('code-xml', 16)}</button>
+      <div class="ch-box">
         <textarea rows="1" maxlength="${LIMIT}" aria-label="${esc(placeholder)}" placeholder="${esc(placeholder)}" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${uid}-pop"></textarea>
-        <button type="submit" class="ch-send" aria-label="Send message" disabled>${icon('send-horizontal', 16)}</button>
+        <div class="ch-cmp-row">
+          <button type="button" class="icon-btn ch-snip" aria-pressed="false" aria-label="Code snippet" title="Code snippet">${icon('code-xml', 14)}</button>
+          <span class="ch-count"></span>
+          <button type="submit" class="ch-send" aria-label="Send message" title="Send message" disabled>${icon('send-horizontal', 14)}</button>
+        </div>
       </div>
-      <div class="ch-cmp-foot"><span>Enter to send · Shift+Enter for a new line</span><span class="ch-count"></span></div>
+      <div class="ch-cmp-foot"><span>Enter to send, Shift+Enter for new line</span></div>
     </form>`;
   const form = host.querySelector('form');
   const ta = host.querySelector('textarea');

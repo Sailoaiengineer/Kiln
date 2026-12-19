@@ -10,6 +10,7 @@ import { createChatStore } from './chat/store.js';
 import { mountChatSidebar } from './chat/sidebar.js';
 import { mountChannelView } from './chat/messages.js';
 import { mountThread } from './chat/thread.js';
+import { registerCommands } from './shell/commands.js';
 import { mountRunPanel } from './run/run-panel.js';
 import { mountPreview } from './run/preview.js';
 import { renderAiThread } from './ai/panel.js';
@@ -117,7 +118,10 @@ function shellHtml() {
     <aside class="side auxbar" id="side" aria-label="Team chat">
       <div class="panel-head">
         <span class="side-title">${icon('message-square', 14)} TEAM CHAT</span>
-        <button class="icon-btn" data-act="side-toggle" aria-label="Close team chat" style="margin-left:auto">${icon('x')}</button>
+        <span style="margin-left:auto;display:flex;gap:2px">
+          <a class="icon-btn" href="#messages" aria-label="Open team chat in editor" title="Open Team Chat">${icon('maximize-2', 14)}</a>
+          <button class="icon-btn" data-act="side-toggle" aria-label="Close team chat" title="Close">${icon('x', 14)}</button>
+        </span>
       </div>
       <div class="side-body" id="side-body"></div>
     </aside>
@@ -509,19 +513,66 @@ function renderMessages() {
   chatViews.push({ scope: 'page', dispose: P.chat.subscribe(syncThread) });
   syncThread();
 }
+// Secondary side bar: one conversation at a time. The dropdown button opens a quick pick of every channel and DM with unread badges.
+let sidePickOpen = false;
+const sideChatAll = () => [...P.chat.state.channels, ...P.chat.state.dms];
+const sidePeer = (c) => c.memberIds?.find((i) => i !== D.me) ?? D.me;
+function sideChatRow(c) {
+  const dm = c.kind === 'dm';
+  const n = P.chat.state.unread.get(c.id) || 0;
+  return `${dm ? av(sidePeer(c), 'sm') : '<span class="chat-hash" aria-hidden="true">#</span>'}<span class="chat-name">${esc(dm ? userOf(sidePeer(c)).name : c.name)}</span>${c.isPrivate ? icon('lock', 12, 'chat-lock') : ''}${n ? `<span class="chat-badge" aria-hidden="true">${n > 99 ? '99+' : n}</span>` : ''}`;
+}
 function renderSideChat() {
   disposeChat('side');
+  sidePickOpen = false;
   const b = $('#side-body');
   if (!P) { b.innerHTML = ''; return; }
-  const all = [...P.chat.state.channels, ...P.chat.state.dms];
-  const label = (c) => (c.kind === 'dm' ? userOf(c.memberIds?.find((i) => i !== D.me) ?? D.me).name : '#' + c.name);
-  b.innerHTML = `<div class="side-chat"><select class="input" data-act="side-channel" aria-label="Conversation">${all.map((c) => `<option value="${esc(c.id)}" ${c.id === P.chat.state.activeId ? 'selected' : ''}>${esc(label(c))}${c.unread ? ` (${c.unread})` : ''}</option>`).join('')}</select><div class="side-chat-view" id="side-chat-view"></div></div>`;
+  const cur = sideChatAll().find((c) => c.id === P.chat.state.activeId);
+  b.innerHTML = `<div class="side-chat"><div class="side-chat-dd">
+      <button type="button" class="side-chat-cur" data-act="side-channel" aria-haspopup="listbox" aria-expanded="false" aria-label="Conversation">${cur ? `<span class="side-chat-row">${sideChatRow(cur)}</span>` : '<span class="chat-name">Choose a conversation</span>'}${icon('chevron-down', 14)}</button>
+      <div class="side-chat-pick" id="side-chat-pick" hidden></div></div>
+    <div class="side-chat-view" id="side-chat-view"></div></div>`;
   chatViews.push({ scope: 'side', ...mountChannelView($('#side-chat-view'), P.chat, { users: U, meId: D.me, compact: true }) });
+  const dd = $('.side-chat-dd');
+  dd.addEventListener('keydown', (e) => {
+    const pick = $('#side-chat-pick');
+    if (!sidePickOpen) return;
+    if (e.key === 'Escape') { e.stopPropagation(); sidePick(false); $('[data-act=side-channel]').focus(); return; }
+    const opts = [...pick.querySelectorAll('[role=option]')];
+    const i = opts.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); opts[(i + (e.key === 'ArrowDown' ? 1 : opts.length - 1)) % opts.length]?.focus(); }
+  });
+  // A click anywhere outside the dropdown closes its quick pick.
+  const outside = (e) => { if (sidePickOpen && !e.target.closest('.side-chat-dd')) sidePick(false); };
+  document.addEventListener('click', outside);
+  chatViews.push({ scope: 'side', dispose: () => document.removeEventListener('click', outside) });
+}
+function renderSidePick() {
+  const pick = $('#side-chat-pick');
+  const all = sideChatAll();
+  const active = P.chat.state.activeId;
+  pick.innerHTML = all.length
+    ? `<div class="chat-list" role="listbox" aria-label="Conversations">${all.map((c) => `<button type="button" class="chat-item${c.id === active ? ' on' : ''}" role="option" aria-selected="${c.id === active}" data-act="side-pick" data-id="${esc(c.id)}">${sideChatRow(c)}</button>`).join('')}</div>`
+    : '<p class="chat-empty">No conversations yet.</p>';
+}
+function sidePick(open) {
+  const pick = $('#side-chat-pick'), btn = $('[data-act=side-channel]');
+  if (!pick || !btn) return;
+  sidePickOpen = open;
+  pick.hidden = !open;
+  btn.setAttribute('aria-expanded', String(open));
+  if (open) { renderSidePick(); (pick.querySelector('[aria-selected=true]') ?? pick.querySelector('[role=option]'))?.focus(); }
 }
 function renderChatBadge() {
   const n = P?.chat.totalUnread() ?? 0;
   const el = $('#chat-badge'); if (el) { el.textContent = n > 99 ? '99+' : n; el.hidden = !n; }
 }
+
+// Commands (palette, menus and keys read them from src/shell/commands.js).
+registerCommands([
+  { id: 'kiln.chat.open', title: 'Chat: Open Team Chat', category: 'Chat', keys: 'Ctrl+Shift+C', run: () => { location.hash = 'messages'; } },
+  { id: 'kiln.chat.toggleTeamChat', title: 'View: Toggle Team Chat', category: 'View', run: () => A['side-toggle']() },
+]);
 
 // ---------- Shared AI ----------
 // The team thread lives in the project's Y.Doc (array 'ai'), so every member sees it live and it persists.
@@ -1074,13 +1125,13 @@ async function connectProject(id) {
   const firstFile = ['main.py', 'README.md', 'index.html'].find((p) => filesMap(proj.doc).has(p)) ?? [...filesMap(proj.doc).keys()][0];
   if (firstFile && isWork()) openFile(firstFile);
 }
-// Keep the side panel's channel picker in step without remounting the message view.
+// Keep the side panel's conversation button and its open quick pick in step, without remounting the message view.
 function syncSideChatPicker() {
-  const sel = $('[data-act=side-channel]'); if (!sel || !P) return;
-  const all = [...P.chat.state.channels, ...P.chat.state.dms];
-  if (sel.options.length !== all.length) return renderSideChat();
-  all.forEach((c, i) => { const o = sel.options[i]; const label = (c.kind === 'dm' ? userOf(c.memberIds?.find((x) => x !== D.me) ?? D.me).name : '#' + c.name) + (c.unread ? ` (${c.unread})` : ''); if (o.textContent !== label) o.textContent = label; o.value = c.id; });
-  sel.value = P.chat.state.activeId ?? '';
+  const btn = $('[data-act=side-channel]'); if (!btn || !P) return;
+  const cur = sideChatAll().find((c) => c.id === P.chat.state.activeId);
+  const row = btn.querySelector('.side-chat-row');
+  if (cur && row) row.innerHTML = sideChatRow(cur);
+  if (sidePickOpen) renderSidePick();
 }
 
 // ---------- Router ----------
@@ -1187,6 +1238,8 @@ const A = {
   'sign-out': async () => { await auth.signOut().catch(() => {}); signOutLocal(); },
   'side-toggle': () => { S.sideOpen = !S.sideOpen; if (!isWork()) location.hash = 'code'; else renderSide(); },
   'side-tab': (b) => { S.side = b.dataset.v; S.sideOpen = true; renderSide(); },
+  'side-channel': () => sidePick(!sidePickOpen),
+  'side-pick': (b) => { sidePick(false); P?.chat.select(b.dataset.id).catch((e) => toast(e.message, 'triangle-alert')); $('[data-act=side-channel]')?.focus(); },
   dir: (b) => { const p = b.dataset.path; S.openDirs.has(p) ? S.openDirs.delete(p) : S.openDirs.add(p); renderTree(); },
   collapse: () => { S.openDirs.clear(); renderTree(); },
   'new-file': () => {
@@ -1330,7 +1383,6 @@ document.addEventListener('change', async (e) => {
     catch (err) { toast(err.message, 'triangle-alert'); loadSettingsData(); }
   }
   if (t.dataset.act === 'link-role') { S.linkRole = t.value; S.lastInvite = null; loadSettingsData(); }
-  if (t.dataset.act === 'side-channel') P?.chat.select(t.value);
   if (t.id === 'glb-up' && t.files[0]) {
     try {
       await ensureModeler();
