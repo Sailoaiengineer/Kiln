@@ -8,6 +8,7 @@ import { bindEditor } from './sync/monaco-binding.js';
 import { toMonacoMarkers } from './run/diagnostics.js';
 import { languageForPath, registerLanguages } from './languages/registry.js';
 import { registerFormatters } from './run/format.js';
+import { BASE_CPS, typeStep, minimalEdit, liveRegion } from './ai/typing.js';
 
 self.MonacoEnvironment = {
   getWorker(_, label) {
@@ -109,8 +110,22 @@ export function attachProject(d, aw, pid) {
   doc = d; awareness = aw; projectId = pid; current = null;
 }
 
-// Returns false when the file no longer exists in the project.
-export function clearAiLiveWrite() {
+// ---------- Live AI writes: the preview model types the streamed code in at a steady pace ----------
+// aiLive: the preview text is head + shown + tail. `target` is the block being typed; `shown` is how much of it is on screen.
+let aiLive = null, aiBadge = null, typeFrame = 0, typeT = 0, finishing = null, inserting = false;
+const reduceMotion = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+
+// Ends the live write. While text is still being typed the preview stays until it is done, then `done` runs.
+export function clearAiLiveWrite(done) {
+  if (!aiPreviewModel) { done?.(); return; }
+  if (aiLive && aiLive.shown !== aiLive.target && !reduceMotion()) { finishing = done ?? (() => {}); kick(); return; }
+  dropLive();
+  done?.();
+}
+
+function dropLive() {
+  cancelAnimationFrame(typeFrame);
+  typeFrame = 0; finishing = null; aiLive = null;
   if (!aiPreviewModel) return;
   if (editor) {
     aiDecos = editor.deltaDecorations(aiDecos, []);
@@ -120,6 +135,8 @@ export function clearAiLiveWrite() {
   aiPreviewModel.dispose();
   aiPreviewModel = null;
   aiRestorePath = null;
+  aiBadge?.remove(); aiBadge = null;
+  editor?.getContainerDomNode().classList.remove('ai-writing');
   current = null;
   if (restore) openInEditor(restore);
 }
@@ -127,54 +144,137 @@ export function clearAiLiveWrite() {
 export function setAiLiveWrite(live) {
   if (!editor) return;
   if (!live || !live.path) { clearAiLiveWrite(); return; }
+  finishing = null;
   const ytext = doc && filesMap(doc).get(live.path);
-  let text = ytext ? ytext.toString() : "";
-  // Apply completed blocks first, then the active streaming block
-  let startLine = 1;
-  let endLine = 1;
-  const applyOne = (src, search, replace) => {
-    if (!search) {
-      const lines = replace.split("\n");
-      startLine = 1;
-      endLine = Math.max(1, lines.length);
-      return replace;
-    }
-    const idx = src.indexOf(search);
-    if (idx === -1) return src;
-    const before = src.slice(0, idx);
-    startLine = before.split("\n").length;
-    endLine = startLine + Math.max(0, replace.split("\n").length - 1);
-    return before + replace + src.slice(idx + search.length);
-  };
-  for (const b of (live.completedBlocks || [])) text = applyOne(text, b.search, b.replace);
-  if (live.phase === "writing") text = applyOne(text, live.search, live.replace);
+  const blocks = live.completedBlocks || [];
+  const writing = live.phase === 'writing';
+  let text = (ytext ? ytext.toString() : '').replace(/\r\n?/g, '\n');
+  // Blocks before the one on screen land at once; the newest block keeps typing until the next block starts.
+  for (const b of blocks.slice(0, writing ? blocks.length : Math.max(0, blocks.length - 1))) {
+    const r = liveRegion(text, b.search, b.replace);
+    if (r.found) text = r.head + r.target + r.tail;
+  }
+  const last = writing ? { search: live.search ?? '', replace: live.replace ?? '', key: blocks.length }
+    : blocks.length ? { ...blocks[blocks.length - 1], key: blocks.length - 1 } : null;
+  const r = last ? liveRegion(text, last.search, last.replace) : null;
+  const same = !!aiLive && !!last && aiLive.path === live.path && aiLive.key === last.key;
+  const follow = live.follow !== false;
+  aiLive = r?.found
+    ? { ...(same ? aiLive : { shown: '', carry: 0 }), path: live.path, key: last.key, head: r.head, tail: r.tail, target: r.target, writing, follow }
+    : { path: live.path, key: last?.key ?? -1, head: text, tail: '', target: '', shown: '', carry: 0, writing, follow };
 
   if (!aiPreviewModel) {
     aiRestorePath = current || (ytext ? live.path : null);
     aiSavedReadOnly = editor.getOption(monaco.editor.EditorOption.readOnly);
     binding?.destroy();
     binding = null;
-    aiPreviewModel = monaco.editor.createModel(text, langOf(live.path));
+    aiPreviewModel = monaco.editor.createModel('', langOf(live.path));
     editor.setModel(aiPreviewModel);
     editor.updateOptions({ readOnly: true });
-  } else {
-    if (aiPreviewModel.getLanguageId() !== langOf(live.path)) {
-      monaco.editor.setModelLanguage(aiPreviewModel, langOf(live.path));
-    }
-    if (aiPreviewModel.getValue() !== text) aiPreviewModel.setValue(text);
+    const host = editor.getContainerDomNode();
+    if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+    host.classList.add('ai-writing'); // the typing caret below replaces Monaco's own cursor
+    aiBadge = Object.assign(document.createElement('div'), { className: 'ai-live-badge' });
+    host.append(aiBadge);
   }
-  const lineCount = aiPreviewModel.getLineCount();
-  const s = Math.max(1, Math.min(startLine, lineCount));
-  const e = Math.max(s, Math.min(endLine, lineCount));
-  aiDecos = editor.deltaDecorations(aiDecos, [{
-    range: new monaco.Range(s, 1, e, aiPreviewModel.getLineMaxColumn(e)),
-    options: { isWholeLine: true, className: "ai-live-line", linesDecorationsClassName: "ai-live-gutter" },
-  }]);
-  if (live.follow !== false) editor.revealLineInCenterIfOutsideViewport(e);
+  if (aiPreviewModel.getLanguageId() !== langOf(live.path)) monaco.editor.setModelLanguage(aiPreviewModel, langOf(live.path));
+  aiBadge.textContent = languageForPath(live.path).name;
+  kick();
+}
+
+// Writes the preview text with one minimal edit, then moves the caret, highlight and follow.
+function paint() {
+  if (!aiPreviewModel || !aiLive) return;
+  const { head, shown, tail, target, writing, follow } = aiLive;
+  const model = aiPreviewModel;
+  const edit = minimalEdit(model.getValue(), head + shown + tail);
+  if (edit.start !== edit.end || edit.text) {
+    model.applyEdits([{ range: monaco.Range.fromPositions(model.getPositionAt(edit.start), model.getPositionAt(edit.end)), text: edit.text, forceMoveMarkers: true }]);
+  }
+  const caret = model.getPositionAt(head.length + shown.length);
+  const decos = [];
+  if (target) {
+    const from = model.getPositionAt(head.length).lineNumber;
+    decos.push({
+      range: new monaco.Range(from, 1, caret.lineNumber, model.getLineMaxColumn(caret.lineNumber)),
+      options: { isWholeLine: true, className: 'ai-live-line', linesDecorationsClassName: 'ai-live-gutter' },
+    });
+  }
+  if (writing || shown !== target) {
+    decos.push({
+      range: new monaco.Range(caret.lineNumber, caret.column, caret.lineNumber, caret.column),
+      options: { afterContentClassName: 'ai-type-caret', stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges },
+    });
+  }
+  aiDecos = editor.deltaDecorations(aiDecos, decos);
+  if (follow) editor.revealLineInCenterIfOutsideViewport(caret.lineNumber);
+}
+
+function kick() {
+  if (!typeFrame) typeFrame = requestAnimationFrame(tick);
+}
+
+function tick(now) {
+  typeFrame = 0;
+  if (!aiPreviewModel || !aiLive) return;
+  const a = aiLive;
+  const dt = typeT ? Math.min(now - typeT, 100) : 0; // a background tab can resume with a huge gap
+  typeT = now;
+  if (reduceMotion()) a.shown = a.target;
+  else ({ text: a.shown, carry: a.carry } = typeStep(a.target, a.shown, dt, a.carry));
+  paint();
+  if (a.shown !== a.target) { kick(); return; }
+  typeT = 0;
+  if (finishing) { const done = finishing; dropLive(); done(); }
+}
+
+// Types `text` at the caret. The animation goes in with applyEdits (no undo entries); at the end the animated
+// text is taken out and the whole insert is pushed as one undoable edit. Returns false if nothing can be typed here.
+export function insertAtCursor(text) {
+  const model = editor?.getModel();
+  if (!model || inserting || aiPreviewModel || editor.getOption(monaco.editor.EditorOption.readOnly)) return false;
+  const code = String(text ?? '').replace(/\r\n?/g, '\n');
+  const start = model.getOffsetAt(editor.getPosition());
+  const at = (n) => model.getPositionAt(start + n);
+  const span = (a, b) => monaco.Range.fromPositions(at(a), at(b));
+  const commit = (shown) => {
+    if (shown) model.applyEdits([{ range: span(0, shown), text: '' }]);
+    model.pushEditOperations([], [{ range: span(0, 0), text: code, forceMoveMarkers: true }], () => null);
+    if (editor.getModel() === model) editor.setPosition(at(code.length));
+  };
+  if (!code || reduceMotion()) { commit(0); return true; }
+
+  inserting = true;
+  editor.updateOptions({ readOnly: true }); // the user's keys stay out of the animated range
+  const cps = Math.max(BASE_CPS, code.length / 1.5); // a long snippet still lands in about 1.5 s
+  let shown = '', carry = 0, last = 0, frame = 0;
+  const end = () => {
+    cancelAnimationFrame(frame);
+    inserting = false;
+    editor.updateOptions({ readOnly: false });
+    commit(shown.length);
+  };
+  const step = (now) => {
+    if (editor.getModel() !== model) { end(); return; }
+    const dt = last ? Math.min(now - last, 100) : 0;
+    last = now;
+    const r = typeStep(code, shown, dt, carry, cps);
+    carry = r.carry;
+    if (r.text.length > shown.length) {
+      model.applyEdits([{ range: span(shown.length, shown.length), text: r.text.slice(shown.length) }]);
+      shown = r.text;
+    }
+    editor.setPosition(at(shown.length));
+    editor.revealPositionInCenterIfOutsideViewport(at(shown.length));
+    if (shown.length < code.length) frame = requestAnimationFrame(step);
+    else end();
+  };
+  frame = requestAnimationFrame(step);
+  return true;
 }
 
 export function openInEditor(path) {
-  if (aiPreviewModel) clearAiLiveWrite();
+  if (aiPreviewModel) dropLive();
   const ytext = doc && filesMap(doc).get(path);
   if (!editor || !ytext) return false;
   if (path === current) return true;

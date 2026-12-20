@@ -787,6 +787,12 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .45; cu
   pointer-events: auto;
 }
 .ai-live-follow:hover { color: var(--text); }
+/* Typing point of a live AI write, and the language badge under the banner at the top-right of the editor */
+.monaco-editor .ai-type-caret { display: inline-block; width: 2px; height: 18px; margin-left: -1px; vertical-align: -3px; background: var(--accent); animation: ai-type-blink 1s steps(1) infinite; }
+@keyframes ai-type-blink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .monaco-editor .ai-type-caret { animation: none; } }
+.ai-writing .monaco-editor .cursor { display: none; }
+.ai-live-badge { position: absolute; top: 34px; right: 16px; z-index: 6; height: 18px; padding: 0 7px; display: flex; align-items: center; border-radius: var(--r-sm); border: 1px solid var(--accent-border); background: var(--bg-elev); color: var(--text); font-size: 11px; pointer-events: none; }
 .ai-live-follow.on {
   border-color: var(--accent-border);
   color: var(--text);
