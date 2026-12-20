@@ -499,6 +499,7 @@ export function renderAiThread(host, ctx) {
     try {
       const res = kind === 'apply' ? await applyProposal(c.doc, id, c.me.id) : await rejectProposal(c.doc, id, c.me.id);
       if (res && res.ok === false) c.toast?.(res.reason || 'Could not update this edit', 'triangle-alert');
+      else c.onDecided?.(kind, c.doc.getMap('aiEdits').get(id)?.path);
     } catch (e) {
       c.toast?.(e.message || 'Could not update this edit', 'triangle-alert');
     }

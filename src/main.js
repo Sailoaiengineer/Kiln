@@ -706,6 +706,7 @@ function aiCtx(compact) {
     openFile: (path) => { if (!isWork()) location.hash = 'code'; openFile(path); },
     insertText: (text) => insertIntoEditor(text),
     onLiveEdit: (live) => handleAiLiveEdit(live),
+    onDecided: (kind, path) => onAiDecided(kind, path),
     projectName: project()?.name ?? '', toast, refreshSources: () => loadAi().then(refreshAi), compact,
   };
 }
@@ -809,15 +810,27 @@ extHost.subscribe(() => {
   }
 });
 
+let lastLivePath = null;
+// After Keep or Undo on an AI edit: drop the preview; Keep opens the real file so the new code stays in view.
+function onAiDecided(kind, path) {
+  const shown = lastLivePath; lastLivePath = null;
+  $('#ai-live-banner')?.setAttribute('hidden', '');
+  ed?.clearAiLiveWrite();
+  const open = path ?? shown;
+  if (kind === 'apply' && open && P && filesMap(P.proj.doc).has(open)) openFile(open);
+}
 function handleAiLiveEdit(live) {
   const banner = $('#ai-live-banner');
   const label = $('#ai-live-text');
   const hideBanner = () => { if (banner) banner.hidden = true; };
   if (!live) {
-    // The stream is over, but the editor keeps typing the last block; the banner goes when that is done.
-    if (ed) ed.clearAiLiveWrite(hideBanner); else hideBanner();
+    // The stream is over: the editor finishes typing, then keeps the code on screen until Keep or Undo.
+    const path = lastLivePath;
+    if (!ed || !path) { hideBanner(); return; }
+    ed.clearAiLiveWrite(() => { if (label) label.textContent = `Kiln AI wrote ${path}. Keep or Undo it in the Kiln AI panel.`; }, true);
     return;
   }
+  lastLivePath = live.path;
   if (banner && label) {
     banner.querySelector('.pulse')?.replaceWith(Object.assign(document.createElement('span'), { className: 'ai-live-ico', innerHTML: icon('sparkle', 13) }));
     label.textContent = live.phase === 'writing'
@@ -1434,8 +1447,13 @@ async function connectProject(id) {
   if (await proj.whenSynced === false) return;
   if (gen !== connectGen) return;
   renderTree();
-  const firstFile = ['main.py', 'README.md', 'index.html'].find((p) => filesMap(proj.doc).has(p)) ?? [...filesMap(proj.doc).keys()][0];
-  if (firstFile && isWork()) openFile(firstFile);
+  openFirstFile();
+}
+function openFirstFile() {
+  if (!P || S.active || !isWork()) return;
+  const files = filesMap(P.proj.doc);
+  const first = ['main.py', 'README.md', 'index.html'].find((p) => files.has(p)) ?? [...files.keys()][0];
+  if (first) openFile(first);
 }
 // Keep the side panel's conversation button and its open quick pick in step, without remounting the message view.
 function syncSideChatPicker() {
@@ -1909,11 +1927,13 @@ async function boot() {
     await loadBootstrap(null);
     const personal = await ensurePersonal(); // every user has one, so the switcher always lists it
     target = pickStartProject(D.projects, target) ?? personal;
+    if (target === personal) S.sideOpen = false; // team chat has nothing to show in the personal workspace
     if (!$('.shell')) { $('#app').innerHTML = shellHtml(); initDivider(); initShell(); }
     if (target) await connectProject(target);
     renderNotifs(); renderOnline();
     if (location.hash === '#signin' || !location.hash) location.hash = target ? 'code' : 'hub';
     route();
+    openFirstFile(); // connectProject skipped it while the start page was still showing
     loadAccount(); // fills the verification banner once the shell exists
   } catch (e) {
     if (e.status === 401) return signOutLocal();

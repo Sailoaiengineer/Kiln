@@ -821,3 +821,4 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .45; cu
 }
 .rail-ext-btn:hover .tip { opacity: 1; }
 .sidebar .ai-ext, .sidebar .explorer { width: auto; border-right: 0; }
+.monaco-host.ai-writing > .ed-empty { display: none; }

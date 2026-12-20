@@ -115,20 +115,21 @@ export function attachProject(d, aw, pid) {
 
 // ---------- Live AI writes: the preview model types the streamed code in at a steady pace ----------
 // aiLive: the preview text is head + shown + tail. `target` is the block being typed; `shown` is how much of it is on screen.
-let aiLive = null, aiBadge = null, typeFrame = 0, typeT = 0, finishing = null, inserting = false;
+let aiLive = null, aiBadge = null, typeFrame = 0, typeT = 0, finishing = null, keeping = false, inserting = false;
 const reduceMotion = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
 
 // Ends the live write. While text is still being typed the preview stays until it is done, then `done` runs.
-export function clearAiLiveWrite(done) {
+// keep: when the typing is done, leave the finished code on screen (read-only) until Keep/Undo or another file opens.
+export function clearAiLiveWrite(done, keep = false) {
   if (!aiPreviewModel) { done?.(); return; }
-  if (aiLive && aiLive.shown !== aiLive.target && !reduceMotion()) { finishing = done ?? (() => {}); kick(); return; }
-  dropLive();
+  if (aiLive && aiLive.shown !== aiLive.target && !reduceMotion()) { finishing = done ?? (() => {}); keeping = keep; kick(); return; }
+  if (keep) { if (aiLive) { aiLive.writing = false; paint(); } } else dropLive();
   done?.();
 }
 
 function dropLive() {
   cancelAnimationFrame(typeFrame);
-  typeFrame = 0; finishing = null; aiLive = null;
+  typeFrame = 0; finishing = null; keeping = false; aiLive = null;
   if (!aiPreviewModel) return;
   if (editor) {
     aiDecos = editor.deltaDecorations(aiDecos, []);
@@ -147,7 +148,7 @@ function dropLive() {
 export function setAiLiveWrite(live) {
   if (!editor) return;
   if (!live || !live.path) { clearAiLiveWrite(); return; }
-  finishing = null;
+  finishing = null; keeping = false;
   const ytext = doc && filesMap(doc).get(live.path);
   const blocks = live.completedBlocks || [];
   const writing = live.phase === 'writing';
@@ -228,7 +229,7 @@ function tick(now) {
   paint();
   if (a.shown !== a.target) { kick(); return; }
   typeT = 0;
-  if (finishing) { const done = finishing; dropLive(); done(); }
+  if (finishing) { const done = finishing; finishing = null; if (keeping) { a.writing = false; paint(); } else dropLive(); done(); }
 }
 
 // Types `text` at the caret. The animation goes in with applyEdits (no undo entries); at the end the animated
