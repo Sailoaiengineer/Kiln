@@ -243,6 +243,49 @@ test('GitHub callback creates a user from the primary verified email and returns
   assert.equal(row.password_hash, null);
 }));
 
+test('desktop handoff: the browser gets a page, the app claims the session once with its secret', () => withApp({ ...OAUTH, oauthHandoff: true }, async (t) => {
+  const { base, app } = t;
+  const { createHash, randomBytes } = await import('node:crypto');
+  app.ctx.fetch = providerFetch({
+    'https://oauth2.googleapis.com/token': () => ({ access_token: 'ya29' }),
+    'https://openidconnect.googleapis.com/v1/userinfo': () => ({ sub: 'g-77', email: 'Desk@Example.com', email_verified: true, name: 'Desk' }),
+  });
+  const secret = randomBytes(32).toString('base64url');
+  const handoff = createHash('sha256').update(secret).digest('base64url');
+  const claim = (s) => t.api('POST', '/api/auth/oauth/handoff', { secret: s });
+  assert.deepEqual((await claim(secret)).data, { pending: true });
+  const r = await fetch(`${base}/api/auth/oauth/google/start?handoff=${handoff}`, { redirect: 'manual' });
+  const state = new URL(r.headers.get('location')).searchParams.get('state');
+  const cookie = r.headers.getSetCookie()[0].split(';')[0];
+  const cb = await fetch(`${base}/api/auth/oauth/google/callback?code=c&state=${state}`, { redirect: 'manual', headers: { cookie } });
+  assert.equal(cb.status, 200);
+  assert.equal(cb.headers.get('location'), null, 'no token in a redirect the browser keeps');
+  assert.match(await cb.text(), /You are signed in to Kiln/);
+  assert.equal((await claim(handoff)).data.pending, true, 'the hash in the browser URL is not the secret');
+  const { token } = (await claim(secret)).data;
+  assert.equal((await t.api('GET', '/api/auth/me', undefined, token)).data.user.email, 'desk@example.com');
+  assert.deepEqual((await claim(secret)).data, { pending: true }, 'single use');
+}));
+
+test('desktop handoff: failures reach the app; servers without the flag refuse handoff', async () => {
+  await withApp({ ...OAUTH, oauthHandoff: true }, async (t) => {
+    const secret = 'a'.repeat(43);
+    const { createHash } = await import('node:crypto');
+    const handoff = createHash('sha256').update(secret).digest('base64url');
+    const r = await fetch(`${t.base}/api/auth/oauth/github/start?handoff=${handoff}`, { redirect: 'manual' });
+    const state = new URL(r.headers.get('location')).searchParams.get('state');
+    const cookie = r.headers.getSetCookie()[0].split(';')[0];
+    const cb = await fetch(`${t.base}/api/auth/oauth/github/callback?error=access_denied&state=${state}`, { redirect: 'manual', headers: { cookie } });
+    assert.equal(cb.status, 400);
+    assert.deepEqual((await t.api('POST', '/api/auth/oauth/handoff', { secret })).data, { error: 'denied' });
+    assert.equal((await fetch(`${t.base}/api/auth/oauth/github/start?handoff=short`, { redirect: 'manual' })).status, 400);
+  });
+  await withApp(OAUTH, async (t) => {
+    assert.equal((await fetch(`${t.base}/api/auth/oauth/github/start?handoff=${'b'.repeat(43)}`, { redirect: 'manual' })).status, 400);
+    assert.equal((await t.api('POST', '/api/auth/oauth/handoff', { secret: 'a'.repeat(43) })).status, 404);
+  });
+});
+
 test('GitHub callback refuses a password account with the same verified email (attack: the stranger owns that password)', () => withApp(OAUTH, async (t) => {
   const { base, app } = t;
   const victim = 'victim@corp.test';

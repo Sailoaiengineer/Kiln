@@ -108,7 +108,7 @@ export default {
 
     // ---- OAuth connect (only when GITHUB_CLIENT_ID is set). The state is single use, expires after 10 minutes,
     // is bound to the user who started the flow, and must match a cookie set on that same browser at /start.
-    if (config.github.clientId) {
+    if (config.github.clientId && config.githubRepoOAuth !== false) { // the desktop app turns this off: its GitHub app has only the sign-in callback
       const states = new Map(); // state -> { userId, exp }; shortcut: in memory, so pending connects are lost on restart and not shared across instances
       const redirectUri = `${config.publicUrl}/api/github/oauth/callback`;
 

@@ -481,7 +481,7 @@ describe('preload.cjs', () => {
   test('exposes exactly the documented keys under window.kilnDesktop and nothing else', () => {
     const { exposed, api } = loadPreload();
     assert.deepEqual(Object.keys(exposed), ['kilnDesktop']);
-    assert.deepEqual(Object.keys(api).sort(), ['isDesktop', 'onDeepLink', 'openServerPicker', 'platform', 'version']);
+    assert.deepEqual(Object.keys(api).sort(), ['isDesktop', 'onDeepLink', 'openServerPicker', 'openSignIn', 'platform', 'saveSignIn', 'signInStatus', 'version']);
   });
 
   test('values have the expected types and never expose ipcRenderer or a channel bridge', () => {

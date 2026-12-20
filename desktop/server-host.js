@@ -1,7 +1,7 @@
 // Runs the Kiln server inside the desktop app (local mode). Plain Node, no electron import, so node:test runs it.
 import { randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { join, resolve } from 'node:path';
@@ -51,6 +51,42 @@ export async function loadOrCreateSecretKey(dataRoot) {
   }
 }
 
+// Google and GitHub sign-in keys the person saved in the app (dataRoot/oauth.json, mode 0600, next to secret.key).
+// shortcut: stored as plain JSON like secret.key; move both to the OS keychain (safeStorage) if the data folder is ever shared.
+const PROVIDERS = ['github', 'google'];
+const ID_RE = /^[\w.-]{4,200}$/;
+const SECRET_RE = /^[\w.-]{8,200}$/;
+
+export async function loadOAuthKeys(dataRoot) {
+  try {
+    const raw = JSON.parse(await readFile(join(dataRoot, 'oauth.json'), 'utf8'));
+    const out = {};
+    for (const p of PROVIDERS) {
+      const c = raw?.[p];
+      if (ID_RE.test(c?.clientId ?? '') && SECRET_RE.test(c?.clientSecret ?? '')) out[p] = { clientId: c.clientId, clientSecret: c.clientSecret };
+    }
+    return out;
+  } catch (e) {
+    if (e.code !== 'ENOENT') console.warn('[kiln] ignoring unreadable oauth.json:', e.message);
+    return {};
+  }
+}
+
+// Validates and saves one provider's keys. Throws an Error with a message for the person. Returns the new key set.
+export async function saveOAuthKeys(dataRoot, provider, clientId, clientSecret) {
+  if (!PROVIDERS.includes(provider)) throw new Error('Unknown sign-in provider.');
+  const id = String(clientId ?? '').trim();
+  const secret = String(clientSecret ?? '').trim();
+  if (!ID_RE.test(id)) throw new Error('That Client ID does not look right. Copy it again from the provider page.');
+  if (!SECRET_RE.test(secret)) throw new Error('That Client secret does not look right. Copy it again from the provider page.');
+  const keys = { ...(await loadOAuthKeys(dataRoot)), [provider]: { clientId: id, clientSecret: secret } };
+  const file = join(dataRoot, 'oauth.json');
+  const tmp = `${file}.${randomBytes(4).toString('hex')}.tmp`;
+  await writeFile(tmp, JSON.stringify(keys, null, 2), { mode: 0o600 });
+  await rename(tmp, file);
+  return keys;
+}
+
 // A port that is free right now. The server then listens on it; startLocalServer retries if another process takes it first.
 function freePort() {
   return new Promise((done, fail) => {
@@ -94,6 +130,7 @@ export async function startLocalServer({ dataRoot, distDir, log, sandbox, server
   await chmod(root, 0o700);
   const secretKey = await loadOrCreateSecretKey(root);
   const chosenSandbox = sandbox ?? (await detectSandbox());
+  const oauthKeys = await loadOAuthKeys(root);
   const { createApp } = await import(serverDir ? pathToFileURL(join(resolve(serverDir), 'app.js')).href : '../server/app.js');
 
   for (let attempt = 1; attempt <= 2; attempt++) {
@@ -107,6 +144,9 @@ export async function startLocalServer({ dataRoot, distDir, log, sandbox, server
       publicUrl: url,
       distDir: dist,
       log,
+      ...oauthKeys, // overrides GITHUB_/GOOGLE_CLIENT_* env only for a provider saved in the app
+      oauthHandoff: true, // sign-in finishes in the system browser and is claimed by the app (server/modules/auth/oauth.js)
+      githubRepoOAuth: false,
     });
     try {
       await listen(app.server, port);
@@ -116,7 +156,20 @@ export async function startLocalServer({ dataRoot, distDir, log, sandbox, server
       throw e;
     }
     let closing;
-    return { url, port, sandbox: chosenSandbox, close: () => (closing ??= app.close()) };
+    const { config } = app.ctx;
+    return {
+      url, port, sandbox: chosenSandbox, close: () => (closing ??= app.close()),
+      // What the setup screen shows. Never the secrets.
+      oauthStatus: () => Object.fromEntries(PROVIDERS.map((p) => [p, {
+        configured: Boolean(config[p]?.clientId && config[p]?.clientSecret),
+        callback: `${url}/api/auth/oauth/${p}/callback`,
+      }])),
+      // Saves the keys and turns the provider on at once: the auth routes read config[p] on every request.
+      setOAuth: async (provider, clientId, clientSecret) => {
+        const keys = await saveOAuthKeys(root, provider, clientId, clientSecret);
+        config[provider] = keys[provider];
+      },
+    };
   }
   throw new Error('Could not find a free port for the Kiln server.');
 }

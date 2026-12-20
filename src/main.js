@@ -35,6 +35,7 @@ import { searchFiles, previewOf, replaceInText, changeSpan } from './search-mode
 import './search-view.css';
 import { openImportDialog } from './scm/import-dialog.js';
 import { mountHistory } from './history/panel.js';
+import { desktopSignIn, startDesktopSignIn, cancelDesktopSignIn, showSignInSetup } from './account/oauth-desktop.js';
 import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink, noteAccount, loadAccount, noticeHtml, clearNotice } from './account/email.js';
 import { takeEmailLink } from './account/email-model.js';
 import { initPalette, openPalette, registerPaletteCommands } from './shell/palette.js';
@@ -1532,7 +1533,14 @@ function signinHtml() {
     </div><div class="toasts" id="toasts" role="status" aria-live="polite"></div></div>`;
 }
 
+// Desktop app on its own server: both buttons work; one not set up yet opens its setup form.
+let deskSignIn = null;
 async function loadProviders() {
+  deskSignIn = await desktopSignIn();
+  if (deskSignIn) {
+    for (const k of ['github', 'google']) { const b = $('#oa-' + k); if (b) { b.disabled = false; b.title = deskSignIn[k].configured ? '' : 'Set up on this computer first'; } }
+    return;
+  }
   try {
     const p = await auth.providers();
     for (const k of ['github', 'google']) { const b = $('#oa-' + k); if (b) { b.disabled = !p[k]; b.title = p[k] ? '' : 'Not set up on this server'; } }
@@ -1557,7 +1565,13 @@ const A = {
   'ext-sb': (b) => { const it = extHost.listStatusItems()[Number(b.dataset.idx)]; if (it?.onClick) it.onClick(); else { const p = extHost.listPanels().find((x) => x.extId === it?.extId); if (p) { S.leftPane = 'ext:' + p.id; renderLeftPane(); } } },
   'ai-ext-close': () => { S.leftPane = 'explorer'; if (S.route === 'ai') history.replaceState(null, '', '#code'); S.route = 'code'; renderLeftPane(); },
   'sign-mode': () => { signMode = signMode === 'in' ? 'up' : 'in'; $('#app').innerHTML = signinHtml(); initSigninArt(); loadProviders(); },
-  oauth: (b) => { location.href = auth.oauthUrl(b.dataset.v); },
+  oauth: (b) => {
+    const p = b.dataset.v;
+    if (!deskSignIn) { location.href = auth.oauthUrl(p); return; }
+    const back = (msg) => { cancelDesktopSignIn(); $('#app').innerHTML = signinHtml(); initSigninArt(); loadProviders(); if (msg) { $('#si-err').style.color = ''; $('#si-err').textContent = msg; } };
+    if (!deskSignIn[p].configured) return showSignInSetup(p, deskSignIn[p], { back });
+    startDesktopSignIn(p, { say: (m) => { const el = $('#si-err'); if (el) { el.style.color = ''; el.textContent = m; } }, onToken: () => boot() });
+  },
   'sign-out': async () => { await auth.signOut().catch(() => {}); signOutLocal(); },
   'side-toggle': () => toggleAuxBar(),
   'command-center': (b) => { if (!runCommand('workbench.action.showCommands')) A['ws-menu'](b); },

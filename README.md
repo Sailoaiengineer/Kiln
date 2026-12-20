@@ -13,7 +13,7 @@ Kiln is a collaborative workspace for small game and 3D teams. You code together
 
 ## What works
 
-- **Accounts:** email and password sign-up with email verification and password reset. GitHub and Google sign-in turn on when you set their OAuth keys.
+- **Accounts:** email and password sign-up with email verification and password reset. One-click GitHub and Google sign-in once you add your own OAuth keys (see [docs/SIGN-IN-SETUP.md](docs/SIGN-IN-SETUP.md)); the desktop app signs in through your normal browser.
 - **Projects and roles:** Owner, Admin, Editor and Viewer. Invite links carry a role. Viewers can read but not edit.
 - **Live co-editing:** files sync through Yjs, so everyone sees each other's cursors and edits as they type.
 - **Editor:** syntax highlighting, file types and icons for 95 languages (every language Monaco ships, plus Haskell, Zig, Nim, OCaml, Erlang, Fortran, Crystal, Groovy, Prolog, TOML and Makefile).

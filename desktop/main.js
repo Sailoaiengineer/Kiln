@@ -108,6 +108,29 @@ function main() {
   ipcMain.on('kiln:open-picker', (e) => {
     if (fromApp(e)) openPicker();
   });
+  // Google and GitHub sign-in on This computer. Only the app window, and only while it shows the local server.
+  const localFor = (e) => (fromApp(e) && localServer && appOrigin === new URL(localServer.url).origin ? localServer : null);
+  const PROVIDER_RE = /^(github|google)$/;
+  ipcMain.handle('kiln:signin:status', (e) => localFor(e)?.oauthStatus() ?? null);
+  ipcMain.handle('kiln:signin:save', async (e, provider, clientId, clientSecret) => {
+    const server = localFor(e);
+    if (!server) return { ok: false, error: 'Sign-in setup works only for Kiln on this computer.' };
+    try {
+      await server.setOAuth(provider, clientId, clientSecret);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+  // Opens the sign-in in the person's own browser, where they are usually already signed in to Google or GitHub.
+  ipcMain.handle('kiln:signin:open', (e, provider, handoff) => {
+    const server = localFor(e);
+    if (!server || !PROVIDER_RE.test(provider) || !/^[A-Za-z0-9_-]{43}$/.test(handoff)) return false;
+    return shell.openExternal(`${server.url}/api/auth/oauth/${provider}/start?handoff=${handoff}`).then(() => true, (err) => {
+      log('openExternal failed', err.message);
+      return false;
+    });
+  });
   ipcMain.handle('kiln:picker:get', (e) => {
     if (!fromPicker(e)) throw new Error('Not allowed from this page.');
     return snapshot();

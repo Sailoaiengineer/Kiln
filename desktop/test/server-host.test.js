@@ -161,3 +161,29 @@ test('detectSandbox is process when docker is missing, docker when its info comm
   await chmod(slow, 0o755);
   assert.equal(await detectSandbox({ command: slow, timeoutMs: 300 }), 'process');
 }));
+
+test('sign-in keys saved in the app turn the provider on at once and survive a restart; secrets never leave', () => withTemp(async (root) => {
+  const dataRoot = join(root, 'kiln');
+  const distDir = await fakeDist(root);
+  const providers = async (url) => (await fetch(`${url}/api/auth/providers`)).json();
+  const first = await startLocalServer({ dataRoot, distDir, sandbox: 'process', log: () => {} });
+  try {
+    assert.equal((await providers(first.url)).google, false);
+    await assert.rejects(first.setOAuth('google', 'x', 'y'), /Client ID/);
+    await first.setOAuth('google', '123-abc.apps.googleusercontent.com', 'GOCSPX-secret_value');
+    assert.equal((await providers(first.url)).google, true);
+    const status = first.oauthStatus();
+    assert.deepEqual(status.google, { configured: true, callback: `${first.url}/api/auth/oauth/google/callback` });
+    assert.equal(JSON.stringify(status).includes('GOCSPX'), false);
+    if (process.platform !== 'win32') assert.equal((await stat(join(dataRoot, 'oauth.json'))).mode & 0o777, 0o600);
+  } finally {
+    await first.close();
+  }
+  const second = await startLocalServer({ dataRoot, distDir, sandbox: 'process', log: () => {} });
+  try {
+    assert.equal((await providers(second.url)).google, true);
+    assert.equal((await fetch(`${second.url}/api/github/oauth/start`)).status, 404, 'repo-connect OAuth stays off: its route is not mounted');
+  } finally {
+    await second.close();
+  }
+}));

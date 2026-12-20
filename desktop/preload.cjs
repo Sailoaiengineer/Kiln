@@ -13,6 +13,10 @@ contextBridge.exposeInMainWorld('kilnDesktop', {
   isDesktop: true,
   platform: process.platform,
   version: () => ipcRenderer.invoke('kiln:version'),
+  // Google and GitHub sign-in when the app runs Kiln on this computer. signInStatus() is null otherwise.
+  signInStatus: () => ipcRenderer.invoke('kiln:signin:status'),
+  saveSignIn: (provider, clientId, clientSecret) => ipcRenderer.invoke('kiln:signin:save', String(provider), String(clientId), String(clientSecret)),
+  openSignIn: (provider, handoff) => ipcRenderer.invoke('kiln:signin:open', String(provider), String(handoff)),
   openServerPicker: () => {
     ipcRenderer.send('kiln:open-picker');
   },
