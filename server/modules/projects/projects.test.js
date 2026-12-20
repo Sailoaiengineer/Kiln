@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { boot, makeUser, makeProject, addMember, wsClient } from '../../test/helpers.js';
 import { connectY } from '../../test/yclient.js';
 import { sha256 } from '../../lib/access.js';
+const DAY = 86400000;
 // Key sets of the v1 prototype's fake data (src/data.js, now removed): the UI still reads these shapes.
 const SHAPE = {
   user: ['color', 'email', 'id', 'name', 'online', 'role', 'title'],
-  project: ['desc', 'icon', 'id', 'members', 'name', 'online', 'role'],
+  project: ['desc', 'icon', 'id', 'members', 'name', 'online', 'personal', 'role'],
   activity: ['who', 'time', 'text', 'sub'],
   notification: ['id', 'type', 'icon', 'text', 'time'],
 };
@@ -540,5 +541,98 @@ test('invite links carry the creator\'s current authority: dead once the creator
     assert.equal((await moved.call('Owner', 'POST', moved.url('/transfer'), { userId: moved.id('Admin') })).status, 200);
     const heirLink = await t.api('POST', `/api/invites/${adminLink}/accept`, {}, makeUser(t.ctx.db, 'Late C').token);
     assert.equal(heirLink.data.role, 'Editor', 'the former Owner is now an Admin, so their Admin link grants Editor at most');
+  } finally { await t.close(); }
+});
+
+const PERSONAL_SHARE = 'Your personal workspace is just for you. Create a project to work with others.';
+
+test('personal workspace: created on first call, the same project on every later call, one under concurrent calls', async () => {
+  const t = await boot();
+  try {
+    const { user, token } = makeUser(t.ctx.db, 'Solo');
+    const first = await t.api('POST', '/api/projects/personal', undefined, token);
+    assert.equal(first.status, 200);
+    assert.equal(first.data.name, 'Personal');
+    assert.equal(first.data.role, 'Owner');
+    assert.equal(first.data.personal, true);
+    assert.deepEqual(first.data.members, [user.id]);
+    const files = await t.ctx.services.sync.getProjectFiles(first.data.id);
+    assert.deepEqual([...files.keys()].sort(), ['README.md', 'app.js', 'index.html', 'main.py', 'style.css']);
+    assert.equal(t.ctx.db.prepare('SELECT owner_id, personal FROM projects WHERE id = ?').get(first.data.id).personal, 1);
+
+    const again = await t.api('POST', '/api/projects/personal', undefined, token);
+    assert.equal(again.data.id, first.data.id, 'second call returns the same project');
+
+    const burst = await Promise.all([1, 2, 3, 4].map(() => t.api('POST', '/api/projects/personal', undefined, token)));
+    assert.ok(burst.every((r) => r.status === 200 && r.data.id === first.data.id), 'concurrent calls share one project');
+    assert.equal(t.ctx.db.prepare('SELECT COUNT(*) AS n FROM projects WHERE owner_id = ? AND personal = 1').get(user.id).n, 1);
+
+    const other = makeUser(t.ctx.db, 'Other');
+    assert.notEqual((await t.api('POST', '/api/projects/personal', undefined, other.token)).data.id, first.data.id, 'each user gets their own');
+    assert.equal((await t.api('POST', '/api/projects/personal')).status, 401);
+  } finally { await t.close(); }
+});
+
+test('the personal flag is false for ordinary projects and true for the personal one, in GET and bootstrap', async () => {
+  const t = await boot();
+  try {
+    const { token } = makeUser(t.ctx.db, 'Mixed');
+    const personal = (await t.api('POST', '/api/projects/personal', undefined, token)).data.id;
+    const shared = (await t.api('POST', '/api/projects', { name: 'team' }, token)).data.id;
+    const list = (await t.api('GET', '/api/projects', undefined, token)).data;
+    assert.equal(list.find((p) => p.id === personal).personal, true);
+    assert.equal(list.find((p) => p.id === shared).personal, false);
+    assert.equal((await t.api('GET', `/api/projects/${personal}`, undefined, token)).data.personal, true);
+    const boot2 = (await t.api('GET', '/api/bootstrap', undefined, token)).data;
+    assert.equal(boot2.projects.find((p) => p.id === personal).personal, true);
+    assert.equal(boot2.projects.find((p) => p.id === shared).personal, false);
+    assert.ok(boot2.projects.every((p) => SHAPE.project.every((k) => k in p) && Object.keys(p).sort().join() === SHAPE.project.join()));
+  } finally { await t.close(); }
+});
+
+test('the personal workspace refuses invites, direct member adds, accepts, transfers and deletes with 403', async () => {
+  const t = await boot();
+  try {
+    const solo = makeUser(t.ctx.db, 'Solo');
+    const pid = (await t.api('POST', '/api/projects/personal', undefined, solo.token)).data.id;
+    const outsider = makeUser(t.ctx.db, 'Outsider');
+    const friend = makeUser(t.ctx.db, 'Friend');
+
+    const inv = await t.api('POST', `/api/projects/${pid}/invites`, { role: 'Viewer' }, solo.token);
+    assert.equal(inv.status, 403);
+    assert.equal(inv.data.error, PERSONAL_SHARE);
+
+    assert.throws(() => t.ctx.services.projects.addMember(pid, friend.user.id, 'Viewer'), { status: 403, message: PERSONAL_SHARE });
+    assert.equal(t.ctx.db.prepare('SELECT COUNT(*) AS n FROM members WHERE project_id = ?').get(pid).n, 1, 'nothing was added');
+
+    // An invite that predates the personal flag (set directly) is refused on accept.
+    t.ctx.db.prepare(`INSERT INTO invites (id, project_id, token_hash, role, max_uses, created_by, created_at, expires_at)
+      VALUES ('i_old', ?, ?, 'Viewer', 5, ?, ?, ?)`).run(pid, sha256('old-token'), solo.user.id, Date.now(), Date.now() + DAY);
+    const accepted = await t.api('POST', '/api/invites/old-token/accept', {}, outsider.token);
+    assert.equal(accepted.status, 403);
+    assert.equal(accepted.data.error, PERSONAL_SHARE);
+    assert.equal(t.ctx.db.prepare('SELECT uses FROM invites WHERE id = ?').get('i_old').uses, 0, 'the use was not counted');
+
+    const transfer = await t.api('POST', `/api/projects/${pid}/transfer`, { userId: friend.user.id }, solo.token);
+    assert.equal(transfer.status, 403);
+    assert.equal(transfer.data.error, PERSONAL_SHARE);
+
+    const del = await t.api('DELETE', `/api/projects/${pid}`, undefined, solo.token);
+    assert.equal(del.status, 403);
+    assert.equal(del.data.error, "Your personal workspace can't be deleted.");
+    assert.equal((await t.api('GET', `/api/projects/${pid}`, undefined, solo.token)).status, 200, 'still there');
+  } finally { await t.close(); }
+});
+
+test('the personal workspace can be renamed by its Owner', async () => {
+  const t = await boot();
+  try {
+    const solo = makeUser(t.ctx.db, 'Solo');
+    const pid = (await t.api('POST', '/api/projects/personal', undefined, solo.token)).data.id;
+    const renamed = await t.api('PATCH', `/api/projects/${pid}`, { name: 'Notes' }, solo.token);
+    assert.equal(renamed.status, 200);
+    assert.equal(renamed.data.name, 'Notes');
+    assert.equal(renamed.data.personal, true);
+    assert.equal((await t.api('POST', '/api/projects/personal', undefined, solo.token)).data.id, pid, 'a rename does not create a second workspace');
   } finally { await t.close(); }
 });

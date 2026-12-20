@@ -53,6 +53,8 @@ const clock = (at) => { const d = new Date(at), h = d.getHours(); return `${h % 
 const ago = (at) => { const m = Math.floor((Date.now() - at) / 60000); return m < 60 ? `${Math.max(m, 1)}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
 const inviteStatus = (i, now = Date.now()) => (i.revokedAt ? 'revoked' : i.uses >= i.maxUses ? 'used up' : i.expiresAt <= now ? 'expired' : 'active');
 const INVITE_CEILING = { Owner: 'Admin', Admin: 'Editor' }; // highest role each inviter can grant
+const PERSONAL_SHARE = 'Your personal workspace is just for you. Create a project to work with others.';
+const PERSONAL_DELETE = "Your personal workspace can't be deleted.";
 
 export default {
   name: 'projects',
@@ -97,6 +99,11 @@ export default {
     id: 'projects-003',
     sql: `CREATE INDEX members_user ON members (user_id);
     CREATE INDEX invites_project_created ON invites (project_id, created_at);`,
+  }, {
+    // One solo workspace per user. The index is the guard; POST /api/projects/personal is the only writer of personal = 1.
+    id: 'projects-004',
+    sql: `ALTER TABLE projects ADD COLUMN personal INTEGER NOT NULL DEFAULT 0;
+    CREATE UNIQUE INDEX projects_one_personal ON projects (owner_id) WHERE personal = 1;`,
   }],
 
   init(ctx) {
@@ -106,17 +113,18 @@ export default {
     // Hooks run after the change is committed; a failing hook is logged, never turned into a failed request.
     const fire = (fns, ...args) => { for (const fn of fns) { try { fn(...args); } catch (e) { ctx.log('error', e); } } };
 
-    const row = (id) => db.prepare('SELECT id, name, description, icon FROM projects WHERE id = ?').get(id);
+    const row = (id) => db.prepare('SELECT id, name, description, icon, personal FROM projects WHERE id = ?').get(id);
+    const isPersonal = (projectId) => !!db.prepare('SELECT personal FROM projects WHERE id = ?').get(projectId)?.personal;
     const userName = (id) => db.prepare('SELECT name FROM users WHERE id = ?').get(id)?.name ?? '';
     const membersOf = (projectId) => db.prepare('SELECT user_id FROM members WHERE project_id = ? ORDER BY added_at').all(projectId).map((m) => m.user_id);
     const view = (p, role, members = membersOf(p.id)) => ({
-      id: p.id, name: p.name, description: p.description, icon: p.icon, role,
+      id: p.id, name: p.name, description: p.description, icon: p.icon, role, personal: !!p.personal,
       members,
       online: presence.onlineUsers(p.id).length,
     });
     // Two queries however many projects the user is in: their projects, then every member row of those projects at once.
     const myProjects = (userId) => {
-      const projects = db.prepare(`SELECT p.id, p.name, p.description, p.icon, m.role FROM projects p
+      const projects = db.prepare(`SELECT p.id, p.name, p.description, p.icon, p.personal, m.role FROM projects p
         JOIN members m ON m.project_id = p.id AND m.user_id = ? ORDER BY p.created_at`).all(userId);
       const byProject = new Map();
       const memberRows = db.prepare(`SELECT project_id, user_id FROM members
@@ -141,6 +149,7 @@ export default {
     const pushMember = (projectId, userId, role) => hub.publish('project:' + projectId, { t: 'project.member', projectId, userId, role });
     // Every path that adds a member goes through here so the cap holds. Call it inside tx(): a refusal then rolls back the caller's work too.
     const addMember = (projectId, userId, role, at = Date.now()) => {
+      if (isPersonal(projectId)) throw new HttpError(403, PERSONAL_SHARE);
       const count = db.prepare('SELECT COUNT(*) AS n FROM members WHERE project_id = ?').get(projectId).n;
       if (count >= config.maxMembers) throw new HttpError(409, `This project has reached its ${config.maxMembers}-member limit`);
       db.prepare('INSERT INTO members (project_id, user_id, role, added_at) VALUES (?,?,?,?)').run(projectId, userId, role, at);
@@ -164,19 +173,31 @@ export default {
     // Projects
     r.get('/api/projects', ({ user }) => myProjects(user.id));
 
-    r.post('/api/projects', async ({ body, user }) => {
-      const name = nameOf(body.name);
-      const description = body.description === undefined ? '' : textOf(body.description, 'description', 500);
-      const icon = body.icon === undefined ? 'code-xml' : iconOf(body.icon);
+    // The one create path, shared by POST /api/projects and the personal workspace. The row is inserted before the first await,
+    // so a call that starts while starter files are still being written already finds it.
+    const createProject = async (user, { name, description = '', icon = 'code-xml', personal = 0 }) => {
       const id = newId('p_');
       const at = Date.now();
       tx(db, () => {
-        db.prepare('INSERT INTO projects (id, name, description, icon, owner_id, created_at) VALUES (?,?,?,?,?,?)').run(id, name, description, icon, user.id, at);
+        db.prepare('INSERT INTO projects (id, name, description, icon, owner_id, created_at, personal) VALUES (?,?,?,?,?,?,?)').run(id, name, description, icon, user.id, at, personal);
         db.prepare('INSERT INTO members (project_id, user_id, role, added_at) VALUES (?,?,?,?)').run(id, user.id, 'Owner', at);
       });
       for (const [path, content] of Object.entries(starterFiles(name, description))) await ctx.services.sync?.writeFile(id, path, content);
       logActivity(id, user.id, 'Created the project');
       return view(row(id), 'Owner');
+    };
+
+    r.post('/api/projects', ({ body, user }) => createProject(user, {
+      name: nameOf(body.name),
+      description: body.description === undefined ? '' : textOf(body.description, 'description', 500),
+      icon: body.icon === undefined ? 'code-xml' : iconOf(body.icon),
+    }));
+
+    // Declared before the /api/projects/:id routes for readability; the router matches POST /api/projects/personal only here.
+    r.post('/api/projects/personal', ({ user }) => {
+      const existing = db.prepare('SELECT id FROM projects WHERE owner_id = ? AND personal = 1').get(user.id);
+      if (existing) return view(row(existing.id), 'Owner');
+      return createProject(user, { name: 'Personal', personal: 1 });
     });
 
     r.get('/api/projects/:id', ({ params, user }) => {
@@ -195,6 +216,7 @@ export default {
 
     r.delete('/api/projects/:id', ({ params, user }) => {
       requireRole(db, params.id, user.id, 'Owner');
+      if (isPersonal(params.id)) throw new HttpError(403, PERSONAL_DELETE);
       const members = db.prepare('SELECT user_id FROM members WHERE project_id = ?').all(params.id).map((m) => m.user_id);
       presence.drop(params.id);
       db.prepare('DELETE FROM projects WHERE id = ?').run(params.id);
@@ -254,6 +276,7 @@ export default {
 
     r.post('/api/projects/:id/transfer', ({ params, body, user }) => {
       requireRole(db, params.id, user.id, 'Owner');
+      if (isPersonal(params.id)) throw new HttpError(403, PERSONAL_SHARE);
       const userId = str(body.userId, 'userId', { max: 64 });
       if (userId === user.id) throw new HttpError(400, 'You already own this project');
       if (!roleIn(db, params.id, userId)) throw new HttpError(404, 'Member not found');
@@ -273,6 +296,7 @@ export default {
     // 30 invite links an hour per user, whichever project they are for.
     r.post('/api/projects/:id/invites', ({ params, body, user }) => {
       const caller = requireRole(db, params.id, user.id, 'Admin');
+      if (isPersonal(params.id)) throw new HttpError(403, PERSONAL_SHARE);
       const role = body.role === undefined ? 'Editor' : grantableOf(body.role);
       if (role === 'Admin' && caller !== 'Owner') throw new HttpError(403, 'Only the Owner invites Admin');
       const email = body.email === undefined ? '' : emailOf(body.email);
@@ -318,6 +342,7 @@ export default {
     r.post('/api/invites/:token/accept', ({ params, user }) => {
       const inv = findInvite(params.token);
       if (!inv) throw new HttpError(404, 'Invite not found');
+      if (isPersonal(inv.projectId)) throw new HttpError(403, PERSONAL_SHARE);
       const status = inviteStatus(inv);
       if (status !== 'active') throw new HttpError(410, `This invite is ${status}`);
       const role = inviteRole(inv);
