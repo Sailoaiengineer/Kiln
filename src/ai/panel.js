@@ -633,6 +633,7 @@ export function renderAiThread(host, ctx) {
   render();
 
   return {
+    ask: (text) => ask(text),
     update(next = {}) {
       if (disposed) return;
       const docChanged = next.doc && next.doc !== c.doc;

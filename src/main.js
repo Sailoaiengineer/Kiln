@@ -390,6 +390,7 @@ function ensureRunPanel() {
     getProjectId: () => S.project,
     getActivePath: () => S.active,
     onOpenLocation: openLocation,
+    onFixWithAi: fixWithAi,
     onDiagnostics: (diags) => ed?.setDiagnostics(diags),
     onPreview: () => openPreview(),
     me: () => ME(),
@@ -696,7 +697,7 @@ function aiCtx(compact) {
     listFiles: () => [...filesMap(P.proj.doc).keys()],
     getFile: (path) => filesMap(P.proj.doc).get(path)?.toString() ?? null,
     openFile: (path) => { if (!isWork()) location.hash = 'code'; openFile(path); },
-    insertText: (text) => { if (!ed?.insertAtCursor) return toast('Insert into the editor is not available yet. Copy the code instead.', 'info'); ed.insertAtCursor(text); },
+    insertText: (text) => insertIntoEditor(text),
     onLiveEdit: (live) => handleAiLiveEdit(live),
     projectName: project()?.name ?? '', toast, refreshSources: () => loadAi().then(refreshAi), compact,
   };
@@ -804,19 +805,32 @@ extHost.subscribe(() => {
 function handleAiLiveEdit(live) {
   const banner = $('#ai-live-banner');
   const label = $('#ai-live-text');
+  const hideBanner = () => { if (banner) banner.hidden = true; };
   if (!live) {
-    if (banner) banner.hidden = true;
-    ed?.clearAiLiveWrite?.();
+    // The stream is over, but the editor keeps typing the last block; the banner goes when that is done.
+    if (ed) ed.clearAiLiveWrite(hideBanner); else hideBanner();
     return;
   }
   if (banner && label) {
     banner.querySelector('.pulse')?.replaceWith(Object.assign(document.createElement('span'), { className: 'ai-live-ico', innerHTML: icon('sparkle', 13) }));
-    const lines = live.replace ? live.replace.split('\n').length : 0;
-    const verb = live.phase === 'writing' ? 'writing' : 'reading';
-    label.textContent = `Kiln AI is ${verb} ${live.path}${lines > 0 ? ` · ${lines} line${lines === 1 ? '' : 's'}` : '…'}`;
+    label.textContent = live.phase === 'writing'
+      ? `Kiln AI is writing ${languageForPath(live.path).name} in ${live.path}`
+      : `Kiln AI is reading ${live.path}`;
     banner.hidden = false;
   }
   ensureEditor().then(() => ed?.setAiLiveWrite?.({ ...live, follow: S.aiLiveFollow }));
+}
+// Chat and AI answers: Insert types the code at the caret of the open file, as one undoable edit.
+function insertIntoEditor(text) {
+  if (!isWork()) location.hash = 'code';
+  if (!S.active) return toast('Open a file first, then insert the code', 'info');
+  ensureEditor().then(() => { if (!ed.insertAtCursor(text)) toast('Could not insert here. Copy the code instead.', 'info'); });
+}
+// Problems: sends the error and its file to the AI panel's normal send path.
+function fixWithAi(d) {
+  if (S.leftPane !== 'ai') { S.leftPane = 'ai'; renderLeftPane(); }
+  if (!aiView) return toast('Open Kiln AI to fix this', 'info');
+  aiView.ask(`Fix this problem in ${d.file} (line ${d.line}): ${d.message}`);
 }
 function renderLeftPane() {
   const exp = $('#explorer-pane'), aiEl = $('#ai-ext'), extEl = $('#ext-pane');
