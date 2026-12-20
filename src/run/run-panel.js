@@ -127,6 +127,8 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     langEl.textContent = !path ? 'No file' : !langs ? '' : lang ? (lang.available === false ? `${lang.name} (not installed)` : lang.name) : 'No runner';
     langEl.title = lang?.version ?? '';
     runBtn.disabled = !running && (!path || (!!langs && !lang));
+    // Say why Run is off, since a disabled button gives no other hint.
+    if (!running) runBtn.title = !path ? 'Open a file to run it' : lang ? 'Run (Ctrl+Enter)' : `No runner for ${extOf(path) ? '.' + extOf(path) : 'this file'} files yet`;
     if (getProjectId() !== listedFor) refreshShared(); // the shared list belongs to one project
   }
 

@@ -1501,7 +1501,11 @@ function applySideVisibility() {
   $('#sidebar').hidden = !show; $('#sash-side').hidden = !show;
   markRail();
 }
-function toggleSideBar() { S.sideHidden = !S.sideHidden; applySideVisibility(); }
+// The side bar belongs to the project views; the Welcome and Settings pages have none, so say so instead of doing nothing.
+function toggleSideBar() {
+  if (!isWork() && S.route !== 'messages') return toast('The side bar opens in Code, Search, Source Control, Extensions, 3D Modeler and Kiln AI.', 'info');
+  S.sideHidden = !S.sideHidden; applySideVisibility();
+}
 // Secondary side bar (team chat).
 function toggleAuxBar() { S.sideOpen = !S.sideOpen; if (!isWork()) location.hash = 'code'; else renderSide(); }
 // Shows one activity view: code | search | scm | extensions.
@@ -1582,7 +1586,8 @@ const A = {
   'open-runs': () => { S.leftPane = 'ai'; S.aiExtTab = 'runs'; if (!isWork()) location.hash = 'ai'; else renderLeftPane(); },
   'ai-ext-tab': (b) => { S.aiExtTab = b.dataset.v; S.leftPane = 'ai'; renderLeftPane(); },
   // The thread is shared, so "new chat" just moves the cursor to the prompt box.
-  'ai-ext-new': () => { S.aiExtTab = 'chat'; S.leftPane = 'ai'; renderLeftPane(); $('#ai-ext-body textarea')?.focus(); },
+  'ai-ext-new': () => { S.aiExtTab = 'chat'; S.leftPane = 'ai'; renderLeftPane(); $('#ai-ext-body textarea')?.focus(); toast('Kiln AI keeps one shared thread for the project. Ask your next request below.', 'info'); },
+  'sync-status': () => toast(rt.connected() ? 'Live. Edits reach everyone in the project as you type.' : 'Offline. Edits stay here and sync when you reconnect.', rt.connected() ? 'circle-check' : 'triangle-alert'),
   'ai-ext-history': () => runCommand('kiln.history.open'),
   'ai-ext-more': () => { S.settingsTab = 'ai'; location.hash = 'prefs'; if (S.route === 'prefs') renderSettings(); },
   'ai-live-follow': (b) => { S.aiLiveFollow = !S.aiLiveFollow; b.classList.toggle('on', S.aiLiveFollow); },

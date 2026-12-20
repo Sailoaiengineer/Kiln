@@ -3,6 +3,7 @@ import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import TsWorker from 'monaco-editor/languages/features/typescript/ts.worker?worker';
 import JsonWorker from 'monaco-editor/languages/features/json/json.worker?worker';
 import CssWorker from 'monaco-editor/languages/features/css/css.worker?worker';
+import HtmlWorker from 'monaco-editor/languages/features/html/html.worker?worker';
 import { filesMap } from './sync/files.js';
 import { bindEditor } from './sync/monaco-binding.js';
 import { toMonacoMarkers } from './run/diagnostics.js';
@@ -14,7 +15,9 @@ self.MonacoEnvironment = {
   getWorker(_, label) {
     if (label === 'typescript' || label === 'javascript') return new TsWorker();
     if (label === 'json') return new JsonWorker();
-    if (label === 'css') return new CssWorker();
+    if (label === 'css' || label === 'scss' || label === 'less') return new CssWorker();
+    // HTML links and folding come from its own language service; the base editor worker has neither.
+    if (label === 'html' || label === 'handlebars') return new HtmlWorker();
     return new EditorWorker();
   },
 };
