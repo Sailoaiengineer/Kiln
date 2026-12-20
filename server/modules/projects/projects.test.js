@@ -6,7 +6,7 @@ import { sha256 } from '../../lib/access.js';
 // Key sets of the v1 prototype's fake data (src/data.js, now removed): the UI still reads these shapes.
 const SHAPE = {
   user: ['color', 'email', 'id', 'name', 'online', 'role', 'title'],
-  project: ['desc', 'icon', 'id', 'members', 'name', 'online', 'role'],
+  project: ['desc', 'icon', 'id', 'members', 'name', 'online', 'personal', 'role'],
   activity: ['who', 'time', 'text', 'sub'],
   notification: ['id', 'type', 'icon', 'text', 'time'],
 };

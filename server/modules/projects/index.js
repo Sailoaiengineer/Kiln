@@ -97,6 +97,9 @@ export default {
     id: 'projects-003',
     sql: `CREATE INDEX members_user ON members (user_id);
     CREATE INDEX invites_project_created ON invites (project_id, created_at);`,
+  }, {
+    id: 'projects-004', // solo workspace stub; the real personal-workspace migration replaces this at merge
+    sql: `ALTER TABLE projects ADD COLUMN personal INTEGER NOT NULL DEFAULT 0;`,
   }],
 
   init(ctx) {
@@ -106,17 +109,17 @@ export default {
     // Hooks run after the change is committed; a failing hook is logged, never turned into a failed request.
     const fire = (fns, ...args) => { for (const fn of fns) { try { fn(...args); } catch (e) { ctx.log('error', e); } } };
 
-    const row = (id) => db.prepare('SELECT id, name, description, icon FROM projects WHERE id = ?').get(id);
+    const row = (id) => db.prepare('SELECT id, name, description, icon, personal FROM projects WHERE id = ?').get(id);
     const userName = (id) => db.prepare('SELECT name FROM users WHERE id = ?').get(id)?.name ?? '';
     const membersOf = (projectId) => db.prepare('SELECT user_id FROM members WHERE project_id = ? ORDER BY added_at').all(projectId).map((m) => m.user_id);
     const view = (p, role, members = membersOf(p.id)) => ({
-      id: p.id, name: p.name, description: p.description, icon: p.icon, role,
+      id: p.id, name: p.name, description: p.description, icon: p.icon, role, personal: !!p.personal,
       members,
       online: presence.onlineUsers(p.id).length,
     });
     // Two queries however many projects the user is in: their projects, then every member row of those projects at once.
     const myProjects = (userId) => {
-      const projects = db.prepare(`SELECT p.id, p.name, p.description, p.icon, m.role FROM projects p
+      const projects = db.prepare(`SELECT p.id, p.name, p.description, p.icon, p.personal, m.role FROM projects p
         JOIN members m ON m.project_id = p.id AND m.user_id = ? ORDER BY p.created_at`).all(userId);
       const byProject = new Map();
       const memberRows = db.prepare(`SELECT project_id, user_id FROM members
@@ -177,6 +180,23 @@ export default {
       for (const [path, content] of Object.entries(starterFiles(name, description))) await ctx.services.sync?.writeFile(id, path, content);
       logActivity(id, user.id, 'Created the project');
       return view(row(id), 'Owner');
+    });
+
+    // Solo stub: the caller's personal workspace, created on first call. Check and insert run before any await, so two calls cannot make two.
+    r.post('/api/projects/personal', async ({ user }) => {
+      let found = db.prepare('SELECT id FROM projects WHERE owner_id = ? AND personal = 1').get(user.id);
+      if (!found) {
+        const id = newId('p_');
+        const at = Date.now();
+        tx(db, () => {
+          db.prepare('INSERT INTO projects (id, name, description, icon, owner_id, created_at, personal) VALUES (?,?,?,?,?,?,1)').run(id, 'Personal', 'Your personal workspace.', 'code-xml', user.id, at);
+          db.prepare('INSERT INTO members (project_id, user_id, role, added_at) VALUES (?,?,?,?)').run(id, user.id, 'Owner', at);
+        });
+        found = { id };
+        for (const [path, content] of Object.entries(starterFiles('Personal', 'Your personal workspace.'))) await ctx.services.sync?.writeFile(id, path, content);
+        logActivity(id, user.id, 'Created the personal workspace');
+      }
+      return view(row(found.id), 'Owner');
     });
 
     r.get('/api/projects/:id', ({ params, user }) => {
