@@ -40,6 +40,7 @@ import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink,
 import { takeEmailLink } from './account/email-model.js';
 import { initPalette, openPalette, registerPaletteCommands } from './shell/palette.js';
 import { getTheme, setTheme, THEMES } from './theme.js';
+import { PERSONAL_MSG, PERSONAL_CHAT_MSG, projectLabel, sortProjects, pickStartProject } from './solo.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -58,6 +59,8 @@ const av = (id, cls = '', pres = true) => { const u = userOf(id); return `<span 
 const canEdit = () => ['Owner', 'Admin', 'Editor'].includes(ME().role);
 const isAdmin = () => ['Owner', 'Admin'].includes(ME().role);
 const project = () => D.projects.find((p) => p.id === S.project);
+const isPersonal = () => !!project()?.personal;
+const projectName = () => (project() ? projectLabel(project()) : null);
 
 // ---------- App state ----------
 const S = {
@@ -184,8 +187,8 @@ function renderOnline() {
   const others = S.online.filter((id) => id !== D.me);
   el.innerHTML = project() ? `<span class="stack">${others.slice(0, 4).map((i) => av(i, 'sm', false)).join('')}</span>` : '';
   el.title = others.length ? `${others.length} collaborator${others.length > 1 ? 's' : ''} online` : 'Only you here';
-  $('#ws-name').innerHTML = `${icon('search', 14)}<span>${esc(project()?.name ?? 'Kiln')}</span>`;
-  setProject(project()?.name); setOnline(others.length);
+  $('#ws-name').innerHTML = `${icon('search', 14)}<span>${esc(projectName() ?? 'Kiln')}</span>`;
+  setProject(projectName()); setOnline(others.length);
 }
 
 // ---------- Workspace: explorer + editor + modeler/preview ----------
@@ -250,7 +253,7 @@ function renderTree() {
   const body = rows.join('') || `<div class="empty" style="padding:24px 12px"><span class="caption">${P ? 'No files yet' : 'Open a project'}</span></div>`;
   const editorActs = S.openTabs.length ? `<button class="icon-btn" data-act="close-all" aria-label="Close All Editors" title="Close All Editors">${icon('x', 16)}</button>` : '';
   const treeActs = `<button class="icon-btn" data-act="new-file" aria-label="New File" title="New File">${icon('file-plus', 16)}</button><button class="icon-btn" data-act="collapse" aria-label="Collapse Folders in Explorer" title="Collapse Folders in Explorer">${icon('copy-minus', 16)}</button>`;
-  host.innerHTML = sec('editors', 'Open Editors', editorActs) + (expOpen.editors ? editors : '') + sec('tree', project()?.name ?? 'Project', treeActs) + (expOpen.tree ? body : '');
+  host.innerHTML = sec('editors', 'Open Editors', editorActs) + (expOpen.editors ? editors : '') + sec('tree', projectName() ?? 'Project', treeActs) + (expOpen.tree ? body : '');
 }
 
 // Shown when no file is open: VS Code-style watermark, shortcut list, and two quiet actions.
@@ -607,8 +610,11 @@ function initDivider() {
 // ---------- Chat (group 3) ----------
 let chatViews = []; // disposers for mounted chat UI
 const disposeChat = (scope) => { chatViews = chatViews.filter((v) => { if (v.scope !== scope) return true; v.dispose(); return false; }); };
+// Chat needs a project; the personal workspace says so instead of showing an empty channel list.
+const soloChatEmpty = () => `<div class="empty card" style="padding:40px;margin:40px auto;max-width:520px">${icon('message-square', 28)}<div class="title">Chat is for projects</div><div class="muted">${esc(PERSONAL_CHAT_MSG)}</div><button class="btn primary" data-act="new-project" style="margin-top:12px">${icon('plus', 14)} New Project...</button></div>`;
 function renderMessages() {
   disposeChat('page');
+  if (isPersonal()) { $('#view-chat').innerHTML = ''; $('#v-page').innerHTML = `<div class="page"><div class="page-in">${soloChatEmpty()}</div></div>`; return; }
   if (!P) return;
   $('#view-chat').innerHTML = `<div class="panel-head"><span>CHAT</span></div><div class="chat-side-body" id="chat-side"></div>`;
   $('#v-page').innerHTML = `<div class="chat-page"><section class="chat-main" id="chat-main"></section><section class="chat-thread" id="chat-thread" hidden></section></div>`;
@@ -634,6 +640,7 @@ function renderSideChat() {
   sidePickOpen = false;
   const b = $('#side-body');
   if (!P) { b.innerHTML = ''; return; }
+  if (isPersonal()) { b.innerHTML = soloChatEmpty(); return; }
   const cur = sideChatAll().find((c) => c.id === P.chat.state.activeId);
   b.innerHTML = `<div class="side-chat"><div class="side-chat-dd">
       <button type="button" class="side-chat-cur" data-act="side-channel" aria-haspopup="listbox" aria-expanded="false" aria-label="Conversation">${cur ? `<span class="side-chat-row">${sideChatRow(cur)}</span>` : '<span class="chat-name">Choose a conversation</span>'}${icon('chevron-down', 14)}</button>
@@ -977,7 +984,7 @@ function renderHub() {
             <li><button class="wel-link" data-act="open-invite">${icon('link', 14)} Open invite link...</button></li>
           </ul>
           <h2 class="wel-h">Recent</h2>
-          ${D.projects.length ? `<ul class="wel-list">${D.projects.map((p) => `<li><button class="wel-link ${p.id === S.project ? 'cur' : ''}" data-act="open-project" data-id="${esc(p.id)}" aria-label="Open ${esc(p.name)}"${p.id === S.project ? ' aria-current="true"' : ''}>${icon(p.icon || 'code-xml', 14)} <span class="wel-name">${esc(p.name)}</span><span class="faint">${esc(p.role ?? '')} · ${p.online ?? 0} online${p.id === S.project ? ' · current' : ''}</span></button></li>`).join('')}</ul>`
+          ${D.projects.length ? `<ul class="wel-list">${sortProjects(D.projects).map((p) => `<li><button class="wel-link ${p.id === S.project ? 'cur' : ''}" data-act="open-project" data-id="${esc(p.id)}" aria-label="Open ${esc(projectLabel(p))}"${p.id === S.project ? ' aria-current="true"' : ''}>${icon(p.personal ? 'user' : p.icon || 'code-xml', 14)} <span class="wel-name">${esc(projectLabel(p))}</span><span class="faint">${esc(p.role ?? '')} · ${p.online ?? 0} online${p.id === S.project ? ' · current' : ''}</span></button></li>`).join('')}</ul>`
             : '<p class="muted wel-empty">No projects yet. Create one, or open an invite link from a teammate.</p>'}
         </section>
         <section class="wel-col" aria-labelledby="wel-walk">
@@ -990,7 +997,7 @@ function renderHub() {
         </section>
       </div>
       ${cur ? `<div class="wel-cols wel-lower">
-        <section class="wel-col" aria-labelledby="wel-act"><h2 class="wel-h" id="wel-act">Recent activity · ${esc(cur.name)}</h2>
+        <section class="wel-col" aria-labelledby="wel-act"><h2 class="wel-h" id="wel-act">Recent activity · ${esc(projectLabel(cur))}</h2>
           ${D.activity.length ? `<div class="wel-rows">${D.activity.map((a) => `<div class="wel-row">${av(a.who, 'sm', false)}<div class="grow"><div><b class="wel-b">${esc(userOf(a.who).name)}</b> ${esc(a.text)}</div><div class="faint">${esc(a.time)}${a.sub ? ` · ${esc(a.sub)}` : ''}</div></div></div>`).join('')}</div>` : '<p class="muted">Nothing yet.</p>'}
         </section>
         <section class="wel-col" aria-labelledby="wel-mates"><h2 class="wel-h" id="wel-mates">Teammates · ${mates.filter((u) => u.online).length} online</h2>
@@ -1219,6 +1226,7 @@ function aiSettings() {
 const ROLE_RANK = { Viewer: 0, Editor: 1, Admin: 2, Owner: 3 };
 function membersBody() {
   if (!project()) return `<div class="set-sec"><p>Open a project first.</p></div>`;
+  if (isPersonal()) return `<div class="set-sec"><h2 class="title">Members</h2><p class="muted">${PERSONAL_MSG}</p><button class="btn primary" data-act="new-project">${icon('plus', 14)} New Project...</button></div>`;
   const myRole = ME().role;
   const canManage = (m) => m.id !== D.me && m.role !== 'Owner' && (myRole === 'Owner' || (myRole === 'Admin' && m.role !== 'Admin'));
   const roleSel = (m) => canManage(m)
@@ -1274,7 +1282,9 @@ function closeLayer() { if ($('#layer')) $('#layer').innerHTML = ''; lastFocus?.
 function popover(anchor, html, align = 'left') {
   lastFocus = anchor;
   const r = anchor.getBoundingClientRect();
-  $('#layer').innerHTML = `<div class="pop" style="top:${r.bottom + 6}px;${align === 'right' ? `right:${innerWidth - r.right}px` : `left:${r.left}px`}">${html}</div>`;
+  // Anchors in the status bar sit at the bottom edge: open the menu upward so its items stay on screen.
+  const vert = r.bottom + 240 < innerHeight ? `top:${r.bottom + 6}px` : `bottom:${innerHeight - r.top + 6}px`;
+  $('#layer').innerHTML = `<div class="pop" style="${vert};${align === 'right' ? `right:${innerWidth - r.right}px` : `left:${r.left}px`}">${html}</div>`;
   $('#layer .pop button, #layer .pop a')?.focus();
 }
 // Modal dialog, centred over a scrim: title row, body, right-aligned buttons in foot.
@@ -1316,6 +1326,7 @@ function refreshNotifs() { if ($('#layer .notif-center')) $('#layer').innerHTML 
 // Share dialog: create an invite link for this project and copy it. Only Owners and Admins can create links.
 function shareDialog() {
   if (!project()) return toast('Open a project first', 'info');
+  if (isPersonal()) return toast(PERSONAL_MSG, 'info', { label: 'New Project...', run: () => A['new-project']() });
   dialog(`Share ${project().name}`, `<p style="margin:0" class="muted">Teammates join with an invite link. Links work up to 10 times and expire in 7 days.</p>
     ${isAdmin() ? `<div class="invite-box"><input class="input mono" id="sh-link" readonly placeholder="Create a link to share" aria-label="Invite link"><button class="btn primary" id="sh-make">${icon('link', 14)} Create link</button><button class="btn ghost" id="sh-copy" hidden>${icon('copy', 14)} Copy</button></div>` : '<p style="margin:0" class="muted">Only the Owner and Admins can create invite links.</p>'}`,
     '<button class="btn ghost lg" data-act="go" data-v="members">Manage members</button>');
@@ -1674,17 +1685,18 @@ const A = {
     if (!token) throw new Error('That isn’t a Kiln invite link');
     location.hash = 'invite=' + token;
   }),
-  'ws-menu': (b) => popover(b, `<div class="menu" role="menu">${D.projects.map((p) => `<button role="menuitem" data-act="open-project" data-id="${esc(p.id)}">${icon(p.icon || 'code-xml', 15)} ${esc(p.name)}${p.id === S.project ? `<span style="margin-left:auto">${icon('check', 14)}</span>` : ''}</button>`).join('')}<hr><button role="menuitem" data-act="go" data-v="hub">${icon('layout-grid', 15)} All projects</button><button role="menuitem" data-act="sign-out">${icon('log-out', 15)} Sign out</button></div>`),
+  'ws-menu': (b) => popover(b, `<div class="menu" role="menu">${sortProjects(D.projects).map((p) => `<button role="menuitem" data-act="open-project" data-id="${esc(p.id)}">${icon(p.personal ? 'user' : p.icon || 'code-xml', 15)} ${esc(projectLabel(p))}${p.id === S.project ? `<span style="margin-left:auto">${icon('check', 14)}</span>` : ''}</button>`).join('')}<hr><button role="menuitem" data-act="new-project">${icon('plus', 15)} New Project...</button><button role="menuitem" data-act="go" data-v="hub">${icon('layout-grid', 15)} All projects</button><button role="menuitem" data-act="sign-out">${icon('log-out', 15)} Sign out</button></div>`),
   go: (b) => { closeLayer(); location.hash = b.dataset.v; },
   toast: (b) => toast(b.dataset.msg, 'info'),
   close: () => closeLayer(),
   scrim: (b, e) => { if (e.target === b) closeLayer(); },
 };
+// Deleting or leaving the open project falls back to the personal workspace, never to a dead state.
 async function afterProjectGone() {
   disconnectProject(); S.project = null; localStorage.removeItem('kiln.project');
   await loadBootstrap(null);
-  if (D.projects[0]) await connectProject(D.projects[0].id);
-  location.hash = 'hub'; route();
+  await connectProject(await ensurePersonal());
+  location.hash = 'code'; route();
 }
 function signOutLocal() {
   disconnectProject(); rt.disconnect(); setToken(null);
@@ -1852,6 +1864,15 @@ registerCommands([
 ]);
 setTheme(getTheme());
 
+// The personal workspace: created on first use (idempotent on the server), then listed in the switcher.
+async function ensurePersonal() {
+  const existing = D.projects.find((p) => p.personal);
+  if (existing) return existing.id;
+  const p = await post('/api/projects/personal');
+  await loadBootstrap(null);
+  return p.id;
+}
+
 // ---------- Boot ----------
 async function boot() {
   const frag = auth.consumeAuthFragment?.();
@@ -1867,7 +1888,8 @@ async function boot() {
       catch (e) { toast(`Invite: ${e.message}`, 'triangle-alert'); }
     }
     await loadBootstrap(null);
-    if (!D.projects.some((p) => p.id === target)) target = D.projects[0]?.id;
+    const personal = await ensurePersonal(); // every user has one, so the switcher always lists it
+    target = pickStartProject(D.projects, target) ?? personal;
     if (!$('.shell')) { $('#app').innerHTML = shellHtml(); initDivider(); initShell(); }
     if (target) await connectProject(target);
     renderNotifs(); renderOnline();
