@@ -1,5 +1,5 @@
 // VS Code-style menu bar. Every item names a registered command, so a menu entry is greyed out until its feature registers it.
-import { getCommand, registerCommands, runCommand, keyLabel } from './commands.js';
+import { getCommand, runCommand, keyLabel } from './commands.js';
 import { IS_MAC } from './keybindings.js';
 
 const SEP = '-';
@@ -35,9 +35,32 @@ export const MENUS = [
     SEP,
     { cmd: 'actions.find', label: 'Find', hint: 'Ctrl+F' },
     { cmd: 'editor.action.startFindReplaceAction', label: 'Replace', hint: 'Ctrl+H' },
+    SEP,
+    { cmd: 'workbench.action.findInFiles', label: 'Find in Files', hint: 'Ctrl+Shift+F' },
+    { cmd: 'workbench.action.replaceInFiles', label: 'Replace in Files', hint: 'Ctrl+Shift+H' },
+    SEP,
+    { cmd: 'editor.action.commentLine', label: 'Toggle Line Comment', hint: 'Ctrl+/' },
+    { cmd: 'editor.action.blockComment', label: 'Toggle Block Comment', hint: 'Shift+Alt+A' },
   ] },
   { label: 'Selection', items: [
     { cmd: 'editor.action.selectAll', label: 'Select All', hint: 'Ctrl+A' },
+    { cmd: 'editor.action.smartSelect.expand', label: 'Expand Selection', hint: 'Shift+Alt+Right' },
+    { cmd: 'editor.action.smartSelect.shrink', label: 'Shrink Selection', hint: 'Shift+Alt+Left' },
+    SEP,
+    { cmd: 'editor.action.copyLinesUpAction', label: 'Copy Line Up', hint: 'Shift+Alt+Up' },
+    { cmd: 'editor.action.copyLinesDownAction', label: 'Copy Line Down', hint: 'Shift+Alt+Down' },
+    { cmd: 'editor.action.moveLinesUpAction', label: 'Move Line Up', hint: 'Alt+Up' },
+    { cmd: 'editor.action.moveLinesDownAction', label: 'Move Line Down', hint: 'Alt+Down' },
+    { cmd: 'editor.action.duplicateSelection', label: 'Duplicate Selection' },
+    SEP,
+    { cmd: 'editor.action.insertCursorAbove', label: 'Add Cursor Above', hint: 'Ctrl+Alt+Up' },
+    { cmd: 'editor.action.insertCursorBelow', label: 'Add Cursor Below', hint: 'Ctrl+Alt+Down' },
+    { cmd: 'editor.action.insertCursorAtEndOfEachLineSelected', label: 'Add Cursors to Line Ends', hint: 'Shift+Alt+I' },
+    { cmd: 'editor.action.addSelectionToNextFindMatch', label: 'Add Next Occurrence', hint: 'Ctrl+D' },
+    { cmd: 'editor.action.addSelectionToPreviousFindMatch', label: 'Add Previous Occurrence' },
+    { cmd: 'editor.action.selectHighlights', label: 'Select All Occurrences', hint: 'Ctrl+Shift+L' },
+    SEP,
+    { cmd: 'editor.action.toggleColumnSelection', label: 'Column Selection Mode' },
   ] },
   { label: 'View', items: [
     { cmd: 'workbench.action.showCommands', label: 'Command Palette...' },
@@ -81,26 +104,6 @@ export function itemState(item, { isMac = IS_MAC, get = getCommand } = {}) {
   const enabled = item.sub ? true : !!c && (!c.when || c.when());
   return { label: item.label ?? c?.title ?? item.cmd, hint: c?.keys ? keyLabel(c.keys, isMac) : (item.hint ?? ''), enabled, sub: item.sub ?? null };
 }
-
-// Edit commands drive Monaco by sending it the same key the user would press; they have no key of their own, so typing stays native.
-const KEY_CODES = { a: 65, f: 70, h: 72, y: 89, z: 90 };
-function editorKey(key) {
-  const t = document.querySelector('#monaco textarea');
-  if (!t) return false;
-  t.focus();
-  t.dispatchEvent(new KeyboardEvent('keydown', { key, code: 'Key' + key.toUpperCase(), keyCode: KEY_CODES[key], ctrlKey: true, bubbles: true, cancelable: true }));
-  return true;
-}
-registerCommands([
-  { id: 'editor.action.undo', title: 'Undo', category: 'Edit', run: () => editorKey('z') },
-  { id: 'editor.action.redo', title: 'Redo', category: 'Edit', run: () => editorKey('y') },
-  { id: 'editor.action.clipboardCutAction', title: 'Cut', category: 'Edit', run: () => document.execCommand('cut') },
-  { id: 'editor.action.clipboardCopyAction', title: 'Copy', category: 'Edit', run: () => document.execCommand('copy') },
-  { id: 'editor.action.clipboardPasteAction', title: 'Paste', category: 'Edit', run: () => document.execCommand('paste') },
-  { id: 'actions.find', title: 'Find', category: 'Edit', run: () => editorKey('f') },
-  { id: 'editor.action.startFindReplaceAction', title: 'Replace', category: 'Edit', run: () => editorKey('h') },
-  { id: 'editor.action.selectAll', title: 'Select All', category: 'Selection', run: () => editorKey('a') },
-]);
 
 // Mounts the bar into `host` and wires the dropdowns. Called again after each shell re-render; the previous wiring is dropped.
 let dispose = null;

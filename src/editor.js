@@ -300,6 +300,7 @@ export function closeModel(path) {
 }
 
 export function setReadOnly(ro) { editor?.updateOptions({ readOnly: ro }); }
+export const getEditor = () => editor; // Edit and Selection menu commands (src/shell/edit-commands.js) run Monaco actions on it
 
 // Run diagnostics as squiggles: clears every file, then marks the ones in the list.
 export function setDiagnostics(diags) {

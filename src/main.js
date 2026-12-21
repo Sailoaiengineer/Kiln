@@ -15,6 +15,7 @@ import { mountRunPanel } from './run/run-panel.js';
 import { mountPreview } from './run/preview.js';
 import './shell/shell.css';
 import { mountMenuBar } from './shell/menubar.js';
+import { registerEditCommands } from './shell/edit-commands.js';
 import { initKeybindings, IS_MAC } from './shell/keybindings.js';
 import { statusBarHtml, initStatusBar, setProject, setOnline, setCursor } from './shell/statusbar.js';
 import { initSideSash } from './shell/layout.js';
@@ -1456,3 +1457,4 @@ function registerShellCommands() {
 }
 initKeybindings();
 registerShellCommands();
+registerEditCommands(() => ed?.getEditor());
