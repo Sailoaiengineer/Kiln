@@ -6,8 +6,13 @@ import { join } from 'node:path';
 const REGISTRATION = /\bid:\s*'([^']+)'\s*,\s*title:([^}]*)/g;
 
 // [{ id, keys }] for every command registration in `text`; keys is '' when the command has none.
+// edit-commands.js registers through mon('id', 'Title', ...) helper calls.
+const MON = /\bmon\(\s*'([^']+)'\s*,\s*'[^']*'/g;
 export function scanRegistrations(text) {
-  return [...text.matchAll(REGISTRATION)].map(([, id, rest]) => ({ id, keys: /\bkeys:\s*'([^']*)'/.exec(rest)?.[1] ?? '' }));
+  return [
+    ...[...text.matchAll(REGISTRATION)].map(([, id, rest]) => ({ id, keys: /\bkeys:\s*'([^']*)'/.exec(rest)?.[1] ?? '' })),
+    ...[...text.matchAll(MON)].map(([, id]) => ({ id, keys: '' })),
+  ];
 }
 
 // Non-test .js files under `dir`, recursively, as absolute paths.
