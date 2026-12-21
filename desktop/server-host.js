@@ -129,7 +129,7 @@ export async function startLocalServer({ dataRoot, distDir, log, sandbox, server
   await mkdir(root, { recursive: true, mode: 0o700 });
   await chmod(root, 0o700);
   const secretKey = await loadOrCreateSecretKey(root);
-  const chosenSandbox = sandbox ?? (await detectSandbox());
+  const chosenSandbox = sandbox ?? 'process'; // run files with the languages installed on this PC (Docker images are not shipped)
   const oauthKeys = await loadOAuthKeys(root);
   const { createApp } = await import(serverDir ? pathToFileURL(join(resolve(serverDir), 'app.js')).href : '../server/app.js');
 

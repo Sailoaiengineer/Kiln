@@ -95,3 +95,4 @@
 .run-watch-label { flex: none; font-weight: 500; color: var(--text); }
 .run-watch-label.typing { color: var(--accent-h); }
 .run-watch-xterm { flex: 1; min-height: 0; }
+.run-bar[hidden] { display: none; }

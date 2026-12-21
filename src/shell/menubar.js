@@ -7,7 +7,13 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 
 export const MENUS = [
   { label: 'File', items: [
-    { cmd: 'workbench.action.files.newFile', label: 'New File' },
+    { cmd: 'workbench.action.files.newFile', label: 'New Untitled File' },
+    { cmd: 'workbench.action.files.openFile', label: 'Open File...' },
+    { cmd: 'workbench.action.files.openFolder', label: 'Open Folder...' },
+    SEP,
+    { cmd: 'workbench.action.files.save', label: 'Save' },
+    { cmd: 'workbench.action.files.saveAs', label: 'Save As...' },
+    SEP,
     { cmd: 'kiln.projects', label: 'Open Project...' },
     { cmd: 'kiln.github.import', label: 'Import from GitHub...' },
     SEP,
@@ -39,7 +45,6 @@ export const MENUS = [
     { cmd: 'workbench.view.explorer', label: 'Explorer' },
     { cmd: 'workbench.view.search', label: 'Search' },
     { cmd: 'workbench.view.scm', label: 'Source Control' },
-    { cmd: 'kiln.ai.open', label: 'AI' },
     SEP,
     { label: 'Appearance', sub: [
       { cmd: 'workbench.action.toggleSidebarVisibility', label: 'Primary Side Bar' },

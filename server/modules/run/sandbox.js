@@ -181,6 +181,7 @@ function prlimitArgs(lim, memMb) {
 
 // SIGKILL the whole process group (pid is the group leader because spawn is detached).
 function killGroup(pid) {
+  if (process.platform === 'win32') { spawn('taskkill', ['/pid', String(pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true }).on('error', () => {}); return; }
   try { process.kill(-pid, 'SIGKILL'); } catch { /* group already gone */ }
 }
 
@@ -262,7 +263,7 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx
     const [file, ...args] = argv;
     const childEnv = isDocker
       ? process.env
-      : { PATH: process.env.PATH ?? DEFAULT_PATH, HOME: workdir, LANG: 'C.UTF-8', TMPDIR: path.join(workdir, '.tmp'), ...userEnv };
+      : { ...(process.platform === 'win32' ? process.env : {}), PATH: process.env.PATH ?? DEFAULT_PATH, HOME: workdir, LANG: 'C.UTF-8', TMPDIR: path.join(workdir, '.tmp'), ...userEnv }; // Windows needs SystemRoot and friends
 
     return new Promise((resolve) => {
       let child;
@@ -271,6 +272,7 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx
           cwd: workdir,
           env: childEnv,
           detached: true,
+          windowsHide: true,
           stdio: ['pipe', 'pipe', 'pipe'],
           ...(!isDocker && ROOT ? { uid: SANDBOX_UID, gid: SANDBOX_UID } : {}),
         });

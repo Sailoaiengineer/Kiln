@@ -13,13 +13,11 @@ import { openDoc, setLocalUser } from './sync/provider.js';
 import { filesMap, listTree, createFile, renameFile, deleteFile, observeFiles, checkPath } from './sync/files.js';
 import { mountRunPanel } from './run/run-panel.js';
 import { mountPreview } from './run/preview.js';
-import { renderAiThread } from './ai/panel.js';
 import './shell/shell.css';
 import { mountMenuBar } from './shell/menubar.js';
 import { initKeybindings, IS_MAC } from './shell/keybindings.js';
 import { statusBarHtml, initStatusBar, setProject, setOnline, setCursor } from './shell/statusbar.js';
 import { initSideSash } from './shell/layout.js';
-import { PROVIDERS, providerChoices, keyNeeded, modelLines } from './ai/model-catalog.js';
 import { renderScmPage } from './scm/scm-page.js';
 import { searchFiles, previewOf, replaceInText, changeSpan } from './search-model.js';
 import './search-view.css';
@@ -57,7 +55,7 @@ const S = {
   route: 'signin',
   project: null,
   openDirs: new Set(), openTabs: [], active: null,
-  leftPane: 'explorer', aiLiveFollow: true,
+  leftPane: 'explorer',
   model: 'off', pane: '3d', splitW: null, // model: off | split | full; pane: 3d | preview
   settingsTab: 'profile',
   keys: [], grants: { given: [], received: [] }, sources: [], source: null, models: [], ollama: false, aiModel: null,
@@ -77,11 +75,11 @@ let P = null; // { id, proj: handle of project doc, scene: handle|null, chat, of
 // ---------- Rail & routes ----------
 // Plain VS Code activity bar. Projects and the shared AI only appear once the person has a real project.
 const RAIL_BASE = [['code', 'files', 'Explorer'], ['search', 'search', 'Search'], ['scm', 'git-branch', 'Source Control']];
-const RAIL_PROJECT = [['ai', 'sparkle', 'AI (shared)'], ['hub', 'layout-grid', 'Projects']];
+const RAIL_PROJECT = [['hub', 'layout-grid', 'Projects']];
 const railHtml = () => railItems().map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 24)}<span class="tip">${t}</span></a>`).join('');
 const railItems = () => (D.projects.some((p) => !p.personal) ? [...RAIL_BASE, ...RAIL_PROJECT] : RAIL_BASE);
-const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'ai', 'prefs', 'members']);
-const NEEDS_PROJECT = new Set(['code', 'search', 'scm', 'ai', 'members']);
+const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'prefs', 'members']);
+const NEEDS_PROJECT = new Set(['code', 'search', 'scm', 'members']);
 
 // VS Code-style shell. Slots (stable ids other modules rely on):
 // #titlebar (.tb-left #tb-menu, .tb-center #tb-command, .tb-right #online)
@@ -138,18 +136,6 @@ function sidebarViewsHtml() {
     </div>
     <div class="sb-view" id="view-search" hidden></div>
     <div class="sb-view" id="view-scm" hidden data-own-events></div>
-    <aside class="ai-ext sb-view" id="ai-ext" aria-label="AI" hidden>
-      <div class="panel-head ai-view-head">
-        <span class="ai-view-title">AI (shared)</span>
-        <span class="ai-view-acts">
-          <button class="icon-btn" data-act="ai-ext-new" aria-label="New chat" title="New chat">${icon('add', 16)}</button>
-          <button class="icon-btn" data-act="ai-ext-history" aria-label="Version history" title="Version history">${icon('history', 16)}</button>
-          <button class="icon-btn" data-act="ai-ext-more" aria-label="AI settings" title="AI settings">${icon('ellipsis', 16)}</button>
-          <button class="icon-btn" data-act="ai-ext-close" aria-label="Back to Explorer" title="Back to Explorer">${icon('x', 14)}</button>
-        </span>
-      </div>
-      <div class="ai-ext-body" id="ai-ext-body"></div>
-    </aside>
   `;
 }
 
@@ -171,7 +157,6 @@ function workspaceHtml() {
       <div class="editor-stage">
         <div class="bg3d-stage" id="bg3d"></div>
         <div class="crumbs" id="crumbs"></div>
-        <div class="ai-live-banner" id="ai-live-banner" hidden><span class="pulse"></span><span id="ai-live-text">AI is writing…</span><button class="ai-live-follow on" id="ai-live-follow" data-act="ai-live-follow" title="Auto-follow live cursor">Follow</button></div>
         <div class="monaco-host" id="monaco">${emptyHtml()}</div>
       </div>
     </div>
@@ -246,7 +231,7 @@ function renderTabs() {
     return `<div class="tab ${on ? 'on' : ''}" role="tab" aria-selected="${on}" data-path="${esc(p)}" title="${esc(p)}"><button data-act="file" data-path="${esc(p)}">${fileIcon(n)}<span class="tab-name">${esc(n)}</span></button><button class="x" data-act="close-tab" data-path="${esc(p)}" aria-label="Close ${esc(n)}" title="Close">${icon('x', 16)}</button></div>`;
   }).join('') + `<div class="tab-tools">` +
     `<button class="icon-btn" data-act="history-open" title="File history" aria-label="File history">${icon('history', 16)}</button>` +
-    `<button class="icon-btn" data-act="run-toggle" title="Run panel" aria-label="Run panel">${icon('play', 16)}</button>` +
+    `<button class="icon-btn" data-act="run-file" title="Run File (F5)" aria-label="Run File">${icon('play', 16)}</button>` +
     `<button class="icon-btn" data-act="preview-open" title="Open Preview" aria-label="Open Preview">${icon('monitor', 16)}</button>` +
     `<button class="icon-btn" data-act="editor-more" title="More Actions..." aria-label="More Actions">${icon('ellipsis', 16)}</button></div>`;
   // Middle-click closes a tab, as in VS Code. mousedown stops the browser's auto-scroll on it.
@@ -338,6 +323,59 @@ function cycleEditor(d) {
   openFile(S.openTabs[(Math.max(0, S.openTabs.indexOf(S.active)) + d + n) % n]);
 }
 
+// ---------- Untitled files, Save As, Open File / Folder (VS Code behaviour) ----------
+// New File makes "Untitled-N" at once, with no name prompt; Save (Ctrl+S) asks for the name, like VS Code.
+const UNTITLED = /(^|\/)Untitled-\d+$/;
+function newUntitled() {
+  if (!P) return;
+  if (!canEdit()) return toast('Viewers can’t create files', 'info');
+  const files = filesMap(P.proj.doc);
+  let n = 1; while (files.has(`Untitled-${n}`)) n++;
+  createFile(P.proj.doc, `Untitled-${n}`, '');
+  openFile(`Untitled-${n}`);
+}
+function saveAs(path = S.active) {
+  if (!P || !path) return;
+  const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : '';
+  const hint = UNTITLED.test(path) ? dir : path;
+  promptDialog('Save As', 'File name (include the extension, e.g. main.py)', hint, 'Save', (to) => {
+    if (!to || to === path) return;
+    checkPath(to);
+    if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists');
+    renameFile(P.proj.doc, path, to);
+  });
+}
+function saveFile() {
+  if (!S.active) return;
+  if (UNTITLED.test(S.active)) return saveAs();
+  toast('Saved. Kiln saves as you type.', 'info');
+}
+// Imports a copy of picked files or a whole folder from this PC into the open project (text files only, no .git or node_modules).
+function pickFromPc(folder) {
+  if (!P) return;
+  if (!canEdit()) return toast('Viewers can’t add files', 'info');
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.multiple = true;
+  if (folder) inp.webkitdirectory = true;
+  inp.onchange = async () => {
+    let added = 0, skipped = 0, firstPath = null;
+    for (const f of inp.files) {
+      let rel = f.webkitRelativePath ? f.webkitRelativePath.split('/').slice(1).join('/') : f.name;
+      if (!rel || /(^|\/)(\.git|node_modules)\//.test(rel) || f.size > 1_000_000) { skipped++; continue; }
+      try {
+        const text = await f.text();
+        if (text.includes('\0')) { skipped++; continue; }
+        if (filesMap(P.proj.doc).has(rel)) { skipped++; continue; }
+        createFile(P.proj.doc, rel, text); added++; firstPath ??= rel;
+      } catch { skipped++; }
+    }
+    renderTree();
+    if (firstPath) openFile(firstPath);
+    toast(`Added ${added} file${added === 1 ? '' : 's'}${skipped ? `, skipped ${skipped} (binary, too big or already there)` : ''}`, added ? 'circle-check' : 'info');
+  };
+  inp.click();
+}
+
 // ---------- Run panel + live preview (group 1) ----------
 let runPanel = null;
 // File history drawer (src/history/panel.js): versions, diffs, restore and the deleted-files list.
@@ -363,7 +401,6 @@ function ensureRunPanel() {
     getProjectId: () => S.project,
     getActivePath: () => S.active,
     onOpenLocation: openLocation,
-    onFixWithAi: fixWithAi,
     onDiagnostics: (diags) => ed?.setDiagnostics(diags),
     onPreview: () => openPreview(),
     me: () => ME(),
@@ -391,7 +428,7 @@ registerCommands([
   { id: 'workbench.action.terminal.toggleTerminal', title: 'Terminal: Toggle Terminal', category: 'Terminal', keys: 'Ctrl+`', when: () => !!P, run: () => ensureRunPanel().toggleTerminal() },
   { id: 'workbench.action.terminal.new', title: 'Terminal: Create New Terminal', category: 'Terminal', keys: 'Ctrl+Shift+`', when: () => !!P, run: () => ensureRunPanel().newTerminal() },
   { id: 'workbench.actions.view.problems', title: 'View: Show Problems', category: 'View', keys: 'Ctrl+Shift+M', when: () => !!P, run: () => ensureRunPanel().show('problems') },
-  { id: 'kiln.run', title: 'Run: Start Running', category: 'Run', keys: 'F5', when: () => !!P, run: () => ensureRunPanel().run() },
+  { id: 'kiln.run', title: 'Run: Start Running', category: 'Run', keys: 'F5', when: () => !!P, run: () => A['run-file']() },
   { id: 'kiln.preview.open', title: 'Kiln: Open Preview', category: 'Kiln', when: () => !!P, run: () => openPreview() },
 ]);
 
@@ -578,130 +615,16 @@ function initDivider() {
   d.addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { S.splitW = clamp(mw.offsetWidth + (e.key === 'ArrowLeft' ? 40 : -40)); mw.style.width = S.splitW + 'px'; e.preventDefault(); } });
 }
 
-// ---------- Shared AI ----------
-// The team thread lives in the project's Y.Doc (array 'ai'), so every member sees it live and it persists.
-const src = () => S.sources.find((s) => s.id === S.source);
-// The thread UI lives in src/ai/panel.js; main.js only supplies context and mounts it in the page or the side panel.
-let aiView = null, aiHost = null;
-function aiCtx(compact) {
-  return {
-    doc: P.proj.doc, me: { id: D.me, name: ME().name }, userOf, canEdit: canEdit(),
-    sources: S.sources, models: S.models, sourceId: S.source, model: S.aiModel,
-    onSourceChange: (id) => { S.source = id; S.aiModel = null; loadAi().then(refreshAi); },
-    onModelChange: (id) => { S.aiModel = id; refreshAi(); },
-    activeFile: S.active,
-    listFiles: () => [...filesMap(P.proj.doc).keys()],
-    getFile: (path) => filesMap(P.proj.doc).get(path)?.toString() ?? null,
-    openFile: (path) => { if (!isWork()) location.hash = 'code'; openFile(path); },
-    insertText: (text) => insertIntoEditor(text),
-    onLiveEdit: (live) => handleAiLiveEdit(live),
-    onDecided: (kind, path) => onAiDecided(kind, path),
-    projectName: project()?.name ?? '', toast, refreshSources: () => loadAi().then(refreshAi), compact,
-  };
-}
-function mountAi(host, compact) {
-  disposeAi();
-  if (!P) return;
-  host.setAttribute('data-own-events', '');
-  aiHost = host; aiView = renderAiThread(host, aiCtx(compact));
-}
-// Open the command palette (Ctrl+Shift+P).
-function openCommandPalette() { openPalette('>'); }
-initPalette({
-  files: () => (P ? [...filesMap(P.proj.doc).keys()] : []),
-  openFile: (path) => openFile(path),
-  fileIcon,
-});
-
-let lastLivePath = null;
-// After Keep or Undo on an AI edit: drop the preview; Keep opens the real file so the new code stays in view.
-function onAiDecided(kind, path) {
-  const shown = lastLivePath; lastLivePath = null;
-  $('#ai-live-banner')?.setAttribute('hidden', '');
-  ed?.clearAiLiveWrite();
-  const open = path ?? shown;
-  if (kind === 'apply' && open && P && filesMap(P.proj.doc).has(open)) openFile(open);
-}
-function handleAiLiveEdit(live) {
-  const banner = $('#ai-live-banner');
-  const label = $('#ai-live-text');
-  const hideBanner = () => { if (banner) banner.hidden = true; };
-  if (!live) {
-    // The stream is over: the editor finishes typing, then keeps the code on screen until Keep or Undo.
-    const path = lastLivePath;
-    if (!ed || !path) { hideBanner(); return; }
-    ed.clearAiLiveWrite(() => { if (label) label.textContent = `AI wrote ${path}. Keep or Undo it in the AI panel.`; }, true);
-    return;
-  }
-  lastLivePath = live.path;
-  if (banner && label) {
-    banner.querySelector('.pulse')?.replaceWith(Object.assign(document.createElement('span'), { className: 'ai-live-ico', innerHTML: icon('sparkle', 13) }));
-    label.textContent = live.phase === 'writing'
-      ? `AI is writing ${languageForPath(live.path).name} in ${live.path}`
-      : `AI is reading ${live.path}`;
-    banner.hidden = false;
-  }
-  ensureEditor().then(() => ed?.setAiLiveWrite?.({ ...live, follow: S.aiLiveFollow }));
-}
-// Chat and AI answers: Insert types the code at the caret of the open file, as one undoable edit.
-function insertIntoEditor(text) {
-  if (!isWork()) location.hash = 'code';
-  if (!S.active) return toast('Open a file first, then insert the code', 'info');
-  ensureEditor().then(() => { if (!ed.insertAtCursor(text)) toast('Could not insert here. Copy the code instead.', 'info'); });
-}
-// Problems: sends the error and its file to the AI panel's normal send path.
-function fixWithAi(d) {
-  if (S.leftPane !== 'ai') { S.leftPane = 'ai'; renderLeftPane(); }
-  if (!aiView) return toast('Open the AI panel to fix this', 'info');
-  aiView.ask(`Fix this problem in ${d.file} (line ${d.line}): ${d.message}`);
-}
 function renderLeftPane() {
-  const exp = $('#explorer-pane'), aiEl = $('#ai-ext');
-  if (!exp || !aiEl) return;
-  const showAi = S.leftPane === 'ai' && !isPersonal();
-  if (S.leftPane === 'ai' && !showAi) S.leftPane = 'explorer';
+  const exp = $('#explorer-pane');
+  if (!exp) return;
   const showSearch = S.leftPane === 'search', showScm = S.leftPane === 'scm';
-  exp.hidden = showAi || showSearch || showScm;
-  aiEl.hidden = !showAi;
+  exp.hidden = showSearch || showScm;
   $('#view-search').hidden = !showSearch;
   $('#view-scm').hidden = !showScm;
   if (showSearch) renderSearch();
   if (showScm) renderScm(); else disposeScm();
-  if (showAi) {
-    const h = document.createElement('div');
-    h.className = 'ai-host';
-    $('#ai-ext-body').replaceChildren(h);
-    mountAi(h, true);
-  } else {
-    disposeAi();
-  }
   markRail();
-}
-function disposeAi() { aiView?.dispose(); aiView = aiHost = null; }
-function renderAiPage() {
-  $('#v-page').innerHTML = `<div class="ai-page"><div class="ai-host" id="ai-main"></div>
-    <aside class="ai-aside">
-      <div><div class="sec-title" style="padding:0 0 8px">HOW SHARED AI WORKS</div><p class="muted" style="margin:0">Members connect their own provider API key and grant teammates access with a monthly cap. Keys are encrypted on the server and never shown again. Personal Pro or Plus plans can’t be shared: they’re licensed to one person.</p></div>
-      <div><div class="sec-title" style="padding:0 0 8px">FILE EDITS</div><p class="muted" style="margin:0">When AI suggests a change, it shows up as a card with a diff. Any Editor can apply or reject it, and everyone sees the result.</p></div>
-      <div><div class="sec-title" style="padding:0 0 8px">IN THIS PROJECT</div><div style="display:grid;gap:10px">${Object.values(U).filter((u) => u.role).map((u) => `<div style="display:flex;gap:10px;align-items:center">${av(u.id, '')}<span>${esc(u.name)}</span><span class="badge" style="margin-left:auto">${esc(u.role)}</span></div>`).join('')}</div></div>
-      <a class="btn ghost" href="#prefs" data-tab="ai">${icon('key-round', 14)} Manage keys and grants</a>
-    </aside></div>`;
-  mountAi($('#ai-main'), false);
-}
-function refreshAi() {
-  if (aiHost && !aiHost.isConnected) disposeAi();
-  aiView?.update(aiCtx(aiHost?.id !== 'ai-main'));
-}
-async function loadAi() {
-  try {
-    const [sources, catalog] = await Promise.all([get('/api/ai/sources'), get('/api/ai/models')]);
-    S.sources = sources;
-    S.models = catalog.models;
-    S.ollama = catalog.ollama.enabled;
-  } catch { S.sources = []; }
-  if (!src()) S.source = S.sources[0]?.id ?? null;
-  const ok = S.models.filter((m) => m.provider === src()?.provider);
-  if (!ok.some((m) => m.id === S.aiModel)) S.aiModel = ok[0]?.id ?? null;
 }
 
 // ---------- Hub: the Welcome editor (route #hub) ----------
@@ -716,6 +639,9 @@ function renderHub() {
         <section class="wel-col" aria-labelledby="wel-start">
           <h2 class="wel-h" id="wel-start">Start</h2>
           <ul class="wel-list">
+            <li><button class="wel-link" data-cmd="workbench.action.files.newFile">${icon('file-plus', 14)} New File</button></li>
+            <li><button class="wel-link" data-cmd="workbench.action.files.openFile">${icon('file', 14)} Open File...</button></li>
+            <li><button class="wel-link" data-cmd="workbench.action.files.openFolder">${icon('folder-open', 14)} Open Folder...</button></li>
             <li><button class="wel-link" data-act="new-project">${icon('plus', 14)} New Project...</button></li>
             <li><button class="wel-link" data-act="gh-import">${icon('github', 14)} Import from GitHub...</button></li>
             <li><button class="wel-link" data-act="open-invite">${icon('link', 14)} Open invite link...</button></li>
@@ -728,7 +654,6 @@ function renderHub() {
           <h2 class="wel-h" id="wel-walk">Walkthroughs</h2>
           <div class="wel-cards">
             <button class="wel-card" data-act="share"><span class="wel-card-t">Invite your team</span><span class="muted">Make a link for a role and send it yourself.</span></button>
-            <a class="wel-card" href="#prefs" data-tab="ai"><span class="wel-card-t">Share AI keys (BYOK)</span><span class="muted">Connect your own provider key and share it with teammates under caps you set.</span></a>
           </div>
         </section>` : ''}
       </div>
@@ -879,14 +804,14 @@ function renderScm() {
   });
 }
 
-const TABS = [['profile', 'user', 'Profile'], ['ai', 'key-round', 'Shared AI'], ['members', 'users', 'Members'], ['privacy', 'shield', 'Account'], ['appearance', 'palette', 'Appearance']];
+const TABS = [['profile', 'user', 'Profile'], ['members', 'users', 'Members'], ['privacy', 'shield', 'Account'], ['appearance', 'palette', 'Appearance']];
 // Settings editor: a search box, a table of contents on the left and one row per setting.
 function renderSettings() {
-  if (isPersonal() && ['ai', 'members'].includes(S.settingsTab)) S.settingsTab = 'profile';
+  if (isPersonal() && S.settingsTab === 'members') S.settingsTab = 'profile';
   $('#v-page').innerHTML = `<div class="page-editor">
     <div class="tab-head">${icon('settings', 14)}<span>Settings</span></div>
     <div class="set-search">${icon('search', 14)}<input class="input" id="set-q" placeholder="Search settings" aria-label="Search settings"></div>
-    <div class="settings"><nav class="set-nav" aria-label="Settings sections">${TABS.filter(([k]) => !isPersonal() || (k !== 'ai' && k !== 'members')).map(([k, , t]) => `<button class="${S.settingsTab === k ? 'on' : ''}" data-act="set-tab" data-v="${k}"${S.settingsTab === k ? ' aria-current="true"' : ''}>${t}</button>`).join('')}</nav>
+    <div class="settings"><nav class="set-nav" aria-label="Settings sections">${TABS.filter(([k]) => !isPersonal() || k !== 'members').map(([k, , t]) => `<button class="${S.settingsTab === k ? 'on' : ''}" data-act="set-tab" data-v="${k}"${S.settingsTab === k ? ' aria-current="true"' : ''}>${t}</button>`).join('')}</nav>
     <div class="set-main"><div class="set-in" id="set-in">${settingsBody()}</div></div></div></div>`;
   $('#set-q').addEventListener('input', applySettingsFilter);
 }
@@ -907,7 +832,6 @@ function settingsBody() {
       ${setRow('Profile', 'Title', 'Your role or job, shown under your name.', `<input class="input" name="title" value="${esc(me.title || '')}" maxlength="80">`)}
       ${setRow('Profile', 'Colour', 'Your colour for cursors and avatars.', `<input type="color" name="color" value="${esc(me.color)}" aria-label="Your colour for cursors and avatars">`)}
       <div class="save-bar"><button class="btn primary lg" type="submit">Save changes</button></div></form>`;
-  if (t === 'ai') return aiSettings();
   if (t === 'members') return membersBody();
   if (t === 'appearance') return `<div class="set-sec"><h2 class="title">Appearance</h2>
     ${setRow('Appearance', 'Color Theme', 'Colours for the editor, side bars, menus and dialogs.', `<select class="input" data-act="theme" aria-label="Color Theme">${THEMES.map((th) => `<option value="${esc(th.id)}" ${th.id === getTheme() ? 'selected' : ''}>${esc(th.label)}</option>`).join('')}</select>`)}</div>`;
@@ -917,48 +841,6 @@ function settingsBody() {
       ${S.hasPassword === false ? '' : setRow('Account', 'Current Password', '', '<input class="input" type="password" name="current" autocomplete="current-password" required>')}
       ${setRow('Account', 'New Password', `${S.hasPassword === false ? 'Also lets you sign in with your email. ' : ''}At least 10 characters. Signs you out everywhere else.`, '<input class="input" type="password" name="next" minlength="10" autocomplete="new-password" required>')}
       <div class="save-bar"><button class="btn primary lg" type="submit">${S.hasPassword === false ? 'Set password' : 'Change password'}</button></div></form>`;
-}
-// AI settings in the VS Code Settings-editor look: each setting is a title, a description and a control.
-// Personal ChatGPT or Claude plans are never shared; only provider API keys are, with per-member caps.
-function aiSettings() {
-  const mates = S.members.filter((m) => m.id !== D.me);
-  const pending = S.grants.received.filter((g) => g.status === 'pending');
-  const providerName = (v) => PROVIDERS.find(([x]) => x === v)?.[1] ?? v;
-  return `<div class="ai-set">
-    <p class="ai-set-note">${icon('info', 14)}<span>Share API keys, not subscriptions. Personal ChatGPT or Claude plans are for your own use under their terms; share a provider API key with per-member caps instead.</span></p>
-    ${pending.length ? `<div class="ai-set-row"><div class="ai-set-title">AI: Grants for You</div><div class="ai-set-desc">Teammates who offer you access to their key. Accepting lets you use it, up to the cap they set.</div>
-      <div class="ai-set-ctl"><table class="ai-set-table"><thead><tr><th>Owner</th><th>Key</th><th class="num">Cap</th><th></th></tr></thead><tbody>${pending.map((g) => `<tr><td>${esc(g.ownerName)}</td><td>${esc(g.keyLabel)}</td><td class="num">$${g.monthlyCapUsd}/mo</td><td class="num"><button class="btn primary" data-act="grant-accept" data-id="${esc(g.id)}">Accept</button></td></tr>`).join('')}</tbody></table></div></div>` : ''}
-    <div class="ai-set-row">
-      <div class="ai-set-title">AI: Provider Keys</div>
-      <div class="ai-set-desc">Connect a provider API key to use AI yourself and share it with teammates under caps you set. Keys are encrypted on the server and never shown again. Personal Pro or Plus plans can’t be shared.</div>
-      <div class="ai-set-ctl">
-        ${S.keys.length ? `<table class="ai-set-table"><thead><tr><th>Provider</th><th>Label</th><th>Key</th><th>Owner</th><th class="num">Grants</th><th></th></tr></thead><tbody>${S.keys.map((k) => `<tr><td>${esc(providerName(k.provider))}</td><td>${esc(k.label)}</td><td class="mono">${esc(k.hint)}</td><td>You</td><td class="num">${S.grants.given.filter((g) => g.keyId === k.id).length}</td><td class="num"><button class="btn danger" data-act="key-remove" data-id="${esc(k.id)}">Remove</button></td></tr>`).join('')}</tbody></table>` : '<div class="ai-set-empty">No provider keys connected yet.</div>'}
-        <form class="ai-set-form" data-form="key">
-          <div class="grid2"><label class="field"><span>Provider</span><select class="input" name="provider">${providerChoices(S.ollama).map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></label>
-          <label class="field" data-key-field><span>API key</span><input class="input mono" name="key" type="password" placeholder="sk-ant-..." autocomplete="off" required></label></div>
-          <div class="caption" data-models>${modelLines(S.models, 'anthropic').map(esc).join('<br>')}</div>
-          <div class="ai-set-warn">${icon('triangle-alert', 14)}<p style="margin:0">AI usage on your API key is billed to you by the provider. Shared access can use up credits quickly, especially with large files or many teammates. Set caps you are comfortable with. Kiln does not control provider pricing or limits.</p></div>
-          <label class="check"><input type="checkbox" name="c1" required> I understand usage is billed to me.</label>
-          <label class="check"><input type="checkbox" name="c2" required> I have accepted this provider’s terms, which allow use in team apps.</label>
-          <div class="ai-set-actions"><button class="btn primary lg" type="submit">${icon('plug', 15)} Connect key</button><span class="caption">Encrypted and never shown again.</span></div>
-        </form>
-      </div>
-    </div>
-    <div class="ai-set-row">
-      <div class="ai-set-title">AI: Grant Access</div>
-      <div class="ai-set-desc">Each teammate gets a monthly cap. They never see your key. Revoke a grant to stop their access at once.</div>
-      <div class="ai-set-ctl">
-        ${S.grants.given.length ? `<table class="ai-set-table"><thead><tr><th>Member</th><th>Key</th><th>Status</th><th class="num">Used</th><th></th></tr></thead><tbody>${S.grants.given.map((g) => { const p = g.monthlyCapUsd ? Math.round((g.usedUsd / g.monthlyCapUsd) * 100) : 0; return `<tr><td>${esc(g.granteeName)}</td><td>${esc(g.keyLabel)}</td><td><span class="badge ${g.status === 'accepted' ? 'ok' : ''}">${g.status === 'accepted' ? 'Accepted' : 'Invited'}</span></td><td class="num"><span class="mono">$${g.usedUsd.toFixed(2)} of $${g.monthlyCapUsd}</span><div class="meter" style="margin-top:4px"><div class="bar"><i style="width:${Math.min(p, 100)}%"></i></div></div></td><td class="num"><button class="btn danger" data-act="grant-revoke" data-id="${esc(g.id)}" data-name="${esc(g.granteeName)}">Revoke</button></td></tr>`; }).join('')}</tbody></table>` : '<div class="ai-set-empty">No grants yet.</div>'}
-        <form class="ai-set-form" data-form="grant">
-          <div class="grid2"><label class="field"><span>Member</span><select class="input" name="who">${mates.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></label>
-          <label class="field"><span>Monthly cap (USD)</span><input class="input mono" name="cap" type="number" min="0.5" max="1000" step="0.5" value="20" required></label></div>
-          <label class="field"><span>Key</span><select class="input" name="key">${S.keys.map((k) => `<option value="${esc(k.id)}">${esc(k.label)}</option>`).join('')}</select></label>
-          <label class="check"><input type="checkbox" name="c" required> Enable this access. I understand the member’s usage is billed to my key, up to the cap.</label>
-          <div class="ai-set-actions"><button class="btn primary lg" type="submit" ${S.keys.length && mates.length ? '' : 'disabled'}>${icon('send', 15)} Send grant</button>${S.keys.length ? '' : '<span class="caption">Connect a key first</span>'}</div>
-        </form>
-      </div>
-    </div>
-  </div>`;
 }
 const ROLE_RANK = { Viewer: 0, Editor: 1, Admin: 2, Owner: 3 };
 function membersBody() {
@@ -987,7 +869,6 @@ async function loadSettingsData() {
   const t = S.settingsTab, gen = connectGen;
   try {
     const me = await auth.me(); S.hasPassword = me.hasPassword; noteAccount(me);
-    if (t === 'ai') { [S.keys, S.grants] = await Promise.all([get('/api/ai/keys'), get('/api/ai/grants')]); if (S.project && gen === connectGen) { const members = await get(`/api/projects/${S.project}/members`); if (gen === connectGen) S.members = members; } }
     if (t === 'members' && S.project && gen === connectGen) { const members = await get(`/api/projects/${S.project}/members`); if (gen !== connectGen) return; const invites = isAdmin() ? await get(`/api/projects/${S.project}/invites`) : []; if (gen !== connectGen) return; S.members = members; S.invites = invites; }
   } catch (e) { toast(e.message, 'triangle-alert'); }
   if (S.route === 'prefs' && S.settingsTab === t && $('#set-in')) { $('#set-in').innerHTML = settingsBody(); applySettingsFilter(); }
@@ -1091,7 +972,7 @@ async function loadBootstrap(projectId) {
 }
 function disconnectProject() {
   ++connectGen;
-  disposeAi(); disposeScm(); historyPanel?.close(); for (const id of ['view-search', 'view-scm']) { const v = $('#' + id); if (v) v.innerHTML = ''; }
+  disposeScm(); historyPanel?.close(); for (const id of ['view-search', 'view-scm']) { const v = $('#' + id); if (v) v.innerHTML = ''; }
   if (!P) return;
   for (const off of P.offs) off();
   rt.send({ t: 'presence.leave', projectId: P.id });
@@ -1126,7 +1007,6 @@ async function connectProject(id) {
   ed?.attachProject(proj.doc, proj.awareness, id);
   ed?.setReadOnly(!canEdit());
   if (M) M.reattach();
-  loadAi().then(() => refreshAi());
   if (await proj.whenSynced === false) return;
   if (gen !== connectGen) return;
   renderTree();
@@ -1139,7 +1019,7 @@ function openFirstFile() {
   if (first) openFile(first);
 }
 // ---------- Router ----------
-const isWork = () => ['code', 'ai', 'search', 'scm'].includes(S.route);
+const isWork = () => ['code', 'search', 'scm'].includes(S.route);
 function route() {
   const link = takeEmailLink(location, history); // strips the token from the URL at once
   if (link && handleEmailLink(link)) return;
@@ -1163,9 +1043,8 @@ function route() {
   applySideVisibility();
   markRail();
   if (work) {
-    if (r === 'ai') S.leftPane = 'ai';
-    else if (r === 'search' || r === 'scm') S.leftPane = r;
-    else if (r === 'code' && S.leftPane !== 'ai') S.leftPane = 'explorer';
+    if (r === 'search' || r === 'scm') S.leftPane = r;
+    else if (r === 'code') S.leftPane = 'explorer';
     ensureBg3d();
     ensureEditor().then(() => { if (S.active) ed.openInEditor(S.active); });
     ensureRunPanel();
@@ -1174,12 +1053,11 @@ function route() {
   if (r === 'code' && S.model !== 'off' && S.pane === '3d') M?.pause(false);
   if (r === 'prefs') loadSettingsData();
   ({ hub: renderHub, prefs: renderSettings }[r])?.();
-  if (aiHost && !aiHost.isConnected) disposeAi();
 }
 function markRail() {
   const items = $('#rail-items'); if (items) { const h = railHtml(); if (items.dataset.h !== h) { items.innerHTML = h; items.dataset.h = h; } }
   let k = S.route === 'prefs' ? (S.settingsTab === 'profile' ? 'profile' : 'prefs') : S.route;
-  if (isWork()) k = ['ai', 'search', 'scm'].includes(S.leftPane) ? S.leftPane : 'code';
+  if (isWork()) k = ['search', 'scm'].includes(S.leftPane) ? S.leftPane : 'code';
   $$('.rail a').forEach((a) => { const on = a.dataset.r === k; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
 }
 // Side bar (primary) visibility: hidden by Ctrl+B or by clicking the active activity bar icon; always hidden where there is no side bar.
@@ -1199,14 +1077,6 @@ function showView(view) {
   S.sideHidden = false;
   S.leftPane = view === 'code' ? 'explorer' : view;
   if (location.hash.slice(1) === view) route(); else location.hash = view;
-}
-function toggleAiPane() {
-  if (!P) return;
-  if (!isWork()) { S.leftPane = 'ai'; location.hash = 'ai'; return; }
-  S.leftPane = S.leftPane === 'ai' ? 'explorer' : 'ai';
-  S.route = S.leftPane === 'ai' ? 'ai' : 'code';
-  history.replaceState(null, '', '#' + S.route);
-  renderLeftPane();
 }
 function initShell() {
   if (!$('#shell')) return;
@@ -1262,9 +1132,6 @@ const A = {
   'bg3d-reset': () => bg3d?.reset(),
   'sync-status': () => toast(rt.connected() ? 'Live. Edits reach everyone in the project as you type.' : 'Offline. Edits stay here and sync when you reconnect.', rt.connected() ? 'circle-check' : 'triangle-alert'),
   'ai-ext-history': () => runCommand('kiln.history.open'),
-  'ai-ext-more': () => { S.settingsTab = 'ai'; location.hash = 'prefs'; if (S.route === 'prefs') renderSettings(); },
-  'ai-live-follow': (b) => { S.aiLiveFollow = !S.aiLiveFollow; b.classList.toggle('on', S.aiLiveFollow); },
-  'ai-ext-close': () => { S.leftPane = 'explorer'; if (S.route === 'ai') history.replaceState(null, '', '#code'); S.route = 'code'; renderLeftPane(); },
   'sign-mode': () => { signMode = signMode === 'in' ? 'up' : 'in'; $('#app').innerHTML = signinHtml(); initSigninArt(); loadProviders(); },
   oauth: (b) => {
     const p = b.dataset.v;
@@ -1281,11 +1148,7 @@ const A = {
   'explorer-more': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="new-file">${icon('file-plus', 15)} New File</button><button role="menuitem" data-act="collapse">${icon('copy-minus', 15)} Collapse Folders in Explorer</button></div>`, 'right'),
   'editor-more': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="close-all">${icon('x', 15)} Close All Editors</button></div>`, 'right'),
   'close-all': () => { closeLayer(); closeAllTabs(); },
-  'new-file': () => {
-    if (!canEdit()) return toast('Viewers can’t create files', 'info');
-    const dir = S.active?.includes('/') ? S.active.slice(0, S.active.lastIndexOf('/') + 1) : '';
-    promptDialog('New file', 'Path', dir, 'Create', (p) => { checkPath(p); if (filesMap(P.proj.doc).has(p)) throw new Error('That file already exists'); createFile(P.proj.doc, p, ''); openFile(p); });
-  },
+  'new-file': () => newUntitled(),
   'file-menu': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="file-history" data-path="${esc(b.dataset.path)}">${icon('history', 15)} File history</button><button role="menuitem" data-act="file-rename" data-path="${esc(b.dataset.path)}">${icon('pencil', 15)} Rename</button><button role="menuitem" data-act="file-delete" data-path="${esc(b.dataset.path)}">${icon('trash-2', 15)} Delete</button></div>`),
   'file-rename': (b) => { const from = b.dataset.path; closeLayer(); promptDialog('Rename file', 'New path', from, 'Rename', (to) => { if (to === from) return; checkPath(to); if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists'); renameFile(P.proj.doc, from, to); }); },
   'history-open': () => { if (P) ensureHistory().open(S.active); },
@@ -1294,7 +1157,7 @@ const A = {
   file: (b) => openFile(b.dataset.path),
   goto: async (b) => { await openFile(b.dataset.path); ed?.reveal(+b.dataset.line, +b.dataset.col || 1); },
   'close-tab': (b) => closeTab(b.dataset.path),
-  'run-toggle': () => ensureRunPanel().toggle(),
+  'run-file': () => { if (UNTITLED.test(S.active ?? '')) { toast('Name the file first (for example main.py), then run it.', 'info'); return saveAs(); } ensureRunPanel().run(); },
   'preview-open': () => openPreview(),
   'add-menu': (b) => popover(b, `<div class="menu" role="menu">${PRIMS.map(([p, ic]) => `<button data-act="prim" data-v="${p}" role="menuitem">${icon(ic, 15)} ${p[0].toUpperCase() + p.slice(1)}</button>`).join('')}</div>`),
   prim: async (b) => { closeLayer(); if (!canEdit()) return toast('Viewers can’t edit the scene', 'info'); (await ensureModeler()).add(b.dataset.v); },
@@ -1348,9 +1211,6 @@ const A = {
     toast(`${p.name} created with starter files`);
   }),
   'set-tab': (b) => { S.settingsTab = b.dataset.v; renderSettings(); markRail(); loadSettingsData(); },
-  'key-remove': (b) => confirmDialog('Remove API key?', 'Everyone you granted access through this key loses it immediately.', 'Remove key', async () => { try { await del(`/api/ai/keys/${b.dataset.id}`); toast('Key removed and grants revoked'); await loadAi(); loadSettingsData(); } catch (e) { toast(e.message, 'triangle-alert'); } }),
-  'grant-revoke': (b) => confirmDialog('Revoke access?', `${b.dataset.name} will no longer be able to use your key.`, 'Revoke', async () => { try { await del(`/api/ai/grants/${b.dataset.id}`); toast('Access revoked'); loadSettingsData(); } catch (e) { toast(e.message, 'triangle-alert'); } }),
-  'grant-accept': async (b) => { try { await post(`/api/ai/grants/${b.dataset.id}/accept`); await loadAi(); toast('Access accepted. Pick it in the AI panel.'); loadSettingsData(); } catch (e) { toast(e.message, 'triangle-alert'); } },
   'make-link': async () => { try { const gen = connectGen; const invite = await post(`/api/projects/${S.project}/invites`, { role: S.linkRole }); if (gen !== connectGen) return; S.lastInvite = invite; loadSettingsData(); } catch (e) { toast(e.message, 'triangle-alert'); } },
   'copy-link': async () => { try { await navigator.clipboard.writeText(S.lastInvite.url); toast(`Invite link copied · joins as ${S.lastInvite.role}`); } catch { $('#inv-link')?.select(); toast('Copy is blocked here, the link is selected', 'info'); } },
   'transfer-owner': (b) => confirmDialog(`Make ${b.dataset.name} the Owner?`, 'You become an Admin. Only the Owner can delete the project or transfer it again.', 'Transfer', async () => { try { await post(`/api/projects/${S.project}/transfer`, { userId: b.dataset.id }); toast(`${b.dataset.name} is now the Owner`); loadSettingsData(); } catch (e) { toast(e.message, 'triangle-alert'); } }),
@@ -1388,7 +1248,11 @@ function signOutLocal() {
 
 // Explorer and editor commands for the shared registry (menus, keys, palette). VS Code ids and default keys.
 registerCommands([
-  { id: 'workbench.action.files.newFile', title: 'New File...', category: 'File', keys: 'Ctrl+Alt+N', run: () => A['new-file']() },
+  { id: 'workbench.action.files.newFile', title: 'New Untitled File', category: 'File', keys: 'Ctrl+Alt+N', when: () => !!P, run: newUntitled },
+  { id: 'workbench.action.files.openFile', title: 'Open File...', category: 'File', when: () => !!P, run: () => pickFromPc(false) },
+  { id: 'workbench.action.files.openFolder', title: 'Open Folder...', category: 'File', when: () => !!P, run: () => pickFromPc(true) },
+  { id: 'workbench.action.files.save', title: 'Save', category: 'File', keys: 'Ctrl+S', when: () => !!P, run: saveFile },
+  { id: 'workbench.action.files.saveAs', title: 'Save As...', category: 'File', keys: 'Ctrl+Shift+S', when: () => !!P && !!S.active, run: () => saveAs() },
   { id: 'workbench.action.closeActiveEditor', title: 'Close Editor', category: 'View', keys: 'Ctrl+W', when: () => !!S.active, run: () => closeTab(S.active) },
   { id: 'workbench.action.nextEditor', title: 'Open Next Editor', category: 'View', keys: 'Ctrl+PageDown', when: () => S.openTabs.length > 1, run: () => cycleEditor(1) },
   { id: 'workbench.action.previousEditor', title: 'Open Previous Editor', category: 'View', keys: 'Ctrl+PageUp', when: () => S.openTabs.length > 1, run: () => cycleEditor(-1) },
@@ -1403,7 +1267,6 @@ document.addEventListener('click', (e) => {
   if (railLink && isWork()) {
     const r = railLink.dataset.r;
     if (r === 'code' && S.leftPane !== 'explorer') { e.preventDefault(); S.leftPane = 'explorer'; S.route = 'code'; history.replaceState(null, '', '#code'); renderLeftPane(); return; }
-    if (r === 'ai' && S.leftPane === 'ai') { e.preventDefault(); S.leftPane = 'explorer'; S.route = 'code'; history.replaceState(null, '', '#code'); renderLeftPane(); return; }
   }
   const b = e.target.closest('[data-own-events]') ? null : e.target.closest('[data-act]');
   if (b && b.tagName !== 'SELECT' && A[b.dataset.act] && !b.disabled) { if (b.tagName === 'A' && !b.getAttribute('href')) e.preventDefault(); A[b.dataset.act](b, e); }
@@ -1495,24 +1358,6 @@ document.addEventListener('submit', async (e) => {
     try { await post('/api/auth/password', { current: f.current?.value, next: f.next.value }); f.reset(); toast('Password saved. Other sessions were signed out.'); loadSettingsData(); } catch (err) { fail(err); }
     return;
   }
-  if (kind === 'key') {
-    const provider = f.provider.value;
-    try { await post('/api/ai/keys', { provider, label: PROVIDERS.find(([v]) => v === provider)[1], key: keyNeeded(provider) ? f.key.value.trim() : '' }); f.reset(); toast('Key connected. It is encrypted and stays hidden.'); await loadAi(); loadSettingsData(); } catch (err) { fail(err); }
-    return;
-  }
-  if (kind === 'grant') {
-    try { await post('/api/ai/grants', { keyId: f.key.value, userId: f.who.value, monthlyCapUsd: +f.cap.value }); toast('Grant sent. They accept it in their AI settings.', 'send'); loadSettingsData(); } catch (err) { fail(err); }
-  }
-});
-// The key form follows the provider: Ollama takes no key, and its form lists the local models instead.
-document.addEventListener('change', (e) => {
-  const f = e.target.form;
-  if (e.target.name !== 'provider' || f?.dataset.form !== 'key') return;
-  const need = keyNeeded(e.target.value);
-  f.key.required = need;
-  f.key.placeholder = { anthropic: 'sk-ant-...', openai: 'sk-...', google: 'AIza...', mistral: 'Mistral API key' }[e.target.value] ?? '';
-  f.key.closest('[data-key-field]').hidden = !need;
-  f.querySelector('[data-models]').innerHTML = modelLines(S.models, e.target.value).map(esc).join('<br>');
 });
 // drag assets into the viewport
 document.addEventListener('dragstart', (e) => { const a = e.target.closest?.('.asset'); if (a) e.dataTransfer.setData('text/kiln-asset', `${a.dataset.kind}:${a.dataset.id}`); });
@@ -1521,11 +1366,11 @@ document.addEventListener('drop', (e) => { const v = e.dataTransfer.getData('tex
 
 // ---------- Realtime pushes ----------
 rt.on('presence.update', (m) => { if (m.projectId !== S.project) return; S.online = m.online; for (const u of Object.values(U)) u.online = m.online.includes(u.id); renderOnline(); });
-rt.on('notification', (n) => { S.notifs.unshift(n); renderNotifs(); toast(n.text, n.icon || 'bell'); if (n.type === 'ai') loadAi().then(refreshAi); });
+rt.on('notification', (n) => { S.notifs.unshift(n); renderNotifs(); toast(n.text, n.icon || 'bell'); });
 rt.on('project.member', async (m) => {
   if (m.projectId !== S.project) return;
   if (m.userId === D.me && !m.role) { if (S.leaving !== m.projectId) toast('You were removed from this project', 'triangle-alert'); return afterProjectGone(); }
-  await loadBootstrap(S.project); ed?.setReadOnly(!canEdit()); M?.refreshEditable?.(); refreshHistory(); refreshAi(); renderOnline();
+  await loadBootstrap(S.project); ed?.setReadOnly(!canEdit()); M?.refreshEditable?.(); refreshHistory(); renderOnline();
   if (S.route === 'prefs') loadSettingsData();
 });
 rt.onReconnect(() => { if (S.project) rt.send({ t: 'presence.join', projectId: S.project }); });
@@ -1588,19 +1433,6 @@ window.kilnDesktop?.onDeepLink((r) => { location.hash = r; });
 initEmail({ toast, showSignIn: () => { $('#app').innerHTML = signinHtml(); initSigninArt(); loadProviders(); }, signOut: () => signOutLocal() });
 boot();
 
-// AI commands. kiln.ai.open toggles the AI view (Ctrl+Shift+A), the same as the old key handler did.
-registerCommand({
-  id: 'kiln.ai.open', title: 'AI: Open Chat', category: 'AI', keys: 'Ctrl+Shift+A',
-  when: () => !!P && !isPersonal(),
-  run: () => {
-    if (!isWork()) { S.leftPane = 'ai'; location.hash = 'ai'; return; }
-    S.leftPane = S.leftPane === 'ai' ? 'explorer' : 'ai';
-    S.route = S.leftPane === 'ai' ? 'ai' : 'code';
-    history.replaceState(null, '', '#' + S.route);
-    renderLeftPane();
-  },
-});
-
 // ---------- Shell commands (menu bar, keys and palette run these by id) ----------
 function showShortcuts() {
   const rows = listCommands().filter((c) => c.keys).map((c) => `<tr><td>${esc(c.title)}</td><td>${esc(keyLabel(c.keys, IS_MAC))}</td></tr>`).join('');
@@ -1620,7 +1452,6 @@ function registerShellCommands() {
     { id: 'kiln.help.about', title: 'About Kiln', category: 'Help', run: showAbout },
   ]);
   // Fallbacks for the old Ctrl+Shift+A / Ctrl+Shift+P handlers; the owning feature registers its own command and replaces these.
-  if (!getCommand('kiln.ai.open')) registerCommand({ id: 'kiln.ai.open', title: 'Open AI', category: 'View', keys: 'Ctrl+Shift+A', when: () => !!P && !isPersonal(), run: toggleAiPane });
   if (!getCommand('workbench.action.showCommands')) registerCommand({ id: 'workbench.action.showCommands', title: 'Show All Commands', category: 'View', keys: 'Ctrl+Shift+P', when: () => !!P, run: openCommandPalette });
 }
 initKeybindings();

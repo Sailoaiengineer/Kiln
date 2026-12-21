@@ -19,7 +19,7 @@ const SEV_ICON = { error: 'circle-alert', warning: 'triangle-alert', info: 'info
 const extOf = (p) => (/\.([^./]+)$/.exec(p)?.[1] ?? '').toLowerCase();
 
 // me() -> { id, role } of the signed-in user in the open project. host is the #panel slot; this module fills it.
-export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocation, onFixWithAi, onDiagnostics, onPreview, me }) {
+export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocation, onDiagnostics, onPreview, me }) {
   const panel = host;
   const main = host.parentElement; // #main: the height of the panel is a share of it
   panel.classList.add('run-panel');
@@ -55,7 +55,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
         <p class="run-empty">No problems</p>
       </div>
       <div class="run-view" role="tabpanel" id="run-view-output" aria-labelledby="run-tab-output">
-        <div class="run-bar">
+        <div class="run-bar" hidden>
           <span class="badge run-lang" hidden></span>
           <input class="input run-args" type="text" aria-label="Program arguments" placeholder="Arguments" spellcheck="false" autocomplete="off">
           <button class="btn ghost" data-act="preview" title="Open live preview">${icon('monitor', 14)} Preview</button>
@@ -252,11 +252,8 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
         const loc = Object.assign(document.createElement('span'), { className: 'run-loc mono', textContent: `[Ln ${d.line}, Col ${d.column}]` });
         b.append(msg, loc);
         b.addEventListener('click', () => onOpenLocation?.(d.file, d.line, d.column));
-        const fix = Object.assign(document.createElement('button'), { className: 'run-fix', textContent: 'Fix with AI' });
-        fix.title = `Ask AI to fix: ${d.message}`;
-        fix.addEventListener('click', () => onFixWithAi?.(d));
         row.className = 'run-row';
-        row.append(b, fix);
+        row.append(b);
         return row;
       }));
       li.append(head, ul);

@@ -305,7 +305,7 @@ export function planRun(languageId, entry, files, args = []) {
   if (!Array.isArray(args) || !args.every((a) => typeof a === 'string' && !a.includes('\0'))) throw new Error('args must be an array of strings');
   const paths = pathsOf(files).filter(isProjectPath);
   const { steps, env } = lang.plan(entry, paths, args);
-  return { steps, env, image: lang.image };
+  return { steps: steps.map((st) => ({ ...st, cmd: [hostCmd(st.cmd[0]), ...st.cmd.slice(1)] })), env, image: lang.image };
 }
 
 // Which toolchains exist on this host. Probed once, cached; never rejects.
@@ -318,9 +318,12 @@ export function availability() {
   return probing;
 }
 
+// Windows has no python3 command: the python.org installer provides `python` (and `py`).
+const hostCmd = (c) => (process.platform === 'win32' && c === 'python3' ? 'python' : c);
+
 function probeVersion(argv) {
   return new Promise((resolve) => {
-    execFile(argv[0], argv.slice(1), { timeout: 5000 }, (err, stdout, stderr) => {
+    execFile(hostCmd(argv[0]), argv.slice(1), { timeout: 5000 }, (err, stdout, stderr) => {
       // javac and java print "Picked up JAVA_TOOL_OPTIONS" before the version line
       const line = `${stdout}\n${stderr}`.split('\n').map((s) => s.trim()).find((s) => s && !s.startsWith('Picked up'));
       resolve(err || !line ? null : line.slice(0, 120));

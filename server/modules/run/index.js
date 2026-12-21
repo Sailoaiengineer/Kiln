@@ -43,7 +43,7 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
   const language = detectLanguage(entry, files);
   if (!language) throw new HttpError(400, `${entry} is not a file in a language Kiln can run`);
   const toolchain = (await languages(ctx, sandbox)).find((l) => l.id === language);
-  if (!toolchain?.available) throw new HttpError(400, `${toolchain?.name ?? language} is not available here: ${toolchain?.version ?? 'not installed on this host'}`);
+  if (!toolchain?.available) throw new HttpError(400, `${toolchain?.name ?? language} is not installed on this computer (or not on PATH). Install it, restart Kiln, and run again.`);
   if ([...runs.values()].filter((r) => r.userId === user.id).length >= MAX_RUNS_PER_USER) {
     throw new HttpError(429, `You already have ${MAX_RUNS_PER_USER} runs going. Wait for one to finish or stop it.`);
   }
