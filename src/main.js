@@ -11,24 +11,14 @@ import * as rt from './realtime.js';
 import * as auth from './auth.js';
 import { openDoc, setLocalUser } from './sync/provider.js';
 import { filesMap, listTree, createFile, renameFile, deleteFile, observeFiles, checkPath } from './sync/files.js';
-import { createChatStore } from './chat/store.js';
-import { mountChatSidebar } from './chat/sidebar.js';
-import { mountChannelView } from './chat/messages.js';
-import { mountThread } from './chat/thread.js';
 import { mountRunPanel } from './run/run-panel.js';
 import { mountPreview } from './run/preview.js';
 import { renderAiThread } from './ai/panel.js';
-import { mountBgRuns } from './ai/runs.js';
-import { createExtensionHost } from './extensions/host.js';
-import { BUILTIN_EXTENSIONS } from './extensions/builtins.js';
-import { mountExtensionsPanel } from './extensions/panel.js';
-import './extensions/extensions.css';
 import './shell/shell.css';
 import { mountMenuBar } from './shell/menubar.js';
 import { initKeybindings, IS_MAC } from './shell/keybindings.js';
 import { statusBarHtml, initStatusBar, setProject, setOnline, setCursor } from './shell/statusbar.js';
 import { initSideSash } from './shell/layout.js';
-import { upsertJob, summarizeRuns } from './ai/runs-model.js';
 import { PROVIDERS, providerChoices, keyNeeded, modelLines } from './ai/model-catalog.js';
 import { renderScmPage } from './scm/scm-page.js';
 import { searchFiles, previewOf, replaceInText, changeSpan } from './search-model.js';
@@ -40,7 +30,7 @@ import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink,
 import { takeEmailLink } from './account/email-model.js';
 import { initPalette, openPalette, registerPaletteCommands } from './shell/palette.js';
 import { getTheme, setTheme, THEMES } from './theme.js';
-import { PERSONAL_MSG, PERSONAL_CHAT_MSG, projectLabel, sortProjects, pickStartProject } from './solo.js';
+import { PERSONAL_MSG, projectLabel, sortProjects, pickStartProject } from './solo.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -67,7 +57,7 @@ const S = {
   route: 'signin',
   project: null,
   openDirs: new Set(), openTabs: [], active: null,
-  side: 'chat', sideOpen: true, leftPane: 'explorer', aiExtTab: 'chat', aiLiveFollow: true,
+  leftPane: 'explorer', aiLiveFollow: true,
   model: 'off', pane: '3d', splitW: null, // model: off | split | full; pane: 3d | preview
   settingsTab: 'profile',
   keys: [], grants: { given: [], received: [] }, sources: [], source: null, models: [], ollama: false, aiModel: null,
@@ -85,16 +75,17 @@ const STARTERS = [
 let P = null; // { id, proj: handle of project doc, scene: handle|null, chat, offs: [] }
 
 // ---------- Rail & routes ----------
-const RAIL = [
-  ['code', 'files', 'Explorer'], ['search', 'search', 'Search'], ['scm', 'git-branch', 'Source Control'], ['extensions', 'blocks', 'Extensions'],
-  ['modeler', 'box', '3D Modeler'], ['ai', 'sparkles', 'Kiln AI'], ['messages', 'message-square', 'Chat'], ['hub', 'layout-grid', 'Projects'],
-];
-const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'modeler', 'ai', 'extensions', 'messages', 'prefs', 'members']);
-const NEEDS_PROJECT = new Set(['code', 'search', 'scm', 'modeler', 'ai', 'extensions', 'messages', 'members']);
+// Plain VS Code activity bar. Projects and the shared AI only appear once the person has a real project.
+const RAIL_BASE = [['code', 'files', 'Explorer'], ['search', 'search', 'Search'], ['scm', 'git-branch', 'Source Control']];
+const RAIL_PROJECT = [['ai', 'sparkle', 'AI (shared)'], ['hub', 'layout-grid', 'Projects']];
+const railHtml = () => railItems().map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 24)}<span class="tip">${t}</span></a>`).join('');
+const railItems = () => (D.projects.some((p) => !p.personal) ? [...RAIL_BASE, ...RAIL_PROJECT] : RAIL_BASE);
+const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'ai', 'prefs', 'members']);
+const NEEDS_PROJECT = new Set(['code', 'search', 'scm', 'ai', 'members']);
 
 // VS Code-style shell. Slots (stable ids other modules rely on):
 // #titlebar (.tb-left #tb-menu, .tb-center #tb-command, .tb-right #online)
-// .rail#activitybar | aside#sidebar (#sidebar-title, views #explorer-pane #view-search #view-scm #ai-ext #ext-pane #view-chat)
+// .rail#activitybar | aside#sidebar (views #explorer-pane #view-search #view-scm #ai-ext)
 // main#main (#verify-banner, #v-work editor area, #v-page page editor, #panel bottom panel) | aside#side secondary side bar
 // footer#statusbar (#sb-left, #sb-right)
 function shellHtml() {
@@ -113,13 +104,11 @@ function shellHtml() {
         <button class="btn ghost tb-share" data-act="share" title="Share this project">${icon('user-plus', 14)} Share</button>
         <button class="icon-btn" data-cmd="workbench.action.toggleSidebarVisibility" aria-label="Toggle primary side bar" title="Toggle Primary Side Bar (Ctrl+B)">${icon('layout-sidebar-left')}</button>
         <button class="icon-btn" data-cmd="workbench.action.togglePanel" aria-label="Toggle panel" title="Toggle Panel">${icon('layout-panel')}</button>
-        <button class="icon-btn" data-cmd="workbench.action.toggleAuxiliaryBar" aria-label="Toggle secondary side bar" title="Toggle Secondary Side Bar (Ctrl+Alt+B)">${icon('layout-sidebar-right')}</button>
         <button class="icon-btn" data-act="notifs" aria-label="Notifications" id="bell">${icon('bell')}<span class="notif-count" id="ncount" hidden></span></button>
       </div>
     </header>
     <nav class="rail activitybar" id="activitybar" aria-label="Main">
-      ${RAIL.map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 24)}<span class="tip">${t}</span>${r === 'messages' ? '<span class="rail-badge" id="chat-badge" hidden></span>' : r === 'ai' ? '<span class="runs-dot rail-runs-dot" id="runs-dot-rail" hidden></span>' : ''}</a>`).join('')}
-      <div id="rail-ext-panels"></div>
+      <span id="rail-items" style="display:contents">${railHtml()}</span>
       <span class="sp"></span>
       <a href="#prefs" data-r="profile" data-tab="profile" aria-label="Accounts" id="rail-me">${av(D.me, 'sm', false)}<span class="tip">Accounts</span></a>
       <a href="#prefs" data-r="prefs" aria-label="Manage">${icon('settings', 24)}<span class="tip">Manage</span></a>
@@ -134,16 +123,6 @@ function shellHtml() {
       <section id="v-page" hidden></section>
       <div class="panel bottom-panel" id="panel" hidden></div>
     </main>
-    <aside class="side auxbar" id="side" aria-label="Team chat">
-      <div class="panel-head">
-        <span class="side-title">${icon('message-square', 14)} TEAM CHAT</span>
-        <span style="margin-left:auto;display:flex;gap:2px">
-          <a class="icon-btn" href="#messages" aria-label="Open team chat in editor" title="Open Team Chat">${icon('maximize-2', 14)}</a>
-          <button class="icon-btn" data-act="side-toggle" aria-label="Close team chat" title="Close">${icon('x', 14)}</button>
-        </span>
-      </div>
-      <div class="side-body" id="side-body"></div>
-    </aside>
     <footer class="statusbar" id="statusbar">${statusBarHtml()}</footer>
   </div>
   <div id="layer"></div><div class="toasts" id="toasts" role="status" aria-live="polite"></div>`;
@@ -159,13 +138,9 @@ function sidebarViewsHtml() {
     </div>
     <div class="sb-view" id="view-search" hidden></div>
     <div class="sb-view" id="view-scm" hidden data-own-events></div>
-    <aside class="ai-ext sb-view" id="ai-ext" aria-label="Kiln AI" hidden>
+    <aside class="ai-ext sb-view" id="ai-ext" aria-label="AI" hidden>
       <div class="panel-head ai-view-head">
-        <span class="ai-view-title">Kiln AI</span>
-        <div class="ai-view-tabs" role="tablist" aria-label="Kiln AI views">
-          <button data-act="ai-ext-tab" data-v="chat" role="tab" aria-selected="false">Agent</button>
-          <button data-act="ai-ext-tab" data-v="runs" role="tab" aria-selected="false">Runs<span class="runs-dot" id="runs-dot" hidden></span></button>
-        </div>
+        <span class="ai-view-title">AI (shared)</span>
         <span class="ai-view-acts">
           <button class="icon-btn" data-act="ai-ext-new" aria-label="New chat" title="New chat">${icon('add', 16)}</button>
           <button class="icon-btn" data-act="ai-ext-history" aria-label="Version history" title="Version history">${icon('history', 16)}</button>
@@ -175,11 +150,7 @@ function sidebarViewsHtml() {
       </div>
       <div class="ai-ext-body" id="ai-ext-body"></div>
     </aside>
-    <aside class="ai-ext sb-view" id="ext-pane" aria-label="Extensions" hidden>
-      <div class="panel-head"><span class="ai-ext-title" id="ext-pane-title">${icon('blocks', 14)} EXTENSIONS</span><button class="icon-btn" data-act="ai-ext-close" aria-label="Back to Explorer" title="Back to Explorer" style="margin-left:auto">${icon('x', 14)}</button></div>
-      <div class="ai-ext-body" id="ext-pane-body" data-own-events></div>
-    </aside>
-    <div class="sb-view chat-col" id="view-chat" hidden></div>`;
+  `;
 }
 
 function renderOnline() {
@@ -187,6 +158,7 @@ function renderOnline() {
   const others = S.online.filter((id) => id !== D.me);
   el.innerHTML = project() ? `<span class="stack">${others.slice(0, 4).map((i) => av(i, 'sm', false)).join('')}</span>` : '';
   el.title = others.length ? `${others.length} collaborator${others.length > 1 ? 's' : ''} online` : 'Only you here';
+  const sh = $('.tb-share'); if (sh) sh.hidden = !project() || isPersonal();
   $('#ws-name').innerHTML = `${icon('search', 14)}<span>${esc(projectName() ?? 'Kiln')}</span>`;
   setProject(projectName()); setOnline(others.length);
 }
@@ -199,7 +171,7 @@ function workspaceHtml() {
       <div class="editor-stage">
         <div class="bg3d-stage" id="bg3d"></div>
         <div class="crumbs" id="crumbs"></div>
-        <div class="ai-live-banner" id="ai-live-banner" hidden><span class="pulse"></span><span id="ai-live-text">Kiln AI is writing…</span><button class="ai-live-follow on" id="ai-live-follow" data-act="ai-live-follow" title="Auto-follow live cursor">Follow</button></div>
+        <div class="ai-live-banner" id="ai-live-banner" hidden><span class="pulse"></span><span id="ai-live-text">AI is writing…</span><button class="ai-live-follow on" id="ai-live-follow" data-act="ai-live-follow" title="Auto-follow live cursor">Follow</button></div>
         <div class="monaco-host" id="monaco">${emptyHtml()}</div>
       </div>
     </div>
@@ -257,13 +229,13 @@ function renderTree() {
 }
 
 // Shown when no file is open: VS Code-style watermark, shortcut list, and two quiet actions.
-const EMPTY_KEYS = [['Show All Commands', 'Ctrl+Shift+P'], ['Go to File', 'Ctrl+P'], ['Find in Files', 'Ctrl+Shift+F'], ['Toggle Terminal', 'Ctrl+`'], ['Open Chat', 'Ctrl+Shift+C'], ['Kiln AI', 'Ctrl+Shift+A']];
+const EMPTY_KEYS = [['Show All Commands', 'Ctrl+Shift+P'], ['Go to File', 'Ctrl+P'], ['Find in Files', 'Ctrl+Shift+F'], ['Toggle Terminal', 'Ctrl+`']];
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform || '');
 const keyCaps = (keys) => keys.split('+').map((k) => `<kbd>${({ Ctrl: MAC ? '⌘' : 'Ctrl', Shift: MAC ? '⇧' : 'Shift' })[k] ?? esc(k)}</kbd>`).join('');
 const emptyHtml = () => `<div class="ed-empty" id="ed-empty">
   <div class="ed-logo">${brandWatermark(240)}</div>
   <dl class="ed-keys">${EMPTY_KEYS.map(([t, k]) => `<div><dt>${esc(t)}</dt><dd>${keyCaps(k)}</dd></div>`).join('')}</dl>
-  <div class="ed-links"><button data-act="new-file">New file</button><button data-act="model-open">Open 3D Modeler</button></div>
+  <div class="ed-links"><button data-act="new-file">New file</button></div>
 </div>`;
 function showEmpty() { const host = $('#monaco'); if (host && !$('#ed-empty')) host.insertAdjacentHTML('afterbegin', emptyHtml()); }
 
@@ -276,7 +248,6 @@ function renderTabs() {
     `<button class="icon-btn" data-act="history-open" title="File history" aria-label="File history">${icon('history', 16)}</button>` +
     `<button class="icon-btn" data-act="run-toggle" title="Run panel" aria-label="Run panel">${icon('play', 16)}</button>` +
     `<button class="icon-btn" data-act="preview-open" title="Open Preview" aria-label="Open Preview">${icon('monitor', 16)}</button>` +
-    `<button class="icon-btn" data-act="model-open" title="Open 3D" aria-label="Open 3D">${icon('package', 16)}</button>` +
     `<button class="icon-btn" data-act="editor-more" title="More Actions..." aria-label="More Actions">${icon('ellipsis', 16)}</button></div>`;
   // Middle-click closes a tab, as in VS Code. mousedown stops the browser's auto-scroll on it.
   el.onmousedown = (e) => { if (e.button === 1 && e.target.closest('.tab')) e.preventDefault(); };
@@ -373,7 +344,6 @@ let runPanel = null;
 let historyPanel = null;
 // Command palette and keybinding entries for the two views (src/shell/commands.js).
 registerCommands([
-  { id: 'kiln.modeler.open', title: 'Kiln: Open 3D Modeler', category: 'View', run: () => { location.hash = 'modeler'; } },
   { id: 'kiln.history.open', title: 'Kiln: Open Timeline / File History', category: 'View', when: () => !!P, run: () => { if (P) ensureHistory().open(S.active); } },
 ]);
 function ensureHistory() {
@@ -608,87 +578,6 @@ function initDivider() {
   d.addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { S.splitW = clamp(mw.offsetWidth + (e.key === 'ArrowLeft' ? 40 : -40)); mw.style.width = S.splitW + 'px'; e.preventDefault(); } });
 }
 
-// ---------- Chat (group 3) ----------
-let chatViews = []; // disposers for mounted chat UI
-const disposeChat = (scope) => { chatViews = chatViews.filter((v) => { if (v.scope !== scope) return true; v.dispose(); return false; }); };
-// Chat needs a project; the personal workspace says so instead of showing an empty channel list.
-const soloChatEmpty = () => `<div class="empty card" style="padding:40px;margin:40px auto;max-width:520px">${icon('message-square', 28)}<div class="title">Chat is for projects</div><div class="muted">${esc(PERSONAL_CHAT_MSG)}</div><button class="btn primary" data-act="new-project" style="margin-top:12px">${icon('plus', 14)} New Project...</button></div>`;
-function renderMessages() {
-  disposeChat('page');
-  if (isPersonal()) { $('#view-chat').innerHTML = ''; $('#v-page').innerHTML = `<div class="page"><div class="page-in">${soloChatEmpty()}</div></div>`; return; }
-  if (!P) return;
-  $('#view-chat').innerHTML = `<div class="panel-head"><span>CHAT</span></div><div class="chat-side-body" id="chat-side"></div>`;
-  $('#v-page').innerHTML = `<div class="chat-page"><section class="chat-main" id="chat-main"></section><section class="chat-thread" id="chat-thread" hidden></section></div>`;
-  const opts = { users: U, meId: D.me, getRole: () => ME().role };
-  chatViews.push({ scope: 'page', ...mountChatSidebar($('#chat-side'), P.chat, { users: U, onSelect: (c) => c && c.id !== P.chat.state.activeId && P.chat.select(c.id).catch((e) => toast(e.message, 'triangle-alert')) }) });
-  chatViews.push({ scope: 'page', ...mountChannelView($('#chat-main'), P.chat, opts) });
-  chatViews.push({ scope: 'page', ...mountThread($('#chat-thread'), P.chat, opts) });
-  const syncThread = () => { const t = $('#chat-thread'); if (t) t.hidden = !P.chat.state.openThreadId; };
-  chatViews.push({ scope: 'page', dispose: P.chat.subscribe(syncThread) });
-  syncThread();
-}
-// Secondary side bar: one conversation at a time. The dropdown button opens a quick pick of every channel and DM with unread badges.
-let sidePickOpen = false;
-const sideChatAll = () => [...P.chat.state.channels, ...P.chat.state.dms];
-const sidePeer = (c) => c.memberIds?.find((i) => i !== D.me) ?? D.me;
-function sideChatRow(c) {
-  const dm = c.kind === 'dm';
-  const n = P.chat.state.unread.get(c.id) || 0;
-  return `${dm ? av(sidePeer(c), 'sm') : '<span class="chat-hash" aria-hidden="true">#</span>'}<span class="chat-name">${esc(dm ? userOf(sidePeer(c)).name : c.name)}</span>${c.isPrivate ? icon('lock', 12, 'chat-lock') : ''}${n ? `<span class="chat-badge" aria-hidden="true">${n > 99 ? '99+' : n}</span>` : ''}`;
-}
-function renderSideChat() {
-  disposeChat('side');
-  sidePickOpen = false;
-  const b = $('#side-body');
-  if (!P) { b.innerHTML = ''; return; }
-  if (isPersonal()) { b.innerHTML = soloChatEmpty(); return; }
-  const cur = sideChatAll().find((c) => c.id === P.chat.state.activeId);
-  b.innerHTML = `<div class="side-chat"><div class="side-chat-dd">
-      <button type="button" class="side-chat-cur" data-act="side-channel" aria-haspopup="listbox" aria-expanded="false" aria-label="Conversation">${cur ? `<span class="side-chat-row">${sideChatRow(cur)}</span>` : '<span class="chat-name">Choose a conversation</span>'}${icon('chevron-down', 14)}</button>
-      <div class="side-chat-pick" id="side-chat-pick" hidden></div></div>
-    <div class="side-chat-view" id="side-chat-view"></div></div>`;
-  chatViews.push({ scope: 'side', ...mountChannelView($('#side-chat-view'), P.chat, { users: U, meId: D.me, compact: true }) });
-  const dd = $('.side-chat-dd');
-  dd.addEventListener('keydown', (e) => {
-    const pick = $('#side-chat-pick');
-    if (!sidePickOpen) return;
-    if (e.key === 'Escape') { e.stopPropagation(); sidePick(false); $('[data-act=side-channel]').focus(); return; }
-    const opts = [...pick.querySelectorAll('[role=option]')];
-    const i = opts.indexOf(document.activeElement);
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); opts[(i + (e.key === 'ArrowDown' ? 1 : opts.length - 1)) % opts.length]?.focus(); }
-  });
-  // A click anywhere outside the dropdown closes its quick pick.
-  const outside = (e) => { if (sidePickOpen && !e.target.closest('.side-chat-dd')) sidePick(false); };
-  document.addEventListener('click', outside);
-  chatViews.push({ scope: 'side', dispose: () => document.removeEventListener('click', outside) });
-}
-function renderSidePick() {
-  const pick = $('#side-chat-pick');
-  const all = sideChatAll();
-  const active = P.chat.state.activeId;
-  pick.innerHTML = all.length
-    ? `<div class="chat-list" role="listbox" aria-label="Conversations">${all.map((c) => `<button type="button" class="chat-item${c.id === active ? ' on' : ''}" role="option" aria-selected="${c.id === active}" data-act="side-pick" data-id="${esc(c.id)}">${sideChatRow(c)}</button>`).join('')}</div>`
-    : '<p class="chat-empty">No conversations yet.</p>';
-}
-function sidePick(open) {
-  const pick = $('#side-chat-pick'), btn = $('[data-act=side-channel]');
-  if (!pick || !btn) return;
-  sidePickOpen = open;
-  pick.hidden = !open;
-  btn.setAttribute('aria-expanded', String(open));
-  if (open) { renderSidePick(); (pick.querySelector('[aria-selected=true]') ?? pick.querySelector('[role=option]'))?.focus(); }
-}
-function renderChatBadge() {
-  const n = P?.chat.totalUnread() ?? 0;
-  const el = $('#chat-badge'); if (el) { el.textContent = n > 99 ? '99+' : n; el.hidden = !n; }
-}
-
-// Commands (palette, menus and keys read them from src/shell/commands.js).
-registerCommands([
-  { id: 'kiln.chat.open', title: 'Chat: Open Team Chat', category: 'Chat', keys: 'Ctrl+Shift+C', run: () => { location.hash = 'messages'; } },
-  { id: 'kiln.chat.toggleTeamChat', title: 'View: Toggle Team Chat', category: 'View', run: () => A['side-toggle']() },
-]);
-
 // ---------- Shared AI ----------
 // The team thread lives in the project's Y.Doc (array 'ai'), so every member sees it live and it persists.
 const src = () => S.sources.find((s) => s.id === S.source);
@@ -716,98 +605,12 @@ function mountAi(host, compact) {
   host.setAttribute('data-own-events', '');
   aiHost = host; aiView = renderAiThread(host, aiCtx(compact));
 }
-let runsView = null, runsHost = null, bgJobs = [];
-const runsSeenKey = () => S.project ? `kiln.runs.seen.${S.project}` : null;
-const getRunsSeenAt = () => { const k = runsSeenKey(); return k ? Number(localStorage.getItem(k) || 0) : 0; };
-function markRunsSeen() { const k = runsSeenKey(); if (k) localStorage.setItem(k, String(Date.now())); renderRunsIndicators(); }
-
-// ---------- Real Kiln Extensions Runtime ----------
-const wsChangeListeners = new Set();
-function notifyExtensionsWorkspaceChanged() {
-  for (const fn of wsChangeListeners) { try { fn(); } catch {} }
-}
-let extPanelView = null;
-const extHost = createExtensionHost(() => ({
-  getActivePath: () => S.active,
-  listFiles: () => (P ? [...filesMap(P.proj.doc).keys()] : []),
-  getText: (path) => (P ? (filesMap(P.proj.doc).get(path)?.toString() ?? null) : null),
-  setText: async (path, text, callerExtId) => {
-    if (!P || !canEdit()) return toast("Viewers can’t edit files", "info");
-    const isCustomExt = callerExtId && !String(callerExtId).startsWith('kiln.');
-    if (isCustomExt) {
-      await post(`/api/projects/${P.id}/extensions/${encodeURIComponent(callerExtId)}/write`, { path, content: String(text) });
-      notifyExtensionsWorkspaceChanged();
-      return;
-    }
-    const yt = filesMap(P.proj.doc).get(path);
-    if (!yt) return;
-    P.proj.doc.transact(() => { yt.delete(0, yt.length); yt.insert(0, String(text)); });
-    notifyExtensionsWorkspaceChanged();
-  },
-  openFile: async (path, line) => {
-    if (!isWork()) location.hash = "code";
-    await openFile(path);
-    if (line) ed?.reveal(line);
-  },
-  createFile: (path, text) => {
-    if (!P || !canEdit()) return toast("Viewers can’t create files", "info");
-    createFile(P.proj.doc, path, text || "");
-    notifyExtensionsWorkspaceChanged();
-  },
-  canWrite: () => canEdit(),
-  toast,
-  onWorkspaceChange: (fn) => { wsChangeListeners.add(fn); return () => wsChangeListeners.delete(fn); },
-}));
-for (const b of BUILTIN_EXTENSIONS) extHost.registerBuiltin(b);
-extHost.boot();
+// Open the command palette (Ctrl+Shift+P).
+function openCommandPalette() { openPalette('>'); }
 initPalette({
   files: () => (P ? [...filesMap(P.proj.doc).keys()] : []),
   openFile: (path) => openFile(path),
   fileIcon,
-  ext: { list: () => extHost.listCommands(), run: (id) => extHost.runCommand(id) },
-});
-
-function renderExtRail() {
-  const slot = $("#rail-ext-panels");
-  if (!slot) return;
-  const list = extHost.listPanels();
-  if (!list.length) { slot.innerHTML = ""; return; }
-  slot.innerHTML = `<div class="ext-rail-sep"></div>` + list.map((p) =>
-    `<button class="rail-ext-btn ${S.leftPane === "ext:" + p.id ? "on" : ""}" data-act="ext-panel" data-panel="${esc(p.id)}" aria-label="${esc(p.title)}" title="${esc(p.title)}">${icon(p.icon || "puzzle", 18)}<span class="tip">${esc(p.title)}</span></button>`
-  ).join("");
-}
-
-function renderExtStatus() {
-  const slot = $("#sb-ext-items");
-  if (!slot) return;
-  const items = extHost.listStatusItems();
-  slot.innerHTML = items.map((it, idx) =>
-    `<button class="sb-btn" data-act="ext-sb" data-idx="${idx}" title="${esc(it.title || it.text)}">${esc(it.text)}</button>`
-  ).join("");
-}
-
-// Kept for callers (Ctrl+Shift+P used to call it); the palette itself lives in shell/palette.js.
-function openCommandPalette() { openPalette('>'); }
-
-function openExtModal(html, wire) {
-  const layer = $("#layer");
-  if (!layer) return;
-  layer.innerHTML = `<div class="modal-bg" id="ext-modal-bg">${html}</div>`;
-  $("#ext-modal-bg")?.addEventListener("click", (ev) => { if (ev.target.id === "ext-modal-bg") closeLayer(); });
-  wire?.(layer);
-}
-
-extHost.subscribe(() => {
-  renderExtRail();
-  renderExtStatus();
-  if (S.leftPane && S.leftPane.startsWith("ext:")) {
-    if (!extHost.getPanel(S.leftPane.slice(4))) {
-      S.leftPane = "extensions";
-      renderLeftPane();
-    } else {
-      renderLeftPane();
-    }
-  }
 });
 
 let lastLivePath = null;
@@ -827,15 +630,15 @@ function handleAiLiveEdit(live) {
     // The stream is over: the editor finishes typing, then keeps the code on screen until Keep or Undo.
     const path = lastLivePath;
     if (!ed || !path) { hideBanner(); return; }
-    ed.clearAiLiveWrite(() => { if (label) label.textContent = `Kiln AI wrote ${path}. Keep or Undo it in the Kiln AI panel.`; }, true);
+    ed.clearAiLiveWrite(() => { if (label) label.textContent = `AI wrote ${path}. Keep or Undo it in the AI panel.`; }, true);
     return;
   }
   lastLivePath = live.path;
   if (banner && label) {
     banner.querySelector('.pulse')?.replaceWith(Object.assign(document.createElement('span'), { className: 'ai-live-ico', innerHTML: icon('sparkle', 13) }));
     label.textContent = live.phase === 'writing'
-      ? `Kiln AI is writing ${languageForPath(live.path).name} in ${live.path}`
-      : `Kiln AI is reading ${live.path}`;
+      ? `AI is writing ${languageForPath(live.path).name} in ${live.path}`
+      : `AI is reading ${live.path}`;
     banner.hidden = false;
   }
   ensureEditor().then(() => ed?.setAiLiveWrite?.({ ...live, follow: S.aiLiveFollow }));
@@ -849,128 +652,37 @@ function insertIntoEditor(text) {
 // Problems: sends the error and its file to the AI panel's normal send path.
 function fixWithAi(d) {
   if (S.leftPane !== 'ai') { S.leftPane = 'ai'; renderLeftPane(); }
-  if (!aiView) return toast('Open Kiln AI to fix this', 'info');
+  if (!aiView) return toast('Open the AI panel to fix this', 'info');
   aiView.ask(`Fix this problem in ${d.file} (line ${d.line}): ${d.message}`);
 }
 function renderLeftPane() {
-  const exp = $('#explorer-pane'), aiEl = $('#ai-ext'), extEl = $('#ext-pane');
-  if (!exp || !aiEl || !extEl) return;
-  extPanelView?.dispose?.(); extPanelView = null;
-  const showAi = S.leftPane === 'ai';
-  const showExt = S.leftPane === 'extensions' || (S.leftPane && S.leftPane.startsWith('ext:'));
-  const showSearch = S.leftPane === 'search', showScm = S.leftPane === 'scm', showChat = S.leftPane === 'chat';
-  exp.hidden = showAi || showExt || showSearch || showScm || showChat;
+  const exp = $('#explorer-pane'), aiEl = $('#ai-ext');
+  if (!exp || !aiEl) return;
+  const showAi = S.leftPane === 'ai' && !isPersonal();
+  if (S.leftPane === 'ai' && !showAi) S.leftPane = 'explorer';
+  const showSearch = S.leftPane === 'search', showScm = S.leftPane === 'scm';
+  exp.hidden = showAi || showSearch || showScm;
   aiEl.hidden = !showAi;
-  extEl.hidden = !showExt;
   $('#view-search').hidden = !showSearch;
   $('#view-scm').hidden = !showScm;
-  $('#view-chat').hidden = !showChat;
   if (showSearch) renderSearch();
   if (showScm) renderScm(); else disposeScm();
-  if (showExt) {
-    disposeAi();
-    const titleEl = $('#ext-pane-title');
-    const bodyEl = $('#ext-pane-body');
-    if (S.leftPane === 'extensions') {
-      titleEl.innerHTML = `${icon('blocks', 14)} EXTENSIONS`;
-      extPanelView = mountExtensionsPanel(bodyEl, {
-        extHost,
-        isAdmin: isAdmin(),
-        openExtPanel: (pid) => { S.leftPane = 'ext:' + pid; renderLeftPane(); },
-        openCommandPalette,
-        openModal: openExtModal,
-        closeModal: closeLayer,
-        toast,
-      });
-    } else {
-      const p = extHost.getPanel(S.leftPane.slice(4));
-      if (p) {
-        titleEl.innerHTML = `${icon(p.icon || 'puzzle', 14)} ${esc(p.title)}`;
-        bodyEl.innerHTML = '';
-        p.render(bodyEl);
-      }
-    }
-  }
-  renderExtRail();
-  renderExtStatus();
-  $$('[data-act=ai-ext-tab]').forEach((b) => { b.classList.toggle('on', b.dataset.v === S.aiExtTab); b.setAttribute('aria-selected', b.dataset.v === S.aiExtTab); });
   if (showAi) {
-    const body = $('#ai-ext-body');
-    if (S.aiExtTab === 'runs') {
-      disposeAi();
-      if (P) {
-        const h = document.createElement('div');
-        h.className = 'ai-host';
-        h.setAttribute('data-own-events', '');
-        body.replaceChildren(h);
-        runsHost = h;
-        runsView = mountBgRuns(h, runsCtx());
-        markRunsSeen();
-      }
-    } else {
-      disposeRuns();
-      const h = document.createElement('div');
-      h.className = 'ai-host';
-      body.replaceChildren(h);
-      mountAi(h, true);
-    }
+    const h = document.createElement('div');
+    h.className = 'ai-host';
+    $('#ai-ext-body').replaceChildren(h);
+    mountAi(h, true);
   } else {
     disposeAi();
   }
   markRail();
 }
-function renderRunsIndicators() {
-  const { hasDot, pill } = summarizeRuns(bgJobs, getRunsSeenAt());
-  const dot = $('#runs-dot'); if (dot) dot.hidden = !hasDot;
-  const rdot = $('#runs-dot-rail'); if (rdot) rdot.hidden = !hasDot;
-  const sb = $('#sb-runs');
-  if (sb) {
-    sb.hidden = !pill;
-    if (pill) sb.innerHTML = (pill.kind === 'running' ? icon('loading', 12, 'spin') : icon('pass', 12)) + esc(pill.text);
-  }
-}
-async function loadBgJobs() {
-  if (!S.project) { bgJobs = []; renderRunsIndicators(); return; }
-  try {
-    const list = await get(`/api/projects/${encodeURIComponent(S.project)}/ai/jobs`);
-    bgJobs = Array.isArray(list) ? list : [];
-  } catch { bgJobs = []; }
-  renderRunsIndicators();
-  runsView?.update({ jobs: bgJobs });
-}
-function runsCtx() {
-  return {
-    projectId: S.project,
-    role: String(ME().role || 'viewer').toLowerCase(),
-    api: { get, post, patch },
-    sources: S.sources, models: S.models, sourceId: S.source, model: S.aiModel,
-    jobs: bgJobs,
-    onSourceChange: (id) => { S.source = id; const ok = S.models.filter((x) => x.provider === src()?.provider); if (!ok.some((x) => x.id === S.aiModel)) S.aiModel = ok[0]?.id ?? null; refreshAi(); },
-    onModelChange: (id) => { S.aiModel = id; refreshAi(); },
-    onJobsSync: (list) => { bgJobs = list; renderRunsIndicators(); },
-    openFile: (path) => { if (!isWork()) location.hash = 'code'; openFile(path); },
-    toast,
-  };
-}
-function disposeRuns() { runsView?.dispose(); runsView = runsHost = null; }
-function renderSideRuns() {
-  disposeRuns();
-  if (!P) return;
-  const h = document.createElement('div');
-  h.className = 'ai-host';
-  h.setAttribute('data-own-events', '');
-  $('#side-body').replaceChildren(h);
-  runsHost = h;
-  runsView = mountBgRuns(h, runsCtx());
-  markRunsSeen();
-}
-function disposeAi() { aiView?.dispose(); aiView = aiHost = null; disposeRuns(); }
-function renderSideAi() { const h = document.createElement('div'); h.className = 'ai-host'; $('#side-body').replaceChildren(h); mountAi(h, true); }
+function disposeAi() { aiView?.dispose(); aiView = aiHost = null; }
 function renderAiPage() {
   $('#v-page').innerHTML = `<div class="ai-page"><div class="ai-host" id="ai-main"></div>
     <aside class="ai-aside">
       <div><div class="sec-title" style="padding:0 0 8px">HOW SHARED AI WORKS</div><p class="muted" style="margin:0">Members connect their own provider API key and grant teammates access with a monthly cap. Keys are encrypted on the server and never shown again. Personal Pro or Plus plans can’t be shared: they’re licensed to one person.</p></div>
-      <div><div class="sec-title" style="padding:0 0 8px">FILE EDITS</div><p class="muted" style="margin:0">When Kiln AI suggests a change, it shows up as a card with a diff. Any Editor can apply or reject it, and everyone sees the result.</p></div>
+      <div><div class="sec-title" style="padding:0 0 8px">FILE EDITS</div><p class="muted" style="margin:0">When AI suggests a change, it shows up as a card with a diff. Any Editor can apply or reject it, and everyone sees the result.</p></div>
       <div><div class="sec-title" style="padding:0 0 8px">IN THIS PROJECT</div><div style="display:grid;gap:10px">${Object.values(U).filter((u) => u.role).map((u) => `<div style="display:flex;gap:10px;align-items:center">${av(u.id, '')}<span>${esc(u.name)}</span><span class="badge" style="margin-left:auto">${esc(u.role)}</span></div>`).join('')}</div></div>
       <a class="btn ghost" href="#prefs" data-tab="ai">${icon('key-round', 14)} Manage keys and grants</a>
     </aside></div>`;
@@ -979,8 +691,6 @@ function renderAiPage() {
 function refreshAi() {
   if (aiHost && !aiHost.isConnected) disposeAi();
   aiView?.update(aiCtx(aiHost?.id !== 'ai-main'));
-  if (runsHost && !runsHost.isConnected) disposeRuns();
-  runsView?.update(runsCtx());
 }
 async function loadAi() {
   try {
@@ -1001,7 +711,7 @@ function renderHub() {
   $('#v-page').innerHTML = `<div class="page-editor">
     <div class="tab-head">${icon('house', 14)}<span>Welcome</span></div>
     <div class="page welcome"><div class="page-in">
-      <header class="wel-hero">${brandMark(48)}<div><h1 class="wel-title">Kiln</h1><p class="wel-sub">Code, chat, and build 3D together</p></div></header>
+      <header class="wel-hero">${brandMark(48)}<div><h1 class="wel-title">Kiln</h1><p class="wel-sub">Code editing, simplified</p></div></header>
       <div class="wel-cols">
         <section class="wel-col" aria-labelledby="wel-start">
           <h2 class="wel-h" id="wel-start">Start</h2>
@@ -1014,14 +724,13 @@ function renderHub() {
           ${D.projects.length ? `<ul class="wel-list">${sortProjects(D.projects).map((p) => `<li><button class="wel-link ${p.id === S.project ? 'cur' : ''}" data-act="open-project" data-id="${esc(p.id)}" aria-label="Open ${esc(projectLabel(p))}"${p.id === S.project ? ' aria-current="true"' : ''}>${icon(p.personal ? 'user' : p.icon || 'code-xml', 14)} <span class="wel-name">${esc(projectLabel(p))}</span><span class="faint">${esc(p.role ?? '')} · ${p.online ?? 0} online${p.id === S.project ? ' · current' : ''}</span></button></li>`).join('')}</ul>`
             : '<p class="muted wel-empty">No projects yet. Create one, or open an invite link from a teammate.</p>'}
         </section>
-        <section class="wel-col" aria-labelledby="wel-walk">
+        ${cur && !cur.personal ? `<section class="wel-col" aria-labelledby="wel-walk">
           <h2 class="wel-h" id="wel-walk">Walkthroughs</h2>
           <div class="wel-cards">
             <button class="wel-card" data-act="share"><span class="wel-card-t">Invite your team</span><span class="muted">Make a link for a role and send it yourself.</span></button>
             <a class="wel-card" href="#prefs" data-tab="ai"><span class="wel-card-t">Share AI keys (BYOK)</span><span class="muted">Connect your own provider key and share it with teammates under caps you set.</span></a>
-            <button class="wel-card" data-act="model-open" ${cur ? '' : 'disabled'}><span class="wel-card-t">Open the 3D modeler</span><span class="muted">Build and edit a shared 3D scene with your team.</span></button>
           </div>
-        </section>
+        </section>` : ''}
       </div>
       ${cur ? `<div class="wel-cols wel-lower">
         <section class="wel-col" aria-labelledby="wel-act"><h2 class="wel-h" id="wel-act">Recent activity · ${esc(projectLabel(cur))}</h2>
@@ -1170,13 +879,14 @@ function renderScm() {
   });
 }
 
-const TABS = [['profile', 'user', 'Profile'], ['ai', 'key-round', 'Kiln AI'], ['members', 'users', 'Members'], ['privacy', 'shield', 'Account'], ['appearance', 'palette', 'Appearance']];
+const TABS = [['profile', 'user', 'Profile'], ['ai', 'key-round', 'Shared AI'], ['members', 'users', 'Members'], ['privacy', 'shield', 'Account'], ['appearance', 'palette', 'Appearance']];
 // Settings editor: a search box, a table of contents on the left and one row per setting.
 function renderSettings() {
+  if (isPersonal() && ['ai', 'members'].includes(S.settingsTab)) S.settingsTab = 'profile';
   $('#v-page').innerHTML = `<div class="page-editor">
     <div class="tab-head">${icon('settings', 14)}<span>Settings</span></div>
     <div class="set-search">${icon('search', 14)}<input class="input" id="set-q" placeholder="Search settings" aria-label="Search settings"></div>
-    <div class="settings"><nav class="set-nav" aria-label="Settings sections">${TABS.map(([k, , t]) => `<button class="${S.settingsTab === k ? 'on' : ''}" data-act="set-tab" data-v="${k}"${S.settingsTab === k ? ' aria-current="true"' : ''}>${t}</button>`).join('')}</nav>
+    <div class="settings"><nav class="set-nav" aria-label="Settings sections">${TABS.filter(([k]) => !isPersonal() || (k !== 'ai' && k !== 'members')).map(([k, , t]) => `<button class="${S.settingsTab === k ? 'on' : ''}" data-act="set-tab" data-v="${k}"${S.settingsTab === k ? ' aria-current="true"' : ''}>${t}</button>`).join('')}</nav>
     <div class="set-main"><div class="set-in" id="set-in">${settingsBody()}</div></div></div></div>`;
   $('#set-q').addEventListener('input', applySettingsFilter);
 }
@@ -1216,10 +926,10 @@ function aiSettings() {
   const providerName = (v) => PROVIDERS.find(([x]) => x === v)?.[1] ?? v;
   return `<div class="ai-set">
     <p class="ai-set-note">${icon('info', 14)}<span>Share API keys, not subscriptions. Personal ChatGPT or Claude plans are for your own use under their terms; share a provider API key with per-member caps instead.</span></p>
-    ${pending.length ? `<div class="ai-set-row"><div class="ai-set-title">Kiln AI: Grants for You</div><div class="ai-set-desc">Teammates who offer you access to their key. Accepting lets you use it, up to the cap they set.</div>
+    ${pending.length ? `<div class="ai-set-row"><div class="ai-set-title">AI: Grants for You</div><div class="ai-set-desc">Teammates who offer you access to their key. Accepting lets you use it, up to the cap they set.</div>
       <div class="ai-set-ctl"><table class="ai-set-table"><thead><tr><th>Owner</th><th>Key</th><th class="num">Cap</th><th></th></tr></thead><tbody>${pending.map((g) => `<tr><td>${esc(g.ownerName)}</td><td>${esc(g.keyLabel)}</td><td class="num">$${g.monthlyCapUsd}/mo</td><td class="num"><button class="btn primary" data-act="grant-accept" data-id="${esc(g.id)}">Accept</button></td></tr>`).join('')}</tbody></table></div></div>` : ''}
     <div class="ai-set-row">
-      <div class="ai-set-title">Kiln AI: Provider Keys</div>
+      <div class="ai-set-title">AI: Provider Keys</div>
       <div class="ai-set-desc">Connect a provider API key to use AI yourself and share it with teammates under caps you set. Keys are encrypted on the server and never shown again. Personal Pro or Plus plans can’t be shared.</div>
       <div class="ai-set-ctl">
         ${S.keys.length ? `<table class="ai-set-table"><thead><tr><th>Provider</th><th>Label</th><th>Key</th><th>Owner</th><th class="num">Grants</th><th></th></tr></thead><tbody>${S.keys.map((k) => `<tr><td>${esc(providerName(k.provider))}</td><td>${esc(k.label)}</td><td class="mono">${esc(k.hint)}</td><td>You</td><td class="num">${S.grants.given.filter((g) => g.keyId === k.id).length}</td><td class="num"><button class="btn danger" data-act="key-remove" data-id="${esc(k.id)}">Remove</button></td></tr>`).join('')}</tbody></table>` : '<div class="ai-set-empty">No provider keys connected yet.</div>'}
@@ -1235,7 +945,7 @@ function aiSettings() {
       </div>
     </div>
     <div class="ai-set-row">
-      <div class="ai-set-title">Kiln AI: Grant Access</div>
+      <div class="ai-set-title">AI: Grant Access</div>
       <div class="ai-set-desc">Each teammate gets a monthly cap. They never see your key. Revoke a grant to stop their access at once.</div>
       <div class="ai-set-ctl">
         ${S.grants.given.length ? `<table class="ai-set-table"><thead><tr><th>Member</th><th>Key</th><th>Status</th><th class="num">Used</th><th></th></tr></thead><tbody>${S.grants.given.map((g) => { const p = g.monthlyCapUsd ? Math.round((g.usedUsd / g.monthlyCapUsd) * 100) : 0; return `<tr><td>${esc(g.granteeName)}</td><td>${esc(g.keyLabel)}</td><td><span class="badge ${g.status === 'accepted' ? 'ok' : ''}">${g.status === 'accepted' ? 'Accepted' : 'Invited'}</span></td><td class="num"><span class="mono">$${g.usedUsd.toFixed(2)} of $${g.monthlyCapUsd}</span><div class="meter" style="margin-top:4px"><div class="bar"><i style="width:${Math.min(p, 100)}%"></i></div></div></td><td class="num"><button class="btn danger" data-act="grant-revoke" data-id="${esc(g.id)}" data-name="${esc(g.granteeName)}">Revoke</button></td></tr>`; }).join('')}</tbody></table>` : '<div class="ai-set-empty">No grants yet.</div>'}
@@ -1381,17 +1091,14 @@ async function loadBootstrap(projectId) {
 }
 function disconnectProject() {
   ++connectGen;
-  disposeAi(); disposeScm(); historyPanel?.close(); for (const id of ['view-search', 'view-scm', 'view-chat']) { const v = $('#' + id); if (v) v.innerHTML = ''; } bgJobs = []; renderRunsIndicators();
+  disposeAi(); disposeScm(); historyPanel?.close(); for (const id of ['view-search', 'view-scm']) { const v = $('#' + id); if (v) v.innerHTML = ''; }
   if (!P) return;
   for (const off of P.offs) off();
-  disposeChat('page'); disposeChat('side');
-  P.chat.dispose();
   rt.send({ t: 'presence.leave', projectId: P.id });
   sceneBind?.destroy(); scenePres?.dispose(); sceneBind = scenePres = null;
   preview?.dispose(); preview = null;
   P.proj.release(); P.scene?.release();
   P = null;
-  extHost.disconnectProject();
 }
 async function connectProject(id) {
   if (P?.id === id) return;
@@ -1402,8 +1109,7 @@ async function connectProject(id) {
   S.members = []; S.invites = []; S.lastInvite = null; // per-project settings; the old project's invite link must not show here
   if (!await loadBootstrap(id)) return; // a newer switch started while this one was loading
   const proj = openDoc('project:' + id);
-  const chat = createChatStore({ api: { get, post, patch, del }, rt, meId: D.me });
-  P = { id, proj, scene: null, chat, offs: [] };
+  P = { id, proj, scene: null, offs: [] };
   P.offs.push(observeFiles(proj.doc, moves => {
     if (P?.proj !== proj) return;
     const next = moves.get(S.active);
@@ -1411,39 +1117,16 @@ async function connectProject(id) {
     if (next) openFile(next);
     const files = filesMap(proj.doc);
     for (const path of [...S.openTabs]) if (!files.has(path)) closeTab(path);
-    renderTree(); renderTabs(); notifyExtensionsWorkspaceChanged();
+    renderTree(); renderTabs();
   }));
   const onAware = () => syncViewers();
   proj.awareness.on('change', onAware); P.offs.push(() => proj.awareness.off('change', onAware));
   P.offs.push(proj.onStatus((st) => { if (st === 'rejected') toast('Sync stopped. Copy unsaved edits before reloading.', 'triangle-alert'); if (st === 'denied') toast('You no longer have access to this project', 'triangle-alert'); }));
-  P.offs.push(chat.subscribe(() => { renderChatBadge(); if (S.sideOpen && S.side === 'chat' && isWork()) syncSideChatPicker(); }));
   rt.send({ t: 'presence.join', projectId: id });
   ed?.attachProject(proj.doc, proj.awareness, id);
   ed?.setReadOnly(!canEdit());
   if (M) M.reattach();
-  chat.loadProject(id).then(() => { if (gen !== connectGen) return; const c = chat.state.channels.find((x) => x.name === 'general') ?? chat.state.channels[0]; if (c && !chat.state.activeId) chat.select(c.id); if (S.route === 'messages') renderMessages(); if (isWork()) renderSide(); }).catch((e) => toast(e.message, 'triangle-alert'));
-  // Background jobs only update the banner. They never take over the editor: the stream goes to every
-  // member, and swapping their editor to a read-only preview would block everyone's typing.
-  const jobLive = new Map(); // jobId -> { path }
-  const paintJobBanner = () => {
-    const banner = $('#ai-live-banner'), label = $('#ai-live-text');
-    if (!banner || !label) return;
-    const last = [...jobLive.values()].pop();
-    if (!last) { banner.hidden = true; return; }
-    label.textContent = `Background AI run is writing ${last.path}${jobLive.size > 1 ? ` (+${jobLive.size - 1} more)` : ''}`;
-    banner.hidden = false;
-  };
-  P.offs.push(rt.on('ai.job.chunk', (msg) => {
-    if (!msg || !msg.jobId) return;
-    if (msg.done) jobLive.delete(msg.jobId);
-    else if (msg.path) jobLive.set(msg.jobId, { path: msg.path });
-    else return;
-    paintJobBanner();
-  }));
-  P.offs.push(rt.on('ai.job', (msg) => { const j = msg?.job; if (!j || j.projectId !== id) return; if (j.status !== 'running' && jobLive.delete(j.id)) paintJobBanner(); bgJobs = upsertJob(bgJobs, j); if (isWork() && S.leftPane === 'ai' && S.aiExtTab === 'runs') markRunsSeen(); else renderRunsIndicators(); runsView?.onJobEvent(j); }));
-  loadAi().then(() => { refreshAi(); loadBgJobs(); });
-  extHost.syncFromServer(id, { get, post, patch, del });
-  P.offs.push(rt.on('extensions.changed', () => { if (P?.id === id) extHost.syncFromServer(id, { get, post, patch, del }); }));
+  loadAi().then(() => refreshAi());
   if (await proj.whenSynced === false) return;
   if (gen !== connectGen) return;
   renderTree();
@@ -1455,17 +1138,8 @@ function openFirstFile() {
   const first = ['main.py', 'README.md', 'index.html'].find((p) => files.has(p)) ?? [...files.keys()][0];
   if (first) openFile(first);
 }
-// Keep the side panel's conversation button and its open quick pick in step, without remounting the message view.
-function syncSideChatPicker() {
-  const btn = $('[data-act=side-channel]'); if (!btn || !P) return;
-  const cur = sideChatAll().find((c) => c.id === P.chat.state.activeId);
-  const row = btn.querySelector('.side-chat-row');
-  if (cur && row) row.innerHTML = sideChatRow(cur);
-  if (sidePickOpen) renderSidePick();
-}
-
 // ---------- Router ----------
-const isWork = () => ['code', 'modeler', 'ai', 'extensions', 'search', 'scm'].includes(S.route);
+const isWork = () => ['code', 'ai', 'search', 'scm'].includes(S.route);
 function route() {
   const link = takeEmailLink(location, history); // strips the token from the URL at once
   if (link && handleEmailLink(link)) return;
@@ -1483,50 +1157,43 @@ function route() {
   if (r === 'signin') { disconnectProject(); bg3d?.dispose(); bg3d = null; runPanel?.dispose(); runPanel = null; historyPanel?.dispose(); historyPanel = null; M?.dispose(); M = mP = assetClient = null; app.innerHTML = signinHtml(); initSigninArt(); loadProviders(); return; }
   if (!$('.shell')) { signinBg3d?.dispose(); signinBg3d = null; app.innerHTML = shellHtml(); ensureBg3d(); initDivider(); initShell(); renderNotifs(); renderOnline(); }
   closeLayer();
-  disposeChat('page');
   const work = isWork();
   $('#v-work').hidden = !work; $('#v-page').hidden = work;
   // Side bar: work routes and Chat show it; Projects and Settings are full-width "editors".
   applySideVisibility();
-  if (r === 'messages') { S.leftPane = 'chat'; renderLeftPane(); }
   markRail();
-  $('#side').hidden = !work;
   if (work) {
     if (r === 'ai') S.leftPane = 'ai';
-    else if (r === 'extensions') S.leftPane = 'extensions';
     else if (r === 'search' || r === 'scm') S.leftPane = r;
-    else if (r === 'code' && S.leftPane !== 'ai' && S.leftPane !== 'extensions' && !String(S.leftPane).startsWith('ext:')) S.leftPane = 'explorer';
+    else if (r === 'code' && S.leftPane !== 'ai') S.leftPane = 'explorer';
     ensureBg3d();
     ensureEditor().then(() => { if (S.active) ed.openInEditor(S.active); });
     ensureRunPanel();
     renderTree(); renderTabs(); renderLeftPane();
-    if (r === 'modeler') { S.pane = '3d'; if (S.model === 'off') setModel('split'); else showPane(); }
-    renderSide();
   } else M?.pause(true);
   if (r === 'code' && S.model !== 'off' && S.pane === '3d') M?.pause(false);
   if (r === 'prefs') loadSettingsData();
-  ({ hub: renderHub, messages: renderMessages, prefs: renderSettings }[r])?.();
+  ({ hub: renderHub, prefs: renderSettings }[r])?.();
   if (aiHost && !aiHost.isConnected) disposeAi();
 }
 function markRail() {
+  const items = $('#rail-items'); if (items) { const h = railHtml(); if (items.dataset.h !== h) { items.innerHTML = h; items.dataset.h = h; } }
   let k = S.route === 'prefs' ? (S.settingsTab === 'profile' ? 'profile' : 'prefs') : S.route;
-  if (isWork() && S.route !== 'modeler') k = ['ai', 'extensions', 'search', 'scm'].includes(S.leftPane) ? S.leftPane : String(S.leftPane).startsWith('ext:') ? '' : 'code';
+  if (isWork()) k = ['ai', 'search', 'scm'].includes(S.leftPane) ? S.leftPane : 'code';
   $$('.rail a').forEach((a) => { const on = a.dataset.r === k; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
 }
 // Side bar (primary) visibility: hidden by Ctrl+B or by clicking the active activity bar icon; always hidden where there is no side bar.
 function applySideVisibility() {
-  const show = (isWork() || S.route === 'messages') && !S.sideHidden;
+  const show = isWork() && !S.sideHidden;
   $('#sidebar').hidden = !show; $('#sash-side').hidden = !show;
   markRail();
 }
 // The side bar belongs to the project views; the Welcome and Settings pages have none, so say so instead of doing nothing.
 function toggleSideBar() {
-  if (!isWork() && S.route !== 'messages') return toast('The side bar opens in Code, Search, Source Control, Extensions, 3D Modeler and Kiln AI.', 'info');
+  if (!isWork()) return toast('The side bar opens in Explorer, Search and Source Control.', 'info');
   S.sideHidden = !S.sideHidden; applySideVisibility();
 }
-// Secondary side bar (team chat).
-function toggleAuxBar() { S.sideOpen = !S.sideOpen; if (!isWork()) location.hash = 'code'; else renderSide(); }
-// Shows one activity view: code | search | scm | extensions.
+// Shows one activity view: code | search | scm.
 function showView(view) {
   if (!P) return;
   S.sideHidden = false;
@@ -1547,20 +1214,13 @@ function initShell() {
   initSideSash($('#sash-side'), $('#shell'), $('#sidebar'));
   initStatusBar();
 }
-function renderSide() {
-  const side = $('#side');
-  side.classList.toggle('closed', !S.sideOpen);
-  disposeChat('side');
-  if (S.sideOpen) renderSideChat();
-}
-
 // ---------- Sign in ----------
 let signMode = 'in';
 function signinHtml() {
   const up = signMode === 'up';
   return `<div class="signin">
     <div class="form">
-      <div class="si-brand">${brandMark(56)}<h1>Welcome to Kiln</h1><p>One workspace for small game and 3D teams: live multi-cursor editing, run code in 34 languages, team chat with channels and threads, a shared AI everyone can see, and a 3D modeler you edit together.</p></div>
+      <div class="si-brand">${brandMark(56)}<h1>Welcome to Kiln</h1><p>A code editor that works like VS Code. Create a project to work with others and share AI.</p></div>
       <form class="box" data-form="${up ? 'signup' : 'signin'}">
       <h2>${up ? 'Create your Kiln account' : 'Sign in to Kiln'}</h2>
       ${noticeHtml()}
@@ -1600,17 +1260,10 @@ function initSigninArt() {}
 const A = {
   ...emailActions,
   'bg3d-reset': () => bg3d?.reset(),
-  'ambient-toggle': () => { closeLayer(); setAmbient3d(!ambientOn()); },
-  'open-runs': () => { S.leftPane = 'ai'; S.aiExtTab = 'runs'; if (!isWork()) location.hash = 'ai'; else renderLeftPane(); },
-  'ai-ext-tab': (b) => { S.aiExtTab = b.dataset.v; S.leftPane = 'ai'; renderLeftPane(); },
-  // The thread is shared, so "new chat" just moves the cursor to the prompt box.
-  'ai-ext-new': () => { S.aiExtTab = 'chat'; S.leftPane = 'ai'; renderLeftPane(); $('#ai-ext-body textarea')?.focus(); toast('Kiln AI keeps one shared thread for the project. Ask your next request below.', 'info'); },
   'sync-status': () => toast(rt.connected() ? 'Live. Edits reach everyone in the project as you type.' : 'Offline. Edits stay here and sync when you reconnect.', rt.connected() ? 'circle-check' : 'triangle-alert'),
   'ai-ext-history': () => runCommand('kiln.history.open'),
   'ai-ext-more': () => { S.settingsTab = 'ai'; location.hash = 'prefs'; if (S.route === 'prefs') renderSettings(); },
   'ai-live-follow': (b) => { S.aiLiveFollow = !S.aiLiveFollow; b.classList.toggle('on', S.aiLiveFollow); },
-  'ext-panel': (b) => { const pid = b.dataset.panel; S.leftPane = S.leftPane === 'ext:' + pid ? 'explorer' : 'ext:' + pid; if (!isWork()) location.hash = 'code'; else renderLeftPane(); },
-  'ext-sb': (b) => { const it = extHost.listStatusItems()[Number(b.dataset.idx)]; if (it?.onClick) it.onClick(); else { const p = extHost.listPanels().find((x) => x.extId === it?.extId); if (p) { S.leftPane = 'ext:' + p.id; renderLeftPane(); } } },
   'ai-ext-close': () => { S.leftPane = 'explorer'; if (S.route === 'ai') history.replaceState(null, '', '#code'); S.route = 'code'; renderLeftPane(); },
   'sign-mode': () => { signMode = signMode === 'in' ? 'up' : 'in'; $('#app').innerHTML = signinHtml(); initSigninArt(); loadProviders(); },
   oauth: (b) => {
@@ -1621,16 +1274,12 @@ const A = {
     startDesktopSignIn(p, { say: (m) => { const el = $('#si-err'); if (el) { el.style.color = ''; el.textContent = m; } }, onToken: () => boot() });
   },
   'sign-out': async () => { await auth.signOut().catch(() => {}); signOutLocal(); },
-  'side-toggle': () => toggleAuxBar(),
   'command-center': (b) => { if (!runCommand('workbench.action.showCommands')) A['ws-menu'](b); },
-  'side-tab': (b) => { S.side = b.dataset.v; S.sideOpen = true; renderSide(); },
-  'side-channel': () => sidePick(!sidePickOpen),
-  'side-pick': (b) => { sidePick(false); P?.chat.select(b.dataset.id).catch((e) => toast(e.message, 'triangle-alert')); $('[data-act=side-channel]')?.focus(); },
   dir: (b) => { const p = b.dataset.path; S.openDirs.has(p) ? S.openDirs.delete(p) : S.openDirs.add(p); renderTree(); },
   collapse: () => { closeLayer(); S.openDirs.clear(); renderTree(); },
   'exp-sec': (b) => { expOpen[b.dataset.v] = !expOpen[b.dataset.v]; renderTree(); },
   'explorer-more': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="new-file">${icon('file-plus', 15)} New File</button><button role="menuitem" data-act="collapse">${icon('copy-minus', 15)} Collapse Folders in Explorer</button></div>`, 'right'),
-  'editor-more': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="close-all">${icon('x', 15)} Close All Editors</button><button role="menuitem" data-act="ambient-toggle">${icon('box', 15)} Toggle Ambient 3D Background</button></div>`, 'right'),
+  'editor-more': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="close-all">${icon('x', 15)} Close All Editors</button></div>`, 'right'),
   'close-all': () => { closeLayer(); closeAllTabs(); },
   'new-file': () => {
     if (!canEdit()) return toast('Viewers can’t create files', 'info');
@@ -1647,9 +1296,6 @@ const A = {
   'close-tab': (b) => closeTab(b.dataset.path),
   'run-toggle': () => ensureRunPanel().toggle(),
   'preview-open': () => openPreview(),
-  'model-open': () => { location.hash = 'modeler'; },
-  'model-close': () => { setModel('off'); if (S.route === 'modeler') location.hash = 'code'; },
-  mview: (b) => setModel(b.dataset.v),
   'add-menu': (b) => popover(b, `<div class="menu" role="menu">${PRIMS.map(([p, ic]) => `<button data-act="prim" data-v="${p}" role="menuitem">${icon(ic, 15)} ${p[0].toUpperCase() + p.slice(1)}</button>`).join('')}</div>`),
   prim: async (b) => { closeLayer(); if (!canEdit()) return toast('Viewers can’t edit the scene', 'info'); (await ensureModeler()).add(b.dataset.v); },
   tmode: (b) => { $$('#tmode button').forEach((x) => x.classList.toggle('on', x === b)); M?.setMode(b.dataset.v === 'select' ? 'translate' : b.dataset.v); },
@@ -1693,7 +1339,6 @@ const A = {
   'm-more': (b) => popover(b, `<div class="menu" role="menu"><button data-act="m-dup" role="menuitem">${icon('copy-plus', 15)} Duplicate<kbd style="margin-left:auto">Ctrl D</kbd></button><button data-act="m-ground" role="menuitem">${icon('arrow-down-to-line', 15)} Drop to ground</button>${[['front', 'Front view', '1'], ['right', 'Right view', '3'], ['top', 'Top view', '7'], ['persp', 'Perspective view', '']].map(([v, l, k]) => `<button data-act="m-view" data-v="${v}" role="menuitem">${icon('video', 15)} ${l}${k ? `<kbd style="margin-left:auto">${k}</kbd>` : ''}</button>`).join('')}<button data-act="m-view" data-v="ortho" role="menuitem">${icon('box', 15)} Toggle orthographic<kbd style="margin-left:auto">5</kbd></button><button data-act="m-view" data-v="frame" role="menuitem">${icon('maximize-2', 15)} Frame selection<kbd style="margin-left:auto">F</kbd></button><button data-act="m-keys" role="menuitem">${icon('keyboard', 15)} Keyboard shortcuts</button></div>`),
   'm-view': async (b) => { closeLayer(); const m = await ensureModeler(); const v = b.dataset.v; if (v === 'ortho') m.toggleOrtho(); else if (v === 'frame') m.frameSelection(); else if (v === 'reset') m.resetCamera(); else m.setView(v); },
   'm-keys': (b) => popover($('[data-act=m-more]') ?? b, `<div class="menu" role="dialog" aria-label="Keyboard shortcuts" style="min-width:260px;padding:8px 4px">${(M?.keymap ?? []).map((k) => `<div style="display:flex;gap:12px;padding:4px 10px;font-size:12px"><span class="muted">${esc(k.label)}</span><kbd style="margin-left:auto">${esc(k.key)}</kbd></div>`).join('')}<button data-act="close" style="margin-top:4px">Close</button></div>`, 'right'),
-  'dm-go': async (b) => { try { const c = await P.chat.openDm(b.dataset.id); await P.chat.select(c.id); location.hash = 'messages'; } catch (e) { toast(e.message, 'triangle-alert'); } },
   copy: async (b) => { try { await navigator.clipboard.writeText(b.dataset.code); toast('Copied'); } catch { toast('Copy is blocked here, select the text instead', 'info'); } },
   'open-project': async (b) => { closeLayer(); try { await connectProject(b.dataset.id); location.hash = 'code'; route(); } catch (e) { toast(e.message, 'triangle-alert'); } },
   'gh-import': () => openImportDialog({ api: { get, post, put, del }, toast, onCreated: async (id) => { await connectProject(id); location.hash = 'code'; route(); } }),
@@ -1748,7 +1393,6 @@ registerCommands([
   { id: 'workbench.action.nextEditor', title: 'Open Next Editor', category: 'View', keys: 'Ctrl+PageDown', when: () => S.openTabs.length > 1, run: () => cycleEditor(1) },
   { id: 'workbench.action.previousEditor', title: 'Open Previous Editor', category: 'View', keys: 'Ctrl+PageUp', when: () => S.openTabs.length > 1, run: () => cycleEditor(-1) },
   { id: 'workbench.files.action.collapseExplorerFolders', title: 'Collapse Folders in Explorer', category: 'File', run: () => A.collapse() },
-  { id: 'kiln.toggleAmbient3D', title: 'Kiln: Toggle Ambient 3D Background', category: 'View', run: () => setAmbient3d(!ambientOn()) },
 ]);
 
 document.addEventListener('click', (e) => {
@@ -1758,7 +1402,6 @@ document.addEventListener('click', (e) => {
   if (railLink) S.sideHidden = false;
   if (railLink && isWork()) {
     const r = railLink.dataset.r;
-    if (r === 'extensions' && S.leftPane === 'extensions') { e.preventDefault(); S.leftPane = 'explorer'; S.route = 'code'; history.replaceState(null, '', '#code'); renderLeftPane(); return; }
     if (r === 'code' && S.leftPane !== 'explorer') { e.preventDefault(); S.leftPane = 'explorer'; S.route = 'code'; history.replaceState(null, '', '#code'); renderLeftPane(); return; }
     if (r === 'ai' && S.leftPane === 'ai') { e.preventDefault(); S.leftPane = 'explorer'; S.route = 'code'; history.replaceState(null, '', '#code'); renderLeftPane(); return; }
   }
@@ -1893,7 +1536,7 @@ const goTo = (r) => (location.hash === '#' + r ? route() : (location.hash = r));
 registerPaletteCommands();
 registerCommands([
   { id: 'workbench.action.openSettings', title: 'Open Settings', category: 'Preferences', keys: 'Ctrl+,', run: () => { if (S.route !== 'prefs') S.settingsTab = 'profile'; goTo('prefs'); } },
-  { id: 'kiln.share', title: 'Share Project...', category: 'Kiln', run: () => shareDialog() },
+  { id: 'kiln.share', title: 'Share Project...', category: 'Kiln', when: () => !!P && !isPersonal(), run: () => shareDialog() },
   { id: 'kiln.projects', title: 'Show Welcome / Projects', category: 'Kiln', run: () => goTo('hub') },
   { id: 'notifications.toggleList', title: 'Toggle Notifications', category: 'Notifications', run: () => toggleNotifs() },
   { id: 'kiln.signOut', title: 'Sign Out', category: 'Kiln', run: () => A['sign-out']() },
@@ -1927,7 +1570,6 @@ async function boot() {
     await loadBootstrap(null);
     const personal = await ensurePersonal(); // every user has one, so the switcher always lists it
     target = pickStartProject(D.projects, target) ?? personal;
-    if (target === personal) S.sideOpen = false; // team chat has nothing to show in the personal workspace
     if (!$('.shell')) { $('#app').innerHTML = shellHtml(); initDivider(); initShell(); }
     if (target) await connectProject(target);
     renderNotifs(); renderOnline();
@@ -1946,10 +1588,10 @@ window.kilnDesktop?.onDeepLink((r) => { location.hash = r; });
 initEmail({ toast, showSignIn: () => { $('#app').innerHTML = signinHtml(); initSigninArt(); loadProviders(); }, signOut: () => signOutLocal() });
 boot();
 
-// Kiln AI commands. kiln.ai.open toggles the AI view (Ctrl+Shift+A), the same as the old key handler did.
+// AI commands. kiln.ai.open toggles the AI view (Ctrl+Shift+A), the same as the old key handler did.
 registerCommand({
-  id: 'kiln.ai.open', title: 'Kiln AI: Open Chat', category: 'Kiln AI', keys: 'Ctrl+Shift+A',
-  when: () => !!P,
+  id: 'kiln.ai.open', title: 'AI: Open Chat', category: 'AI', keys: 'Ctrl+Shift+A',
+  when: () => !!P && !isPersonal(),
   run: () => {
     if (!isWork()) { S.leftPane = 'ai'; location.hash = 'ai'; return; }
     S.leftPane = S.leftPane === 'ai' ? 'explorer' : 'ai';
@@ -1958,11 +1600,6 @@ registerCommand({
     renderLeftPane();
   },
 });
-registerCommand({
-  id: 'kiln.ai.runs', title: 'Kiln AI: Show Background Runs', category: 'Kiln AI',
-  when: () => !!P,
-  run: () => A['open-runs'](),
-});
 
 // ---------- Shell commands (menu bar, keys and palette run these by id) ----------
 function showShortcuts() {
@@ -1970,22 +1607,20 @@ function showShortcuts() {
   dialog('Keyboard Shortcuts', `<table class="kbd-table">${rows}</table>`, '', true);
 }
 function showAbout() {
-  dialog('About Kiln', `<div style="display:flex;gap:12px;align-items:center">${brandMark(40)}<div><div class="title">Kiln</div><div class="muted">Code, chat, shared AI and 3D modeling for small teams.</div></div></div>`);
+  dialog('About Kiln', `<div style="display:flex;gap:12px;align-items:center">${brandMark(40)}<div><div class="title">Kiln</div><div class="muted">A code editor like VS Code, with shared projects.</div></div></div>`);
 }
 function registerShellCommands() {
   registerCommands([
     { id: 'workbench.action.toggleSidebarVisibility', title: 'Toggle Primary Side Bar Visibility', category: 'View', keys: 'Ctrl+B', when: () => !!P, run: toggleSideBar },
-    { id: 'workbench.action.toggleAuxiliaryBar', title: 'Toggle Secondary Side Bar Visibility', category: 'View', keys: 'Ctrl+Alt+B', run: toggleAuxBar },
     { id: 'workbench.view.explorer', title: 'Show Explorer', category: 'View', keys: 'Ctrl+Shift+E', when: () => !!P, run: () => showView('code') },
     { id: 'workbench.view.search', title: 'Show Search', category: 'View', keys: 'Ctrl+Shift+F', when: () => !!P, run: () => showView('search') },
     { id: 'workbench.view.scm', title: 'Show Source Control', category: 'View', keys: 'Ctrl+Shift+G', when: () => !!P, run: () => showView('scm') },
-    { id: 'workbench.view.extensions', title: 'Show Extensions', category: 'View', keys: 'Ctrl+Shift+X', when: () => !!P, run: () => showView('extensions') },
     { id: 'kiln.signOut', title: 'Sign Out', category: 'File', run: () => A['sign-out']() },
     { id: 'kiln.help.shortcuts', title: 'Keyboard Shortcuts', category: 'Help', run: showShortcuts },
     { id: 'kiln.help.about', title: 'About Kiln', category: 'Help', run: showAbout },
   ]);
   // Fallbacks for the old Ctrl+Shift+A / Ctrl+Shift+P handlers; the owning feature registers its own command and replaces these.
-  if (!getCommand('kiln.ai.open')) registerCommand({ id: 'kiln.ai.open', title: 'Open Kiln AI', category: 'View', keys: 'Ctrl+Shift+A', when: () => !!P, run: toggleAiPane });
+  if (!getCommand('kiln.ai.open')) registerCommand({ id: 'kiln.ai.open', title: 'Open AI', category: 'View', keys: 'Ctrl+Shift+A', when: () => !!P && !isPersonal(), run: toggleAiPane });
   if (!getCommand('workbench.action.showCommands')) registerCommand({ id: 'workbench.action.showCommands', title: 'Show All Commands', category: 'View', keys: 'Ctrl+Shift+P', when: () => !!P, run: openCommandPalette });
 }
 initKeybindings();

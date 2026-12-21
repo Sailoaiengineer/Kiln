@@ -91,7 +91,7 @@ test('systemPrompt carries the intro, the edit rules and each file with its path
     editInstructions: 'EDIT RULES HERE',
     files: [{ path: 'src/a.js', text: 'const a = 1;', truncated: false }, { path: 'b.md', text: 'x', truncated: true }],
   });
-  assert.match(s, /Kiln AI/);
+  assert.match(s, /coding assistant/);
   assert.match(s, /project "Lantern  Game v2"/);
   assert.match(s, /EDIT RULES HERE/);
   assert.match(s, /src\/a\.js\n```\nconst a = 1;\n```/);

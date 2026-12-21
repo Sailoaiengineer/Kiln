@@ -72,7 +72,7 @@ function fenceFor(text) {
 
 export function systemPrompt({ projectName, editInstructions = '', files = [] } = {}) {
   const name = String(projectName ?? '').replace(/[\r\n"]+/g, ' ').trim() || 'this project';
-  let s = `You are Kiln AI, a coding assistant shared by a small team working on the project "${name}". `
+  let s = `You are a coding assistant shared by a small team working on the project "${name}". `
     + 'Everyone in the project can read this thread, so answer concisely.';
   if (editInstructions) s += `\n\n${editInstructions}`;
   if (files.length) {

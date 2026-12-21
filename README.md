@@ -1,6 +1,6 @@
 # Kiln
 
-Kiln is a collaborative workspace for small game and 3D teams. You code together with live cursors, run code in 34 languages, chat in channels and threads, share one AI assistant that everyone can see, and build 3D scenes together, all in one project.
+Kiln is a code editor that looks and works like VS Code. On its own it is plain: Explorer, Search, Source Control, terminal, run. Once you create a project you can invite members (live cursors) and share your AI API key with them under per-member caps. (The chat, built-in extensions and 3D modeler UI were removed from the app in the plain-VS-Code edition; some server endpoints for them remain.)
 
 **This is v4:** complete team channels, shared two-way terminals, automatic version history and rollback, email verification and password reset, Google Gemini, Mistral and Ollama AI providers, and preview console debugging — built on top of the v3 GitHub sync, desktop app, 50-member scaling, shared AI edits and 3D modeler.
 

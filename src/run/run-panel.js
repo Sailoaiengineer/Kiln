@@ -252,8 +252,8 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
         const loc = Object.assign(document.createElement('span'), { className: 'run-loc mono', textContent: `[Ln ${d.line}, Col ${d.column}]` });
         b.append(msg, loc);
         b.addEventListener('click', () => onOpenLocation?.(d.file, d.line, d.column));
-        const fix = Object.assign(document.createElement('button'), { className: 'run-fix', textContent: 'Fix with Kiln AI' });
-        fix.title = `Ask Kiln AI to fix: ${d.message}`;
+        const fix = Object.assign(document.createElement('button'), { className: 'run-fix', textContent: 'Fix with AI' });
+        fix.title = `Ask AI to fix: ${d.message}`;
         fix.addEventListener('click', () => onFixWithAi?.(d));
         row.className = 'run-row';
         row.append(b, fix);

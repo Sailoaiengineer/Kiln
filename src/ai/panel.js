@@ -1,4 +1,4 @@
-// Shared AI thread: the project's team conversation with Kiln AI. Messages live in the project Y.Doc (array 'ai'),
+// Shared AI thread: the project's team conversation with AI. Messages live in the project Y.Doc (array 'ai'),
 // the busy marker in 'aiState', and edit proposals in 'aiEdits' (see edits-yjs.js). Only the member who asked
 // streams the answer; everyone else sees the thread update when it lands.
 import './ai.css';
@@ -32,7 +32,7 @@ const lineHtml = (l) => {
 };
 const keyOf = (n) => [n.dataset.act, n.dataset.id, n.dataset.path].join('|');
 const EMPTY = '<div class="empty">'
-  + `${icon('sparkles', 24)}<div class="title">Ask Kiln AI</div>`
+  + `${icon('sparkles', 24)}<div class="title">Ask AI</div>`
   + '<div>Questions and answers here are visible to everyone in the project.</div></div>';
 
 // Mounts the thread into `host`. ctx: { doc, me: { id, name }, userOf(id) -> { name, color }, canEdit, sources,
@@ -65,7 +65,7 @@ export function renderAiThread(host, ctx) {
       </div>
       <form class="composer ai-box ai-composer" data-r="form">
         <div class="chips ai-ctx" data-r="ctx"></div>
-        <textarea rows="1" data-r="ta" aria-label="Prompt Kiln AI" placeholder="Ask Kiln AI or type / for commands"></textarea>
+        <textarea rows="1" data-r="ta" aria-label="Prompt AI" placeholder="Ask AI or type / for commands"></textarea>
         <div class="ai-bar">
           <div class="ai-foot" data-r="head"></div>
           <span class="ai-mode">Agent</span>
@@ -242,16 +242,16 @@ export function renderAiThread(host, ctx) {
     const when = whenOf(m);
     const cost = m.cost != null && Number.isFinite(Number(m.cost)) ? ` · $${Number(m.cost).toFixed(4)}` : '';
     const via = `Answered for ${nameOf(m.via)} · ${m.src ?? ''} · ${m.model ?? ''}${cost}${m.stopped ? ' · stopped' : ''}`;
-    return `<article class="ai-m ai" data-key="${esc(key)}" aria-label="Kiln AI, ${esc(when)}">`
+    return `<article class="ai-m ai" data-key="${esc(key)}" aria-label="AI, ${esc(when)}">`
       + `<span class="ai-av" aria-hidden="true">${icon('sparkles', 13)}</span>`
-      + `<div class="ai-main"><div class="ai-who"><b>Kiln AI</b><time>${esc(when)}</time></div>`
+      + `<div class="ai-main"><div class="ai-who"><b>AI</b><time>${esc(when)}</time></div>`
       + `<div class="ai-via">${esc(via)}</div><div class="ai-md">${renderMarkdown(m.text)}</div></div></article>`;
   }
 
   function streamRow() {
-    return `<article class="ai-m ai streaming" data-key="stream" aria-label="Kiln AI is answering">`
+    return `<article class="ai-m ai streaming" data-key="stream" aria-label="AI is answering">`
       + `<span class="ai-av" aria-hidden="true">${icon('sparkles', 13)}</span>`
-      + `<div class="ai-main"><div class="ai-who"><b>Kiln AI</b><time>${clock(stream.startedAt)}</time></div>`
+      + `<div class="ai-main"><div class="ai-who"><b>AI</b><time>${clock(stream.startedAt)}</time></div>`
       + `<div class="ai-via">Answering for you · ${esc(stream.model)}</div>`
       + `<div class="ai-md">${streamBody(stream.text)}</div></div></article>`;
   }
@@ -347,7 +347,7 @@ export function renderAiThread(host, ctx) {
   function renderStatus() {
     const b = busyNow();
     el.status.innerHTML = b.other
-      ? `<div class="ai-busy" role="status">${dots()}<span>${esc(nameOf(b.by))} is asking Kiln AI…</span></div>`
+      ? `<div class="ai-busy" role="status">${dots()}<span>${esc(nameOf(b.by))} is asking AI…</span></div>`
       : '';
     clearTimeout(staleTimer);
     if (b.other) staleTimer = setTimeout(() => { renderStatus(); renderComposer(); }, b.expiresIn + 50);
@@ -358,7 +358,7 @@ export function renderAiThread(host, ctx) {
     const reason = blockedReason({ canEdit: c.canEdit, source: s, capped: meterView(s)?.capped });
     const busy = busyNow();
     el.ta.disabled = !!reason;
-    el.ta.placeholder = reason || 'Ask Kiln AI or type / for commands';
+    el.ta.placeholder = reason || 'Ask AI or type / for commands';
     const send = el.send;
     if (stream) {
       send.type = 'button';
