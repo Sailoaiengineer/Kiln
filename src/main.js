@@ -14,6 +14,11 @@ import { filesMap, listTree, createFile, renameFile, deleteFile, observeFiles, c
 import { mountRunPanel } from './run/run-panel.js';
 import { mountPreview } from './run/preview.js';
 import './shell/shell.css';
+import './shell/dialogs.css';
+import './shell/notifications.css';
+import './shell/welcome.css';
+import { welcomeHtml, bindWelcome, showOnStartup } from './shell/welcome.js';
+import { shouldShowToast, isDnd, setDnd, setQuiet } from './shell/notify.js';
 import { mountMenuBar } from './shell/menubar.js';
 import { registerEditCommands } from './shell/edit-commands.js';
 import { initKeybindings, IS_MAC } from './shell/keybindings.js';
@@ -629,44 +634,17 @@ function renderLeftPane() {
 }
 
 // ---------- Hub: the Welcome editor (route #hub) ----------
+// The markup lives in shell/welcome.js; this passes the app state in and wires the checkbox.
 function renderHub() {
   const mates = Object.values(U).filter((u) => u.id !== D.me && u.role);
   const cur = project();
-  $('#v-page').innerHTML = `<div class="page-editor">
-    <div class="tab-head">${icon('house', 14)}<span>Welcome</span></div>
-    <div class="page welcome"><div class="page-in">
-      <header class="wel-hero">${brandMark(48)}<div><h1 class="wel-title">Kiln</h1><p class="wel-sub">Code editing, simplified</p></div></header>
-      <div class="wel-cols">
-        <section class="wel-col" aria-labelledby="wel-start">
-          <h2 class="wel-h" id="wel-start">Start</h2>
-          <ul class="wel-list">
-            <li><button class="wel-link" data-cmd="workbench.action.files.newFile">${icon('file-plus', 14)} New File</button></li>
-            <li><button class="wel-link" data-cmd="workbench.action.files.openFile">${icon('file', 14)} Open File...</button></li>
-            <li><button class="wel-link" data-cmd="workbench.action.files.openFolder">${icon('folder-open', 14)} Open Folder...</button></li>
-            <li><button class="wel-link" data-act="new-project">${icon('plus', 14)} New Project...</button></li>
-            <li><button class="wel-link" data-act="gh-import">${icon('github', 14)} Import from GitHub...</button></li>
-            <li><button class="wel-link" data-act="open-invite">${icon('link', 14)} Open invite link...</button></li>
-          </ul>
-          <h2 class="wel-h">Recent</h2>
-          ${D.projects.length ? `<ul class="wel-list">${sortProjects(D.projects).map((p) => `<li><button class="wel-link ${p.id === S.project ? 'cur' : ''}" data-act="open-project" data-id="${esc(p.id)}" aria-label="Open ${esc(projectLabel(p))}"${p.id === S.project ? ' aria-current="true"' : ''}>${icon(p.personal ? 'user' : p.icon || 'code-xml', 14)} <span class="wel-name">${esc(projectLabel(p))}</span><span class="faint">${esc(p.role ?? '')} · ${p.online ?? 0} online${p.id === S.project ? ' · current' : ''}</span></button></li>`).join('')}</ul>`
-            : '<p class="muted wel-empty">No projects yet. Create one, or open an invite link from a teammate.</p>'}
-        </section>
-        ${cur && !cur.personal ? `<section class="wel-col" aria-labelledby="wel-walk">
-          <h2 class="wel-h" id="wel-walk">Walkthroughs</h2>
-          <div class="wel-cards">
-            <button class="wel-card" data-act="share"><span class="wel-card-t">Invite your team</span><span class="muted">Make a link for a role and send it yourself.</span></button>
-          </div>
-        </section>` : ''}
-      </div>
-      ${cur ? `<div class="wel-cols wel-lower">
-        <section class="wel-col" aria-labelledby="wel-act"><h2 class="wel-h" id="wel-act">Recent activity · ${esc(projectLabel(cur))}</h2>
-          ${D.activity.length ? `<div class="wel-rows">${D.activity.map((a) => `<div class="wel-row">${av(a.who, 'sm', false)}<div class="grow"><div><b class="wel-b">${esc(userOf(a.who).name)}</b> ${esc(a.text)}</div><div class="faint">${esc(a.time)}${a.sub ? ` · ${esc(a.sub)}` : ''}</div></div></div>`).join('')}</div>` : '<p class="muted">Nothing yet.</p>'}
-        </section>
-        <section class="wel-col" aria-labelledby="wel-mates"><h2 class="wel-h" id="wel-mates">Teammates · ${mates.filter((u) => u.online).length} online</h2>
-          ${mates.length ? `<div class="wel-rows">${mates.map((u) => `<div class="wel-row">${av(u.id, 'sm')}<div class="grow"><div>${esc(u.name)}</div><div class="faint">${esc(u.title || u.role)}</div></div><button class="icon-btn" data-act="dm-go" data-id="${esc(u.id)}" aria-label="Message ${esc(u.name)}" title="Message">${icon('message-square', 14)}</button></div>`).join('')}</div>` : '<p class="muted">Invite teammates with Share.</p>'}
-        </section>
-      </div>` : ''}
-    </div></div></div>`;
+  const files = P ? filesMap(P.proj.doc).size : 0;
+  $('#v-page').innerHTML = welcomeHtml({
+    mark: brandMark(48), projects: sortProjects(D.projects), activity: D.activity, mates, cur, currentId: S.project,
+    done: { project: D.projects.some((p) => !p.personal), file: files > 0, team: mates.length > 0 },
+    esc, av, userOf, label: projectLabel,
+  });
+  bindWelcome($('#v-page'));
 }
 
 // ---------- Search: across the open project's files ----------
@@ -879,23 +857,38 @@ async function loadSettingsData() {
 let lastFocus;
 // Toasts sit bottom-right above the status bar. ic is the icon; triangle-alert and circle-alert are errors (red), the rest info (blue).
 const TOAST_TONE = { 'triangle-alert': 'err', 'circle-alert': 'err' };
-// action: optional { label, run } for a blue button in the toast, such as Undo; it stays a little longer.
-function toast(msg, ic = 'circle-check', action) {
-  const host = $('#toasts'); if (!host) return;
+// action: optional { label, run } for a blue button, such as Undo; it stays a little longer.
+// opts: { progress: true (endless bar) or 0-100 (set with t.querySelector('.toast-bar').style.width), key: a "Do Not Show Again" id }.
+// A long task keeps its toast until the caller removes it. Returns the element (null when hidden by Do Not Disturb).
+function toast(msg, ic = 'circle-check', action, opts = {}) {
+  const host = $('#toasts'); if (!host) return null;
+  if (!shouldShowToast(ic, opts.key)) return null;
   const t = document.createElement('div');
   t.className = `toast ${TOAST_TONE[ic] ?? 'info'}`; t.setAttribute('role', 'status');
-  t.innerHTML = `<span class="toast-ic">${icon(ic, 16)}</span><span class="toast-msg">${esc(msg)}</span>`;
+  t.innerHTML = `<span class="toast-ic">${icon(ic, 16)}</span><div class="toast-body"><span class="toast-msg">${esc(msg)}</span><span class="toast-acts"></span></div>`;
+  const acts = $('.toast-acts', t);
   if (action) {
     const b = Object.assign(document.createElement('button'), { className: 'btn primary', type: 'button', textContent: action.label });
     b.onclick = () => { t.remove(); action.run(); };
-    t.appendChild(b);
+    acts.appendChild(b);
+  }
+  if (opts.key) {
+    const q = Object.assign(document.createElement('button'), { className: 'btn ghost', type: 'button', textContent: 'Do Not Show Again' });
+    q.onclick = () => { setQuiet(opts.key); t.remove(); };
+    acts.appendChild(q);
   }
   const x = Object.assign(document.createElement('button'), { className: 'icon-btn toast-x', type: 'button' });
   x.innerHTML = icon('x', 14); x.setAttribute('aria-label', 'Dismiss notification');
   x.onclick = () => t.remove();
   t.appendChild(x);
+  const long = opts.progress != null && opts.progress !== false;
+  if (long) {
+    const endless = opts.progress === true;
+    t.insertAdjacentHTML('beforeend', `<div class="toast-prog"><div class="toast-bar${endless ? ' endless' : ''}"${endless ? '' : ` style="width:${Math.max(0, Math.min(100, +opts.progress || 0))}%"`}></div></div>`);
+  }
   host.appendChild(t);
-  setTimeout(() => t.remove(), action ? 8000 : 3600);
+  if (!long) setTimeout(() => t.remove(), action || opts.key ? 8000 : 3600);
+  return t;
 }
 function closeLayer() { if ($('#layer')) $('#layer').innerHTML = ''; lastFocus?.focus?.(); }
 function popover(anchor, html, align = 'left') {
@@ -906,19 +899,23 @@ function popover(anchor, html, align = 'left') {
   $('#layer').innerHTML = `<div class="pop" style="${vert};${align === 'right' ? `right:${innerWidth - r.right}px` : `left:${r.left}px`}">${html}</div>`;
   $('#layer .pop button, #layer .pop a')?.focus();
 }
-// Modal dialog, centred over a scrim: title row, body, right-aligned buttons in foot.
-function dialog(title, body, foot = '', wide = false) {
+// Modal dialog in VS Code's form (styles in shell/dialogs.css): an icon, the bold title as the message, body as the
+// detail, and foot buttons right-aligned, primary first. Esc closes; Enter runs the primary button (see the key handler).
+// A dialog with no foot gets an OK button. ic is the codicon: info (default), warning, error.
+function dialog(title, body, foot = '', wide = false, ic = 'info') {
   lastFocus = document.activeElement;
-  $('#layer').innerHTML = `<div class="scrim" data-act="scrim"><div class="dialog ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="dlg-h"><h2 class="dlg-title">${esc(title)}</h2><button class="icon-btn" data-act="close" aria-label="Close">${icon('x', 14)}</button></div><div class="dlg-b">${body}</div>${foot ? `<div class="dlg-f">${foot}</div>` : ''}</div></div>`;
-  ($('#layer .dialog input:not([readonly]), #layer .dialog textarea') || $('#layer .dialog button'))?.focus();
+  const buttons = foot || '<button class="btn primary" data-act="close">OK</button>';
+  $('#layer').innerHTML = `<div class="scrim" data-act="scrim"><div class="dialog ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-labelledby="dlg-title"><div class="dlg-row">${wide ? '' : `<span class="dlg-ic">${icon(ic, 42)}</span>`}<div class="dlg-main"><h2 class="dlg-title" id="dlg-title">${esc(title)}</h2><div class="dlg-b">${body}</div></div></div><div class="dlg-f">${buttons}</div></div></div>`;
+  ($('#layer .dialog input:not([readonly]), #layer .dialog textarea') || $('#layer .dialog .dlg-f .btn.primary') || $('#layer .dialog button'))?.focus();
 }
-function confirmDialog(title, text, okLabel, onOk) {
-  dialog(title, `<p style="margin:0" class="muted">${esc(text)}</p>`, `<button class="btn ghost lg" data-act="close">Cancel</button><button class="btn danger lg" id="dlg-ok">${esc(okLabel)}</button>`);
+// Confirm dialog: "Delete" / "Cancel" style. The OK button is primary, so Enter runs it.
+function confirmDialog(title, text, okLabel, onOk, ic = 'info') {
+  dialog(title, `<p>${esc(text)}</p>`, `<button class="btn primary" id="dlg-ok">${esc(okLabel)}</button><button class="btn ghost" data-act="close">Cancel</button>`, false, ic);
   $('#dlg-ok').onclick = () => { closeLayer(); onOk(); };
 }
 // One-field dialog; onOk(value) may throw to show an inline error.
 function promptDialog(title, label, value, okLabel, onOk) {
-  dialog(title, `<label class="field"><span>${esc(label)}</span><input class="input mono" id="pd" value="${esc(value)}" aria-label="${esc(label)}"></label><div class="caption" id="pd-err" role="alert" style="color:#F85149"></div>`, `<button class="btn ghost lg" data-act="close">Cancel</button><button class="btn primary lg" id="pd-ok">${esc(okLabel)}</button>`);
+  dialog(title, `<label class="field"><span>${esc(label)}</span><input class="input mono" id="pd" value="${esc(value)}" aria-label="${esc(label)}"></label><div class="caption" id="pd-err" role="alert" style="color:#F85149"></div>`, `<button class="btn primary" id="pd-ok">${esc(okLabel)}</button><button class="btn ghost" data-act="close">Cancel</button>`);
   const go = async () => { try { await onOk($('#pd').value.trim()); closeLayer(); } catch (e) { $('#pd-err').textContent = e.message; } };
   $('#pd-ok').onclick = go;
   $('#pd').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
@@ -928,11 +925,13 @@ function renderNotifs() {
   const el = $('#ncount'); if (el) { el.textContent = n; el.hidden = !n; }
 }
 // Notification center: a VS Code panel anchored bottom-right. The bell and Notifications: Toggle Notifications open and close it.
+// Header: title, then Do Not Disturb, Clear All Notifications and Close, as in VS Code.
 function notifsHtml() {
-  return `<section class="notif-center" role="region" aria-label="Notifications"><div class="nc-head"><span>NOTIFICATIONS</span><span class="nc-acts">
-    <button class="icon-btn" data-act="notif-read" aria-label="Mark all as read" title="Mark all as read">${icon('check', 14)}</button>
-    <button class="icon-btn" data-act="notif-clear" aria-label="Clear all notifications" title="Clear all">${icon('trash-2', 14)}</button>
-    <button class="icon-btn" data-act="close" aria-label="Close notifications" title="Close">${icon('x', 14)}</button></span></div>
+  const dnd = isDnd();
+  return `<section class="notif-center" role="region" aria-label="Notifications"><div class="nc-head"><span>Notifications</span>${dnd ? '<span class="nc-dnd">Do Not Disturb is on</span>' : ''}<span class="nc-acts">
+    <button class="icon-btn" data-act="notif-dnd" aria-pressed="${dnd}" aria-label="Toggle Do Not Disturb Mode" title="Toggle Do Not Disturb Mode">${icon('bell-off', 14)}</button>
+    <button class="icon-btn" data-act="notif-clear" aria-label="Clear All Notifications" title="Clear All Notifications">${icon('clear-all', 14)}</button>
+    <button class="icon-btn" data-act="close" aria-label="Close notifications" title="Close">${icon('chevron-down', 14)}</button></span></div>
     <div class="nc-list">${S.notifs.length ? S.notifs.slice(0, 30).map((n) => `<div class="notif ${esc(n.type)}"><span class="ni">${icon(n.icon || 'bell', 14)}</span><div style="flex:1"><div>${esc(n.text)}</div><time>${esc(n.time)}</time>${n.type === 'ai' && !n.read ? `<div class="acts"><a class="btn ghost" href="#prefs" data-tab="ai">Review in AI settings</a></div>` : ''}</div></div>`).join('')
     : `<div class="empty">${icon('bell-off', 22)}<div>You’re all caught up.</div></div>`}</div></section>`;
 }
@@ -1154,7 +1153,7 @@ const A = {
   'file-rename': (b) => { const from = b.dataset.path; closeLayer(); promptDialog('Rename file', 'New path', from, 'Rename', (to) => { if (to === from) return; checkPath(to); if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists'); renameFile(P.proj.doc, from, to); }); },
   'history-open': () => { if (P) ensureHistory().open(S.active); },
   'file-history': (b) => { closeLayer(); if (P) ensureHistory().open(b.dataset.path); },
-  'file-delete': (b) => { const p = b.dataset.path; closeLayer(); confirmDialog(`Delete ${p.split('/').pop()}?`, 'It is removed for everyone in the project.', 'Delete', () => { deleteFile(P.proj.doc, p); toast(`${p} deleted`); }); },
+  'file-delete': (b) => { const p = b.dataset.path; closeLayer(); confirmDialog(`Are you sure you want to delete '${p.split('/').pop()}'?`, 'This action is irreversible!', 'Delete', () => { deleteFile(P.proj.doc, p); toast(`${p} deleted`); }, 'warning'); },
   file: (b) => openFile(b.dataset.path),
   goto: async (b) => { await openFile(b.dataset.path); ed?.reveal(+b.dataset.line, +b.dataset.col || 1); },
   'close-tab': (b) => closeTab(b.dataset.path),
@@ -1180,9 +1179,12 @@ const A = {
     if (!m.objects.length) return toast('Add something to the scene first', 'info');
     if (!canEdit()) return toast('Viewers can’t add to the library', 'info');
     promptDialog('Save to asset library', 'Name', 'My model', 'Save', async (name) => {
-      const { exportSceneGlb } = await import('./scene/assets.js');
-      await assetClient.upload(await exportSceneGlb(m), (name || 'Untitled') + '.glb');
-      await loadLibrary(); toast(`${name || 'Untitled'} saved to the library`);
+      const busy = toast('Saving to the asset library...', 'loading', null, { progress: true }); // endless bar for a long upload
+      try {
+        const { exportSceneGlb } = await import('./scene/assets.js');
+        await assetClient.upload(await exportSceneGlb(m), (name || 'Untitled') + '.glb');
+        await loadLibrary(); toast(`${name || 'Untitled'} saved to the library`);
+      } finally { busy?.remove(); }
     });
   },
   'export-menu': (b) => popover(b, `<div class="menu" role="menu">${[['glb', 'GLB (glTF binary)'], ['obj', 'OBJ'], ['stl', 'STL']].map(([v, l]) => `<button data-act="export" data-v="${v}" role="menuitem">${icon('download', 15)} ${l}</button>`).join('')}${M?.getSelection?.().length ? `<button data-act="export" data-v="glb" data-sel="1" role="menuitem">${icon('mouse-pointer-2', 15)} Selection as GLB</button>` : ''}</div>`, 'right'),
@@ -1223,6 +1225,7 @@ const A = {
   notifs: () => toggleNotifs(),
   'notif-read': async () => { try { await post('/api/notifications/read', {}); } catch { /* keep local state anyway */ } S.notifs.forEach((n) => (n.read = true)); renderNotifs(); refreshNotifs(); },
   'notif-clear': async () => { try { await post('/api/notifications/read', {}); } catch { /* the list still clears here */ } S.notifs = []; renderNotifs(); refreshNotifs(); },
+  'notif-dnd': () => { setDnd(!isDnd()); refreshNotifs(); },
   'open-invite': () => promptDialog('Open invite link', 'Invite link', '', 'Join', (url) => {
     const token = /invite=([A-Za-z0-9_-]+)/.exec(url)?.[1];
     if (!token) throw new Error('That isn’t a Kiln invite link');
@@ -1283,6 +1286,9 @@ document.addEventListener('keydown', (e) => {
 }, true);
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('#layer')?.innerHTML) { closeLayer(); return; }
+  // Enter confirms an open dialog when focus is not on a field or button (those already handle Enter themselves).
+  const okBtn = $('#layer .dialog .dlg-f .btn.primary');
+  if (e.key === 'Enter' && okBtn && !e.target.closest?.('input, textarea, button, select')) { e.preventDefault(); okBtn.click(); return; }
   if (e.key === 'Enter' && e.target.matches('[role=button]')) { e.target.click(); return; }
   if (e.target.closest?.('[data-own-events]')) return;
   if (e.key === 'Enter' && !e.shiftKey && e.target.matches('.composer textarea')) { e.preventDefault(); e.target.form.requestSubmit(); return; }
@@ -1385,6 +1391,8 @@ registerCommands([
   { id: 'kiln.share', title: 'Share Project...', category: 'Kiln', when: () => !!P && !isPersonal(), run: () => shareDialog() },
   { id: 'kiln.projects', title: 'Show Welcome / Projects', category: 'Kiln', run: () => goTo('hub') },
   { id: 'notifications.toggleList', title: 'Toggle Notifications', category: 'Notifications', run: () => toggleNotifs() },
+  { id: 'notifications.toggleDoNotDisturbMode', title: 'Toggle Do Not Disturb Mode', category: 'Notifications', run: () => A['notif-dnd']() },
+  { id: 'notifications.clearAll', title: 'Clear All Notifications', category: 'Notifications', run: () => A['notif-clear']() },
   { id: 'kiln.signOut', title: 'Sign Out', category: 'Kiln', run: () => A['sign-out']() },
   { id: 'kiln.github.import', title: 'Import from GitHub...', category: 'Kiln', run: () => A['gh-import']() },
 ]);
@@ -1419,7 +1427,8 @@ async function boot() {
     if (!$('.shell')) { $('#app').innerHTML = shellHtml(); initDivider(); initShell(); }
     if (target) await connectProject(target);
     renderNotifs(); renderOnline();
-    if (location.hash === '#signin' || !location.hash) location.hash = target ? 'code' : 'hub';
+    // Welcome opens at start while "Show welcome page on startup" is on (the default, as in VS Code); otherwise straight to the editor.
+    if (location.hash === '#signin' || !location.hash) location.hash = target && !showOnStartup() ? 'code' : 'hub';
     route();
     openFirstFile(); // connectProject skipped it while the start page was still showing
     loadAccount(); // fills the verification banner once the shell exists
