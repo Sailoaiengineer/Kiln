@@ -1,0 +1,16 @@
+/* Welcome page additions: the Start/Recent column, Walkthroughs with progress, and the startup checkbox. Base .wel-* rules are in style.css. */
+.wel-main { display: grid; gap: 24px; align-content: start; min-width: 0; }
+.wel-card-prog { display: grid; gap: 4px; padding: 10px 12px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--r-md); font-size: 12px; line-height: 16px; color: var(--text-2); }
+.wel-card-t { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--text); }
+.wel-bar { height: 4px; background: var(--bg-input); border-radius: 2px; overflow: hidden; margin: 2px 0; }
+.wel-bar > span { display: block; height: 100%; background: var(--accent); transition: width .2s var(--ease); }
+.wel-walk { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 6px 6px 6px 4px; border-radius: var(--r-sm); text-align: left; color: var(--text); }
+.wel-walk:hover:not(:disabled) { background: var(--bg-elev); }
+.wel-walk > .ic { flex: none; margin-top: 2px; color: var(--text-3); }
+.wel-walk.done > .ic { color: var(--online); }
+.wel-walk > span { display: grid; gap: 2px; min-width: 0; }
+.wel-walk-t { font-size: 13px; line-height: 18px; color: var(--link); }
+.wel-walk-d { font-size: 12px; line-height: 16px; color: var(--text-2); }
+.wel-foot { margin-top: 40px; font-size: 12px; line-height: 16px; color: var(--text-2); }
+.wel-foot label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.wel-foot input { margin: 0; accent-color: var(--accent); }
