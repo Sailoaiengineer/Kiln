@@ -54,7 +54,9 @@
         "from": "../dist",
         "to": "dist",
         "filter": [
-          "**/*"
+          "**/*",
+          "!**/*.test.js",
+          "!**/test/**"
         ]
       },
       {
@@ -63,17 +65,22 @@
         "filter": [
           "**/*",
           "!test/**",
+          "!**/test/**",
           "!data/**",
+          "!**/data/**",
           "!**/*.test.js",
           "!**/*.db",
-          "!**/*.db-*"
+          "!**/*.db-*",
+          "!**/screenshots/**"
         ]
       },
       {
         "from": "../server/node_modules",
         "to": "server/node_modules",
         "filter": [
-          "**/*"
+          "**/*",
+          "!**/*.test.js",
+          "!**/test/**"
         ]
       }
     ],
