@@ -51,6 +51,24 @@
     ],
     "extraResources": [
       {
+        "from": "build",
+        "to": ".",
+        "filter": [
+          "icon.png",
+          "!**/*.test.js",
+          "!**/test/**"
+        ]
+      },
+      {
+        "from": "build",
+        "to": ".",
+        "filter": [
+          "icon.ico",
+          "!**/*.test.js",
+          "!**/test/**"
+        ]
+      },
+      {
         "from": "../dist",
         "to": "dist",
         "filter": [

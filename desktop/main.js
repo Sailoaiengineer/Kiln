@@ -1,5 +1,5 @@
 // Kiln desktop main process: single instance, windows, server choice, deep links, hardening.
-import { app, BrowserWindow, Menu, dialog, ipcMain, screen, session, shell } from 'electron';
+import { app, BrowserWindow, Menu, dialog, ipcMain, nativeImage, screen, session, shell } from 'electron';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -19,6 +19,8 @@ const pickerPage = join(here, 'picker', 'index.html');
 const pickerUrl = pathToFileURL(pickerPage).href;
 const appPreload = join(here, 'preload.cjs');
 const pickerPreload = join(here, 'picker-preload.cjs');
+// The Kiln flame, for window title bars, the taskbar and the About box (the .exe carries it too).
+const iconPath = isDev ? resolve(here, 'build', 'icon.png') : join(process.resourcesPath, 'icon.png');
 const distDir = isDev ? resolve(here, '..', 'dist') : join(process.resourcesPath, 'dist');
 const serverDir = isDev ? undefined : join(process.resourcesPath, 'server');
 
@@ -225,6 +227,7 @@ function main() {
       minWidth: 420,
       minHeight: 480,
       title: 'Kiln',
+      icon: iconPath,
       backgroundColor: BG,
       show: false,
       webPreferences: windowWebPreferences(pickerPreload),
@@ -267,6 +270,7 @@ function main() {
       backgroundColor: BG,
       show: false,
       title: 'Kiln',
+      icon: iconPath,
       webPreferences: windowWebPreferences(appPreload),
     });
     creating = null;
@@ -356,6 +360,7 @@ function main() {
     }
   }
 
+  if (process.platform === 'win32') app.setAppUserModelId('dev.kiln.app');
   app.whenReady().then(async () => {
     registerProtocol(app, { execPath: process.execPath, argv: process.argv, isDefaultApp: isDev });
     // Deny everything until an app origin is known; openApp() replaces these with hardenSession().
@@ -371,6 +376,7 @@ function main() {
             about: () =>
               dialog.showMessageBox({
                 type: 'info',
+                icon: nativeImage.createFromPath(iconPath),
                 title: 'About Kiln',
                 message: `Kiln ${app.getVersion()}`,
                 detail: `Electron ${process.versions.electron}`,
