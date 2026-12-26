@@ -374,3 +374,16 @@ run('realtime: a new or renamed public channel reaches every project member; a p
   await createChannel('owner', { name: 'secret', isPrivate: true });
   await assert.rejects(viewerWs.next((m) => m.t === 'chat.channel' && m.channel.name === 'secret', 200));
 });
+
+test('the personal workspace refuses project chat', async () => {
+  const t = await boot();
+  try {
+    const owner = makeUser(t.ctx.db, 'Solo');
+    const personal = (await t.api('POST', '/api/projects/personal', undefined, owner.token)).data.id;
+    const listed = await t.api('GET', `/api/chat/projects/${personal}/channels`, undefined, owner.token);
+    assert.equal(listed.status, 403);
+    assert.match(listed.data.error, /Create a project to talk/);
+    const created = await t.api('POST', `/api/chat/projects/${personal}/channels`, { name: 'notes' }, owner.token);
+    assert.equal(created.status, 403);
+  } finally { await t.close(); }
+});

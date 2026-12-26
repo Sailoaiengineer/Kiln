@@ -141,6 +141,8 @@ export async function startLocalServer({ dataRoot, distDir, log, sandbox, server
       dataDir: join(root, 'data'),
       secretKey,
       sandbox: chosenSandbox,
+      // Process mode has no isolation. Solo owner runs stay allowed; member runs and shared terminals do not.
+      soloHostRuns: chosenSandbox !== 'docker',
       publicUrl: url,
       distDir: dist,
       log,

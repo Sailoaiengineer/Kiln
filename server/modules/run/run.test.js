@@ -111,6 +111,27 @@ test('kill stops a running program; only its owner may kill or feed it', async (
   } finally { await t.close(); }
 });
 
+test('soloHostRuns: the owner can still run, a member cannot, when the process sandbox has no isolation', async () => {
+  const t = await boot({ soloHostRuns: true });
+  try {
+    const owner = makeUser(t.ctx.db, 'Owner');
+    const projectId = makeProject(t.ctx.db, owner.user.id);
+    t.ctx.services.sync = { getProjectFiles: async () => new Map([['main.py', 'print("hello kiln")\n']]) };
+    const editor = makeUser(t.ctx.db, 'Editor');
+    addMember(t.ctx.db, projectId, editor.user.id, 'Editor');
+    const ownerWs = wsClient(t.port, owner.token); await ownerWs.opened;
+    const editorWs = wsClient(t.port, editor.token); await editorWs.opened;
+    const started = await ownerWs.request({ t: 'run.start', projectId, entry: 'main.py' });
+    assert.equal(started.t, 'run.start.ok');
+    const exit = await ownerWs.next((m) => m.t === 'run.exit' && m.runId === started.runId, 15000);
+    assert.equal(exit.code, 0);
+    const denied = await editorWs.request({ t: 'run.start', projectId, entry: 'main.py' });
+    assert.equal(denied.status, 403);
+    assert.match(denied.error, /only the project owner/);
+    ownerWs.close(); editorWs.close();
+  } finally { await t.close(); }
+});
+
 test('Viewers get 403, non-members 404, and bad input 400', async () => {
   const { t, owner, projectId } = await setup({ 'main.py': 'print(1)\n', 'notes.txt': 'x' });
   try {

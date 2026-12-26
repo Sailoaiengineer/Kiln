@@ -141,6 +141,55 @@ test('close stops the server and can be called twice', () => withTemp(async (roo
   await assert.rejects(fetch(`${server.url}/api/health`), (e) => e instanceof TypeError);
 }));
 
+test('local process mode lets the owner run code and refuses a member run and terminal sharing', () => withTemp(async (root) => {
+  const dataRoot = join(root, 'kiln');
+  const server = await startLocalServer({ dataRoot, distDir: await fakeDist(root), sandbox: 'process', log: () => {} });
+  try {
+    const signup = async (email, name) => {
+      const r = await fetch(`${server.url}/api/auth/signup`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, name, password: 'password12' }) });
+      return r.json();
+    };
+    const api = async (method, path, token, body) => {
+      const r = await fetch(server.url + path, { method, headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: body === undefined ? undefined : JSON.stringify(body) });
+      return { status: r.status, data: await r.json() };
+    };
+    const owner = await signup('owner@ex.com', 'Owner');
+    const member = await signup('member@ex.com', 'Member');
+    const project = (await api('POST', '/api/projects', owner.token, { name: 'TeamApp' })).data;
+    const invite = (await api('POST', `/api/projects/${project.id}/invites`, owner.token, { role: 'Editor' })).data;
+    assert.equal((await api('POST', `/api/invites/${invite.token}/accept`, member.token)).status, 200);
+
+    const open = (token) => new Promise((resolve, reject) => {
+      const ws = new WebSocket(`${server.url.replace('http', 'ws')}/ws?token=${token}`);
+      ws.addEventListener('open', () => resolve(ws));
+      ws.addEventListener('error', reject);
+    });
+    const request = (ws, msg) => new Promise((resolve) => {
+      const id = '1';
+      const onMsg = (ev) => {
+        const m = JSON.parse(String(ev.data));
+        if (m.id === id) { ws.removeEventListener('message', onMsg); resolve(m); }
+      };
+      ws.addEventListener('message', onMsg);
+      ws.send(JSON.stringify({ ...msg, id }));
+    });
+
+    const ownerWs = await open(owner.token);
+    const memberWs = await open(member.token);
+    const ownerRun = await request(ownerWs, { t: 'run.start', projectId: project.id, entry: 'main.py' });
+    assert.equal(ownerRun.t, 'run.start.ok', JSON.stringify(ownerRun));
+    const memberRun = await request(memberWs, { t: 'run.start', projectId: project.id, entry: 'main.py' });
+    assert.equal(memberRun.status, 403);
+    const term = await request(ownerWs, { t: 'term.open', projectId: project.id, cols: 80, rows: 24 });
+    assert.equal(term.t, 'term.open.ok');
+    const shared = await request(ownerWs, { t: 'term.share', termId: term.termId, mode: 'view' });
+    assert.equal(shared.status, 403);
+    ownerWs.close(); memberWs.close();
+  } finally {
+    await server.close();
+  }
+}));
+
 test('an unknown sandbox value is rejected before anything starts', () => withTemp(async (root) => {
   await assert.rejects(
     startLocalServer({ dataRoot: join(root, 'kiln'), distDir: await fakeDist(root), sandbox: 'vm', log: () => {} }),

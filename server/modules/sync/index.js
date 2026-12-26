@@ -37,6 +37,16 @@ const validPath = (p) => { try { checkPath(p); return true; } catch { return fal
 // Keys of `files` that an update adds. Only an item with no origin carries its key on the wire, and a key is
 // first added with no origin, so checking these covers every new key (overwrites reuse a key checked when added).
 const addsBadFileKey = (structs) => structs.some((s) => s.parent === 'files' && s.parentSub != null && !validPath(s.parentSub));
+const addedFileKeys = (structs) => structs.filter((s) => s.parent === 'files' && s.parentSub != null).map((s) => s.parentSub);
+// Client create/rename already refuse a file that sits on a folder path (or the reverse). Yjs updates must too:
+// a project that holds both `src` and `src/a.py` cannot be written into a run workspace.
+const pathClashes = (paths, path) => {
+  for (const k of paths) {
+    if (k === path) continue;
+    if (k.startsWith(path + '/') || path.startsWith(k + '/')) return true;
+  }
+  return false;
+};
 const MAX_FILES = 2000; // same as GitHub import and Run
 
 // Index of the first struct that ends after clock (structs are sorted by clock and do not overlap).
@@ -293,6 +303,12 @@ export default {
         if (room.bytes + delta > lim.maxDocText) return refuse();
       }
       if (addsBadFileKey(dec.structs)) { conn.refused = true; return conn.ws.close(1003, 'Invalid file path'); }
+      if (files) {
+        const live = [...projectFiles(room.doc).keys()];
+        const incoming = addedFileKeys(dec.structs).filter((p) => validPath(p) && !live.includes(p));
+        const next = [...live, ...incoming];
+        if (incoming.some((p) => pathClashes(next, p))) { conn.refused = true; return conn.ws.close(1003, 'File path conflicts with an existing file or folder'); }
+      }
       room.bytes += delta; room.exact = false;
       room.applying = true; // the doc 'update' listener would charge this update a second time
       try { Y.applyUpdate(room.doc, update, conn); } finally { room.applying = false; }
@@ -363,8 +379,19 @@ export default {
         checkPath(path);
         if (typeof content !== 'string') throw new HttpError(400, 'content must be a string');
         const doc = await getDoc(`project:${projectId}`);
+        const files = projectFiles(doc);
+        const existing = files.get(path);
+        const existed = existing instanceof Y.Text;
+        const previous = existed ? existing.toString() : null;
+        if (!existed) {
+          if (doc.getMap('files').size >= MAX_FILES) throw new HttpError(413, `This project already has ${MAX_FILES} files`);
+          if (pathClashes([...files.keys()], path)) throw new HttpError(409, 'File path conflicts with an existing file or folder');
+        }
+        let textBytes = 0;
+        for (const t of files.values()) if (t instanceof Y.Text) textBytes += Buffer.byteLength(t.toString());
+        const nextBytes = textBytes - (existed ? Buffer.byteLength(previous) : 0) + Buffer.byteLength(content);
+        if (nextBytes > lim.maxDocText) throw new HttpError(413, 'This project is at its size limit');
         doc.transact(() => {
-          const files = projectFiles(doc);
           const t = files.get(path);
           if (!(t instanceof Y.Text)) files.set(path, new Y.Text(content));
           else if (t.toString() !== content) { t.delete(0, t.length); t.insert(0, content); }

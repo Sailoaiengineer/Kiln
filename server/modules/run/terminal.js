@@ -272,6 +272,10 @@ export function initTerminal(ctx, runner) {
         requireRole(ctx.db, term.projectId, client.user.id, 'Editor');
         const mode = str(msg.mode, 'mode', { max: 10 });
         if (!MODES.includes(mode)) throw new HttpError(400, 'mode must be off, view or type');
+        // A shared terminal can run project files. Without docker isolation that code would run as the host user.
+        if (mode !== 'off' && ctx.config.sandbox !== 'docker' && ctx.config.soloHostRuns) {
+          throw new HttpError(403, 'Shared terminals need an isolated sandbox on this computer.');
+        }
         return share(term, mode);
       }
       case 'term.detach': if (!owner) detach(term, client); return {};

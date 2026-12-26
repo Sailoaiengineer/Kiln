@@ -200,6 +200,51 @@ test('services write, replace and delete files, and writes reach connected clien
   } finally { await t.close(); }
 });
 
+test('writeFile refuses a 2001st file and a folder/file clash; a Yjs clash is closed', { timeout: 30000 }, async () => {
+  const t = await boot();
+  try {
+    const { pid, editor, name } = setupProject(t.ctx);
+    const s = t.ctx.services.sync;
+    await s.writeFile(pid, 'src', 'file');
+    await assert.rejects(s.writeFile(pid, 'src/a.py', 'print(1)'), { status: 409 });
+    await s.writeFile(pid, 'keep.txt', 'ok');
+    await s.writeFile(pid, 'keep.txt', 'still ok'); // overwrite stays allowed
+    assert.equal((await s.getProjectFiles(pid)).get('keep.txt'), 'still ok');
+
+    for (let i = 0; i < 1998; i++) await s.writeFile(pid, `n${i}.txt`, 'x');
+    assert.equal((await s.getProjectFiles(pid)).size, 2000);
+    await assert.rejects(s.writeFile(pid, 'extra.txt', 'no'), { status: 413 });
+    assert.equal((await s.getProjectFiles(pid)).size, 2000);
+  } finally { await t.close(); }
+});
+
+test('a Yjs update that puts a file under an existing file path is refused', async () => {
+  const t = await boot();
+  try {
+    const { pid, editor, name } = setupProject(t.ctx);
+    await t.ctx.services.sync.writeFile(pid, 'src', 'file');
+    const e = connectY(t.port, editor.token, name);
+    await e.synced;
+    const closed = closeCode(e.ws);
+    e.doc.transact(() => files(e).set('src/clash.py', new Y.Text('x')));
+    assert.equal(await closed, 1003);
+    assert.equal((await t.ctx.services.sync.getProjectFiles(pid)).has('src/clash.py'), false);
+    e.close();
+  } finally { await t.close(); }
+});
+
+test('writeFile refuses a write that would pass the document size cap', async () => {
+  const t = await boot({ realtime: { maxDocText: 8_000 } });
+  try {
+    const { pid } = setupProject(t.ctx);
+    const s = t.ctx.services.sync;
+    await s.writeFile(pid, 'small.txt', 'ok');
+    await assert.rejects(s.writeFile(pid, 'huge.txt', 'a'.repeat(20_000)), { status: 413 });
+    assert.equal((await s.getProjectFiles(pid)).has('huge.txt'), false);
+    assert.equal((await s.getProjectFiles(pid)).get('small.txt'), 'ok');
+  } finally { await t.close(); }
+});
+
 test('disconnectUser closes that user connections to the project docs only', async () => {
   const t = await boot();
   try {

@@ -273,6 +273,26 @@ test('restoring a deleted file recreates it at its path', async () => {
   } finally { await t.close(); }
 });
 
+test('restoring a deleted file is refused when the project is already at the file cap', { timeout: 30000 }, async () => {
+  const t = await boot({ history: HISTORY });
+  try {
+    const { pid, owner, name } = setupProject(t.ctx);
+    const c = connectY(t.port, owner.token, name);
+    await c.synced;
+    setText(c, 'gone.txt', 'keep me');
+    await until(async () => (await versionsOf(t, pid, owner.token, 'gone.txt')).length === 1);
+    c.doc.transact(() => files(c).delete('gone.txt'));
+    await until(async () => (await deletedOf(t, pid, owner.token)).length === 1);
+    const [f] = await deletedOf(t, pid, owner.token);
+    for (let i = 0; i < 2000; i++) await t.ctx.services.sync.writeFile(pid, `cap/f${i}.txt`, 'x');
+    const res = await t.api('POST', `/api/projects/${pid}/history/versions/${f.lastVersionId}/restore`, {}, owner.token);
+    assert.equal(res.status, 413);
+    assert.equal((await t.ctx.services.sync.getProjectFiles(pid)).has('gone.txt'), false);
+    assert.equal((await t.ctx.services.sync.getProjectFiles(pid)).size, 2000);
+    c.close();
+  } finally { await t.close(); }
+});
+
 test('a folder now at the path blocks restoring a deleted file (409)', async () => {
   const t = await boot({ history: HISTORY });
   try {
