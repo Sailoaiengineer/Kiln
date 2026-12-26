@@ -60,7 +60,7 @@ Kiln's editor is meant to look and behave exactly like VS Code (Dark Modern them
 
 Keyboard shortcuts are declared in [src/shell/vscode-keymap.js](src/shell/vscode-keymap.js) (VS Code's Windows defaults). `node --test src/shell/vscode-keymap.test.js` fails if a registered command's keys differ from that table, and prints the VS Code shortcuts Kiln does not implement yet. `node --test src/shell/menus-audit.test.js` checks the menu bar (top-level menus, registered commands, separators). `npm run test:desktop` checks that the installer excludes tests, data, databases and screenshots.
 
-Known gaps: in a browser tab, New Untitled File stays Ctrl+Alt+N because Ctrl+N opens a new window (the desktop app uses Ctrl+N, and both sequences work when the event reaches the page); the Edit shortcuts (undo, copy, find and so on) are handled by Monaco, not by the registry; the list of unimplemented shortcuts is printed by the keymap test. Multi-chord sequences such as Ctrl+K Ctrl+S are supported.
+Known gaps: in a browser tab, New Untitled File stays Ctrl+Alt+N because Ctrl+N opens a new window (the desktop app uses Ctrl+N, and both sequences work when the event reaches the page). Browsers also reserve Ctrl+O and Ctrl+Shift+T, so those keys work in the desktop app and from the menus; the same commands are bound for when the event reaches the page. The Edit shortcuts (undo, copy, find and so on) are handled by Monaco, not by the registry. Multi-chord sequences such as Ctrl+K Ctrl+S are supported.
 
 ## Run it
 

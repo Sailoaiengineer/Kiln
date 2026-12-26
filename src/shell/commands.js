@@ -53,6 +53,7 @@ export function matchesKeys(keys, e, isMac = false) {
   if (key === '`') return k === '`' || code === 'Backquote';
   if (key === ',') return k === ',' || code === 'Comma';
   if (key === '\\') return k === '\\' || code === 'Backslash';
+  if (key === '-') return k === '-' || code === 'Minus';
   if (key === 'tab') return k === 'tab';
   return k === key || code.toLowerCase() === 'key' + key;
 }
