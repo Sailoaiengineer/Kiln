@@ -1,5 +1,5 @@
 // VS Code-style menu bar. Every item names a registered command, so a menu entry is greyed out until its feature registers it.
-import { getCommand, runCommand, keyLabel } from './commands.js';
+import { getCommand, runCommand, keyLabel, primaryKeys } from './commands.js';
 import { IS_MAC } from './keybindings.js';
 
 const SEP = '-';
@@ -102,7 +102,7 @@ export const MENUS = [
 export function itemState(item, { isMac = IS_MAC, get = getCommand } = {}) {
   const c = item.cmd ? get(item.cmd) : null;
   const enabled = item.sub ? true : !!c && (!c.when || c.when());
-  return { label: item.label ?? c?.title ?? item.cmd, hint: c?.keys ? keyLabel(c.keys, isMac) : (item.hint ?? ''), enabled, sub: item.sub ?? null };
+  return { label: item.label ?? c?.title ?? item.cmd, hint: primaryKeys(c) ? keyLabel(primaryKeys(c), isMac) : (item.hint ?? ''), enabled, sub: item.sub ?? null };
 }
 
 // Mounts the bar into `host` and wires the dropdowns. Called again after each shell re-render; the previous wiring is dropped.

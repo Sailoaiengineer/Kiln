@@ -3,7 +3,7 @@ import '@vscode/codicons/dist/codicon.css';
 import './icons.css';
 import './theme.js';
 import { icon } from './icons.js';
-import { getCommand, keyLabel, listCommands, registerCommand, registerCommands, runCommand } from './shell/commands.js';
+import { getCommand, keyLabel, listCommands, primaryKeys, registerCommand, registerCommands, runCommand } from './shell/commands.js';
 import { brandMark, brandWatermark } from './brand.js';
 import { languageForPath } from './languages/registry.js';
 import { api, get, post, patch, put, del, getToken, setToken } from './api.js';
@@ -22,6 +22,7 @@ import { shouldShowToast, isDnd, setDnd, setQuiet } from './shell/notify.js';
 import { mountMenuBar } from './shell/menubar.js';
 import { registerEditCommands } from './shell/edit-commands.js';
 import { initKeybindings, IS_MAC } from './shell/keybindings.js';
+import { untitledFileBinding } from './shell/vscode-keymap.js';
 import { statusBarHtml, initStatusBar, setProject, setOnline, setCursor } from './shell/statusbar.js';
 import { initSideSash } from './shell/layout.js';
 import { renderScmPage } from './scm/scm-page.js';
@@ -1252,7 +1253,7 @@ function signOutLocal() {
 
 // Explorer and editor commands for the shared registry (menus, keys, palette). VS Code ids and default keys.
 registerCommands([
-  { id: 'workbench.action.files.newFile', title: 'New Untitled File', category: 'File', keys: 'Ctrl+Alt+N', when: () => !!P, run: newUntitled },
+  { id: 'workbench.action.files.newFile', title: 'New Untitled File', category: 'File', keys: 'Ctrl+N', altKeys: ['Ctrl+Alt+N'], when: () => !!P, run: newUntitled },
   { id: 'workbench.action.files.openFile', title: 'Open File...', category: 'File', when: () => !!P, run: () => pickFromPc(false) },
   { id: 'workbench.action.files.openFolder', title: 'Open Folder...', category: 'File', when: () => !!P, run: () => pickFromPc(true) },
   { id: 'workbench.action.files.save', title: 'Save', category: 'File', keys: 'Ctrl+S', when: () => !!P, run: saveFile },
@@ -1262,6 +1263,11 @@ registerCommands([
   { id: 'workbench.action.previousEditor', title: 'Open Previous Editor', category: 'View', keys: 'Ctrl+PageUp', when: () => S.openTabs.length > 1, run: () => cycleEditor(-1) },
   { id: 'workbench.files.action.collapseExplorerFolders', title: 'Collapse Folders in Explorer', category: 'File', run: () => A.collapse() },
 ]);
+// Browser tabs cannot take Ctrl+N (the browser opens a window). Show VS Code for the Web's Ctrl+Alt+N there.
+{
+  const c = getCommand('workbench.action.files.newFile');
+  if (c) registerCommand({ ...c, ...untitledFileBinding() });
+}
 
 document.addEventListener('click', (e) => {
   const railLink = e.target.closest('.rail a[data-r]');
@@ -1445,7 +1451,7 @@ boot();
 
 // ---------- Shell commands (menu bar, keys and palette run these by id) ----------
 function showShortcuts() {
-  const rows = listCommands().filter((c) => c.keys).map((c) => `<tr><td>${esc(c.title)}</td><td>${esc(keyLabel(c.keys, IS_MAC))}</td></tr>`).join('');
+  const rows = listCommands().filter((c) => primaryKeys(c)).map((c) => `<tr><td>${esc(c.title)}</td><td>${esc(keyLabel(primaryKeys(c), IS_MAC))}</td></tr>`).join('');
   dialog('Keyboard Shortcuts', `<table class="kbd-table">${rows}</table>`, '', true);
 }
 function showAbout() {
@@ -1458,7 +1464,7 @@ function registerShellCommands() {
     { id: 'workbench.view.search', title: 'Show Search', category: 'View', keys: 'Ctrl+Shift+F', when: () => !!P, run: () => showView('search') },
     { id: 'workbench.view.scm', title: 'Show Source Control', category: 'View', keys: 'Ctrl+Shift+G', when: () => !!P, run: () => showView('scm') },
     { id: 'kiln.signOut', title: 'Sign Out', category: 'File', run: () => A['sign-out']() },
-    { id: 'kiln.help.shortcuts', title: 'Keyboard Shortcuts', category: 'Help', run: showShortcuts },
+    { id: 'kiln.help.shortcuts', title: 'Keyboard Shortcuts', category: 'Help', keys: 'Ctrl+K Ctrl+S', run: showShortcuts },
     { id: 'kiln.help.about', title: 'About Kiln', category: 'Help', run: showAbout },
   ]);
   // Fallbacks for the old Ctrl+Shift+A / Ctrl+Shift+P handlers; the owning feature registers its own command and replaces these.

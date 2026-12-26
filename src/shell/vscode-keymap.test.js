@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { VSCODE_KEYMAP, KILN_KEY_GAPS } from './vscode-keymap.js';
+import { VSCODE_KEYMAP, KILN_KEY_GAPS, untitledFileBinding } from './vscode-keymap.js';
 import { MENUS } from './menubar.js';
 import { scanRegistrations, sourceFiles, readAll } from './command-scan.js';
 
@@ -31,6 +31,11 @@ test('every registered command with keys matches VS Code\'s Windows default (or 
   assert.deepEqual(problems, []);
 });
 
+test('New Untitled File uses Ctrl+N on desktop and Ctrl+Alt+N in the browser, with the other as an alternate', () => {
+  assert.deepEqual(untitledFileBinding({ desktop: true }), { keys: 'Ctrl+N', altKeys: ['Ctrl+Alt+N'] });
+  assert.deepEqual(untitledFileBinding({ desktop: false }), { keys: 'Ctrl+Alt+N', altKeys: ['Ctrl+N'] });
+});
+
 test('menu hints show the same keys as the table', () => {
   const hints = [];
   const walk = (items) => items.forEach((it) => {
@@ -54,4 +59,5 @@ test('lists VS Code keys that Kiln does not implement (reported, not a failure)'
   for (const r of missing) t.diagnostic(`  ${r.keys.padEnd(16)} ${r.label}  [${r.id}]`);
   t.diagnostic(`Known gaps, Kiln key differs from VS Code (${gaps.length}):`);
   for (const [id, g] of gaps) t.diagnostic(`  ${g.keys.padEnd(16)} ${id}: ${g.why}`);
+  t.diagnostic('New Untitled File: desktop Ctrl+N (VS Code); browser Ctrl+Alt+N (VS Code for the Web), with the other sequence accepted as an alternate.');
 });

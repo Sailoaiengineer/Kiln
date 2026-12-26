@@ -44,6 +44,8 @@ export const VSCODE_KEYMAP = [
   { id: 'editor.action.triggerSuggest', keys: 'Ctrl+Space', label: 'Trigger Suggest', native: true },
   { id: 'editor.action.formatDocument', keys: 'Shift+Alt+F', label: 'Format Document', native: true },
   { id: 'workbench.action.replaceInFiles', keys: 'Ctrl+Shift+H', label: 'Replace in Files' },
+  { id: 'workbench.action.selectTheme', keys: 'Ctrl+K Ctrl+T', label: 'Preferences: Color Theme' },
+  { id: 'kiln.help.shortcuts', vscodeId: 'workbench.action.openGlobalKeybindings', keys: 'Ctrl+K Ctrl+S', label: 'Preferences: Open Keyboard Shortcuts' },
   // View: side bar, panel and views
   { id: 'workbench.action.toggleSidebarVisibility', keys: 'Ctrl+B', label: 'View: Toggle Primary Side Bar Visibility' },
   { id: 'workbench.action.togglePanel', keys: 'Ctrl+J', label: 'View: Toggle Panel Visibility' },
@@ -60,7 +62,15 @@ export const VSCODE_KEYMAP = [
   { id: 'kiln.run', vscodeId: 'workbench.action.debug.start', keys: 'F5', label: 'Debug: Start Debugging' },
 ];
 
+// Desktop Kiln uses VS Code's Ctrl+N. In a browser tab Ctrl+N opens a new window, so Kiln keeps
+// VS Code for the Web's Ctrl+Alt+N there and still accepts the other sequence as an alternate.
+export const NEW_UNTITLED_FILE_KEYS = { desktop: 'Ctrl+N', browser: 'Ctrl+Alt+N' };
+export const isKilnDesktop = () => typeof window !== 'undefined' && !!window.kilnDesktop?.isDesktop;
+export function untitledFileBinding({ desktop = isKilnDesktop() } = {}) {
+  return desktop
+    ? { keys: NEW_UNTITLED_FILE_KEYS.desktop, altKeys: [NEW_UNTITLED_FILE_KEYS.browser] }
+    : { keys: NEW_UNTITLED_FILE_KEYS.browser, altKeys: [NEW_UNTITLED_FILE_KEYS.desktop] };
+}
+
 // Kiln keys that differ from VS Code on purpose or for now. The test reports these and accepts them.
-export const KILN_KEY_GAPS = {
-  'workbench.action.files.newFile': { keys: 'Ctrl+Alt+N', why: 'VS Code uses Ctrl+N for New Untitled Text File (File > New Text File)' },
-};
+export const KILN_KEY_GAPS = {};

@@ -1,13 +1,14 @@
 // VS Code-style command registry. Every feature registers its commands here; the menu bar, keybindings
 // and the command palette all read from it, so a command only needs to be declared once.
-// A command: { id, title, category?, keys?, when?, run }. keys use VS Code notation, e.g. 'Ctrl+Shift+P', 'Ctrl+`',
-// 'Ctrl+K Ctrl+T' is not supported (single chords only). 'Ctrl' means Cmd on macOS.
+// A command: { id, title, category?, keys?, altKeys?, when?, run }. keys use VS Code notation, e.g. 'Ctrl+Shift+P',
+// 'Ctrl+`', or a two-step chord 'Ctrl+K Ctrl+S'. altKeys are extra sequences for the same command.
+// 'Ctrl' means Cmd on macOS.
 const cmds = new Map();
 const subs = new Set();
 
 export function registerCommand(c) {
   if (!c?.id || typeof c.run !== 'function') throw new Error('command needs id and run');
-  cmds.set(c.id, { category: '', keys: '', when: null, ...c });
+  cmds.set(c.id, { category: '', keys: '', altKeys: [], when: null, ...c });
   subs.forEach((f) => f());
   return () => { if (cmds.get(c.id)?.run === c.run) { cmds.delete(c.id); subs.forEach((f) => f()); } };
 }
@@ -23,10 +24,27 @@ export function runCommand(id, ...args) {
 }
 export const onCommandsChanged = (f) => { subs.add(f); return () => subs.delete(f); };
 
-// 'Ctrl+Shift+P' -> matches a KeyboardEvent. isMac swaps Ctrl for Meta.
+// 'Ctrl+K Ctrl+S' -> ['Ctrl+K', 'Ctrl+S']
+export const splitChords = (keys) => String(keys || '').trim().split(/\s+/).filter(Boolean);
+
+// Primary keys plus any altKeys, as a flat list of sequences.
+export function commandKeyList(c) {
+  const list = [];
+  const add = (k) => { if (Array.isArray(k)) k.forEach(add); else if (k) list.push(k); };
+  add(c?.keys);
+  add(c?.altKeys);
+  return list;
+}
+export const primaryKeys = (c) => commandKeyList(c)[0] || '';
+
+// One chord ('Ctrl+Shift+P') -> matches a KeyboardEvent. isMac swaps Ctrl for Meta.
+// A multi-chord string matches its first chord, so callers can detect a prefix; full sequences
+// are resolved by the key dispatcher.
 export function matchesKeys(keys, e, isMac = false) {
   if (!keys) return false;
-  const parts = keys.split('+'); const key = parts.pop().toLowerCase();
+  const chord = splitChords(keys)[0];
+  if (!chord) return false;
+  const parts = chord.split('+'); const key = parts.pop().toLowerCase();
   const want = { ctrl: parts.includes('Ctrl'), shift: parts.includes('Shift'), alt: parts.includes('Alt') };
   const ctrl = isMac ? e.metaKey : e.ctrlKey;
   if (ctrl !== want.ctrl || e.shiftKey !== want.shift || e.altKey !== want.alt) return false;
@@ -38,7 +56,7 @@ export function matchesKeys(keys, e, isMac = false) {
   if (key === 'tab') return k === 'tab';
   return k === key || code.toLowerCase() === 'key' + key;
 }
-// Label for menus/palette: 'Ctrl+Shift+P' -> '⇧⌘P' on Mac.
+// Label for menus/palette: 'Ctrl+Shift+P' -> '⇧⌘P' on Mac; 'Ctrl+K Ctrl+S' -> '⌘K ⌘S'.
 export const keyLabel = (keys, isMac = false) => !keys ? '' : isMac
   ? keys.replace(/Ctrl\+/g, '⌘').replace(/Shift\+/g, '⇧').replace(/Alt\+/g, '⌥')
   : keys;
