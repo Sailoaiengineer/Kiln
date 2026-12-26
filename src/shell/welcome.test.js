@@ -19,7 +19,7 @@ test('walkthrough progress counts finished steps', () => {
 test('welcome page has the Kiln title, Start items and the startup checkbox', () => {
   const html = welcomeHtml(ctx);
   assert.match(html, /<h1 class="wel-title">Kiln<\/h1>/);
-  assert.match(html, /Code editing, simplified/);
+  assert.match(html, /Open a file, folder, or project to start editing\./);
   for (const t of ['New File...', 'Open File...', 'Open Folder...', 'Clone Git Repository...']) assert.match(html, new RegExp(t.replace(/\./g, '\\.')));
   assert.match(html, /id="wel-show" checked/);
   assert.match(html, /0 of 3 completed/);

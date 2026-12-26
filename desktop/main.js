@@ -10,7 +10,7 @@ import { findDeepLinkArg, parseDeepLink, registerProtocol, routeFor } from './de
 import { restoreBounds, trackWindow } from './window-state.js';
 import { buildMenuTemplate } from './menu.js';
 
-const BG = '#181818'; // matches the Kiln title bar / --bg-panel in src/style.css
+const BG = '#141416'; // matches the Kiln title bar / --bg-panel in src/style.css
 const here = import.meta.dirname;
 const isDev = !app.isPackaged;
 const smoke = process.env.KILN_DESKTOP_SMOKE; // '1': print KILN_SMOKE_OK <url> after the app page loads; 'picker': same for the picker

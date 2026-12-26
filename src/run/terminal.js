@@ -3,10 +3,10 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 
-// VS Code Dark Modern terminal colours: background = --bg-panel, ANSI palette as in VS Code's Dark Modern theme.
+// Kiln terminal colours: panel background, ember selection. ANSI hues stay readable.
 const theme = {
-  background: '#181818', foreground: '#CCCCCC', cursor: '#FFFFFF', cursorAccent: '#181818',
-  selectionBackground: '#264F78',
+  background: '#141416', foreground: '#ECEBE8', cursor: '#E86A2A', cursorAccent: '#141416',
+  selectionBackground: '#E86A2A47',
   black: '#000000', red: '#CD3131', green: '#0DBC79', yellow: '#E5E510',
   blue: '#2472C8', magenta: '#BC3FBC', cyan: '#11A8CD', white: '#E5E5E5',
   brightBlack: '#666666', brightRed: '#F14C4C', brightGreen: '#23D18B', brightYellow: '#F5F543',

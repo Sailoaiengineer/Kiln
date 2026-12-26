@@ -89,8 +89,8 @@ const sha256 = (s) => createHash('sha256').update(s).digest('base64url');
 
 // The page the system browser shows at the end of a desktop sign-in. Fixed text only: nothing from the request is echoed.
 const donePage = (ok) => `<!doctype html><meta charset="utf-8"><title>Kiln</title><meta name="color-scheme" content="dark">
-<body style="font:15px system-ui,sans-serif;background:#181818;color:#ccc;display:grid;place-items:center;height:100vh;margin:0">
-<div style="text-align:center"><h1 style="font-size:20px;color:#fff">${ok ? 'You are signed in to Kiln' : 'Sign-in did not finish'}</h1>
+<body style="font:15px system-ui,sans-serif;background:#0B0B0C;color:#9B9A97;display:grid;place-items:center;height:100vh;margin:0">
+<div style="text-align:center"><h1 style="font-size:20px;color:#ECEBE8">${ok ? 'You are signed in to Kiln' : 'Sign-in did not finish'}</h1>
 <p>${ok ? 'Go back to the Kiln app. You can close this tab.' : 'Go back to the Kiln app and try again.'}</p></div></body>`;
 
 const cookieValue = (req, name) => req.headers.cookie?.split('; ').find((c) => c.startsWith(name + '='))?.slice(name.length + 1);

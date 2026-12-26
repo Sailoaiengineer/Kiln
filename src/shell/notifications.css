@@ -1,4 +1,4 @@
-/* Notification toasts (bottom-right) and the notification center, as in VS Code. Overrides the older rules in style.css. */
+/* Notification toasts (bottom-right) and the notification center. Overrides the older rules in style.css. */
 .toast { display: grid; grid-template-columns: 16px minmax(0, 1fr) 24px; align-items: start; gap: 8px; min-height: 0; padding: 8px 6px 8px 12px; position: relative; overflow: hidden; border-radius: var(--r-md); font-size: 13px; line-height: 18px; }
 .toast-ic { width: 16px; height: 18px; display: grid; place-items: center; }
 .toast-body { display: grid; gap: 6px; min-width: 0; }

@@ -219,7 +219,7 @@ function renderTree() {
   host.innerHTML = sec('editors', 'Open Editors', editorActs) + (expOpen.editors ? editors : '') + sec('tree', projectName() ?? 'Project', treeActs) + (expOpen.tree ? body : '');
 }
 
-// Shown when no file is open: VS Code-style watermark, shortcut list, and two quiet actions.
+// Shown when no file is open: Kiln watermark, shortcut list, and a quiet New file action.
 const EMPTY_KEYS = [['Show All Commands', 'Ctrl+Shift+P'], ['Go to File', 'Ctrl+P'], ['Find in Files', 'Ctrl+Shift+F'], ['Toggle Terminal', 'Ctrl+`']];
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform || '');
 const keyCaps = (keys) => keys.split('+').map((k) => `<kbd>${({ Ctrl: MAC ? '⌘' : 'Ctrl', Shift: MAC ? '⇧' : 'Shift' })[k] ?? esc(k)}</kbd>`).join('');
@@ -1090,7 +1090,7 @@ function signinHtml() {
   const up = signMode === 'up';
   return `<div class="signin">
     <div class="form">
-      <div class="si-brand">${brandMark(56)}<h1>Welcome to Kiln</h1><p>A code editor that works like VS Code. Create a project to work with others and share AI.</p></div>
+      <div class="si-brand">${brandMark(56)}<h1>Welcome to Kiln</h1><p>Open files and projects here. Create a project when you want to work with others.</p></div>
       <form class="box" data-form="${up ? 'signup' : 'signin'}">
       <h2>${up ? 'Create your Kiln account' : 'Sign in to Kiln'}</h2>
       ${noticeHtml()}
@@ -1449,7 +1449,7 @@ function showShortcuts() {
   dialog('Keyboard Shortcuts', `<table class="kbd-table">${rows}</table>`, '', true);
 }
 function showAbout() {
-  dialog('About Kiln', `<div style="display:flex;gap:12px;align-items:center">${brandMark(40)}<div><div class="title">Kiln</div><div class="muted">A code editor like VS Code, with shared projects.</div></div></div>`);
+  dialog('About Kiln', `<div style="display:flex;gap:12px;align-items:center">${brandMark(40)}<div><div class="title">Kiln</div><div class="muted">Files, projects, and shared work in one workbench.</div></div></div>`);
 }
 function registerShellCommands() {
   registerCommands([

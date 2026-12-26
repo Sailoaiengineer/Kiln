@@ -12,7 +12,8 @@ const OAUTH_START = '/api/github/oauth/start'; // authenticated JSON route: { ur
 
 // editor.js registers the 'kiln-dark' theme and the Monaco workers. Load it once and reuse its Monaco instance.
 let monacoP = null;
-const loadMonaco = () => (monacoP ??= Promise.all([import('../editor.js'), import('monaco-editor')]).then(([, m]) => m));
+let monacoTheme = () => 'kiln-dark';
+const loadMonaco = () => (monacoP ??= Promise.all([import('../editor.js'), import('monaco-editor')]).then(([ed, m]) => { monacoTheme = ed.monacoTheme; return m; }));
 // Shared by every diff and never disposed: the TS worker may still read a model that is being disposed (see editor.js).
 let diffModels = null;
 
@@ -405,7 +406,7 @@ export function renderScmPage(host, { projectId, role, api, toast, openFile, onR
   // ---------- Diff ----------
   function ensureEditor(m) {
     ed ??= m.editor.createDiffEditor(diffHost, {
-      theme: 'kiln-dark', readOnly: true, originalEditable: false, renderSideBySide: false, automaticLayout: true,
+      theme: monacoTheme(), readOnly: true, originalEditable: false, renderSideBySide: false, automaticLayout: true,
       minimap: { enabled: false }, fontFamily: "'JetBrains Mono', ui-monospace, monospace", fontSize: 12, lineHeight: 18,
       scrollBeyondLastLine: false,
     });

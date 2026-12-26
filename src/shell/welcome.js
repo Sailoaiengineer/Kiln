@@ -1,4 +1,4 @@
-// Welcome page (route #hub), laid out like VS Code's: title block, Start and Recent, Walkthroughs with progress,
+// Welcome page (route #hub): title block, Start and Recent, Walkthroughs with progress,
 // and the "Show welcome page on startup" checkbox. main.js passes the data in; this file only builds markup.
 import { icon } from '../icons.js';
 
@@ -31,7 +31,7 @@ export function welcomeHtml(ctx) {
   return `<div class="page-editor">
     <div class="tab-head">${icon('house', 14)}<span>Welcome</span></div>
     <div class="page welcome"><div class="page-in">
-      <header class="wel-hero">${mark}<div><h1 class="wel-title">Kiln</h1><p class="wel-sub">Code editing, simplified</p></div></header>
+      <header class="wel-hero">${mark}<div><h1 class="wel-title">Kiln</h1><p class="wel-sub">Open a file, folder, or project to start editing.</p></div></header>
       <div class="wel-cols">
         <div class="wel-main">
           <section class="wel-col" aria-labelledby="wel-start">
