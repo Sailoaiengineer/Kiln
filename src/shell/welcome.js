@@ -9,9 +9,9 @@ export function setShowOnStartup(on, ls = globalThis.localStorage) { ls?.setItem
 
 // Walkthrough steps. `done` says which ones the app has seen happen; `act` runs a data-act, `cmd` a command.
 export const WALKTHROUGH = [
-  { id: 'project', title: 'Create a project', text: 'Projects hold your files, team chat and shared AI.', act: 'new-project' },
-  { id: 'file', title: 'Open or create a file', text: 'New File makes an Untitled file; Save asks for its name.', cmd: 'workbench.action.files.newFile' },
-  { id: 'team', title: 'Invite your team', text: 'Make an invite link for a role and send it yourself.', act: 'share' },
+  { id: 'project', title: 'Create a project', text: 'A project holds the files you edit. You can invite people to it later.', act: 'new-project' },
+  { id: 'file', title: 'Open or create a file', text: 'New File makes an Untitled file. Save asks for its name.', cmd: 'workbench.action.files.newFile' },
+  { id: 'team', title: 'Invite people', text: 'Create a project first if you are in Personal, then use Share to make an invite link.', act: 'share' },
 ];
 export function walkthroughProgress(done = {}) {
   const items = WALKTHROUGH.map((s) => ({ ...s, done: !!done[s.id] }));
@@ -19,15 +19,19 @@ export function walkthroughProgress(done = {}) {
   return { items, count, total: items.length, pct: Math.round((count / items.length) * 100) };
 }
 
-// ctx: { mark (brand HTML), projects (already sorted), activity, mates, cur, done, currentId, showOn, esc, av, userOf, label }
+// ctx: { mark (brand HTML), projects (already sorted), activity, mates, cur, done, currentId, showOn, personal, esc, av, userOf, label }
 export function welcomeHtml(ctx) {
   const { mark, projects, activity, mates, cur, currentId, esc, av, userOf, label } = ctx;
   const walk = walkthroughProgress(ctx.done);
   const on = ctx.showOn ?? showOnStartup();
+  const personal = !!ctx.personal;
   const startLink = (attrs, ic, text) => `<li><button class="wel-link" ${attrs}>${icon(ic, 14)} ${text}</button></li>`;
   const recent = projects.length
     ? `<ul class="wel-list">${projects.map((p) => `<li><button class="wel-link ${p.id === currentId ? 'cur' : ''}" data-act="open-project" data-id="${esc(p.id)}" aria-label="Open ${esc(label(p))}"${p.id === currentId ? ' aria-current="true"' : ''}>${icon(p.personal ? 'user' : p.icon || 'code-xml', 14)} <span class="wel-name">${esc(label(p))}</span><span class="faint">${esc(p.role ?? '')} · ${p.online ?? 0} online${p.id === currentId ? ' · current' : ''}</span></button></li>`).join('')}</ul>`
-    : '<p class="muted wel-empty">No projects yet. Create one, or open an invite link from a teammate.</p>';
+    : '<p class="muted wel-empty">No projects yet. Create one, or open an invite link from someone who already has a project.</p>';
+  const matesEmpty = personal
+    ? '<p class="muted">Personal is only for you. Create a project, then use Share to invite people.</p>'
+    : '<p class="muted">No one else is in this project yet. Use Share to make an invite link.</p>';
   return `<div class="page-editor">
     <div class="tab-head">${icon('house', 14)}<span>Welcome</span></div>
     <div class="page welcome"><div class="page-in">
@@ -40,7 +44,7 @@ export function welcomeHtml(ctx) {
               ${startLink('data-cmd="workbench.action.files.newFile"', 'file-plus', 'New File...')}
               ${startLink('data-cmd="workbench.action.files.openFile"', 'file', 'Open File...')}
               ${startLink('data-cmd="workbench.action.files.openFolder"', 'folder-open', 'Open Folder...')}
-              ${startLink('data-act="gh-import"', 'git-branch', 'Clone Git Repository...')}
+              ${startLink('data-act="gh-import"', 'git-branch', 'Import from GitHub...')}
               ${startLink('data-act="new-project"', 'plus', 'New Project...')}
               ${startLink('data-act="open-invite"', 'link', 'Open invite link...')}
             </ul>
@@ -66,8 +70,8 @@ export function welcomeHtml(ctx) {
         <section class="wel-col" aria-labelledby="wel-act"><h2 class="wel-h" id="wel-act">Recent activity · ${esc(label(cur))}</h2>
           ${activity.length ? `<div class="wel-rows">${activity.map((a) => `<div class="wel-row">${av(a.who, 'sm', false)}<div class="grow"><div><b class="wel-b">${esc(userOf(a.who).name)}</b> ${esc(a.text)}</div><div class="faint">${esc(a.time)}${a.sub ? ` · ${esc(a.sub)}` : ''}</div></div></div>`).join('')}</div>` : '<p class="muted">Nothing yet.</p>'}
         </section>
-        <section class="wel-col" aria-labelledby="wel-mates"><h2 class="wel-h" id="wel-mates">Teammates · ${mates.filter((u) => u.online).length} online</h2>
-          ${mates.length ? `<div class="wel-rows">${mates.map((u) => `<div class="wel-row">${av(u.id, 'sm')}<div class="grow"><div>${esc(u.name)}</div><div class="faint">${esc(u.title || u.role)}</div></div><button class="icon-btn" data-act="dm-go" data-id="${esc(u.id)}" aria-label="Message ${esc(u.name)}" title="Message">${icon('message-square', 14)}</button></div>`).join('')}</div>` : '<p class="muted">Invite teammates with Share.</p>'}
+        <section class="wel-col" aria-labelledby="wel-mates"><h2 class="wel-h" id="wel-mates">People · ${mates.filter((u) => u.online).length} online</h2>
+          ${mates.length ? `<div class="wel-rows">${mates.map((u) => `<div class="wel-row">${av(u.id, 'sm')}<div class="grow"><div>${esc(u.name)}</div><div class="faint">${esc(u.title || u.role)}</div></div></div>`).join('')}</div>` : matesEmpty}
         </section>
       </div>` : ''}
       <footer class="wel-foot"><label><input type="checkbox" id="wel-show"${on ? ' checked' : ''}> Show welcome page on startup</label></footer>

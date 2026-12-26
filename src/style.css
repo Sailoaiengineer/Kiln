@@ -116,6 +116,7 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .45; cu
 .titlebar { grid-area: top; display: grid; grid-template-columns: 1fr minmax(200px, 600px) 1fr; align-items: center; gap: 8px; padding: 0 6px 0 0; background: var(--bg-panel); border-bottom: 1px solid var(--border); -webkit-app-region: drag; }
 .titlebar button, .titlebar a, .titlebar input { -webkit-app-region: no-drag; }
 .tb-left, .tb-right { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.tb-left { overflow-x: auto; }
 .tb-right { justify-content: flex-end; }
 .tb-center { display: flex; justify-content: center; }
 .tb-logo { width: 35px; height: 30px; display: grid; place-items: center; }
@@ -599,6 +600,9 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .45; cu
   .settings { grid-template-columns: 150px minmax(0, 1fr); }
   .set-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .topbar .center { display: none; }
+  .titlebar { grid-template-columns: minmax(0, 1fr) minmax(80px, 220px) auto; }
+  .wel-cols { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .welcome .page-in { padding: 20px 16px 32px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 

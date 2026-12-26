@@ -35,6 +35,7 @@ import { takeEmailLink } from './account/email-model.js';
 import { initPalette, openPalette, registerPaletteCommands } from './shell/palette.js';
 import { getTheme, setTheme, THEMES } from './theme.js';
 import { PERSONAL_MSG, projectLabel, sortProjects, pickStartProject } from './solo.js';
+import { projectNameError } from './scm/scm-model.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -152,7 +153,7 @@ function renderOnline() {
   el.title = others.length ? `${others.length} collaborator${others.length > 1 ? 's' : ''} online` : 'Only you here';
   const sh = $('.tb-share'); if (sh) sh.hidden = !project() || isPersonal();
   $('#ws-name').innerHTML = `${icon('search', 14)}<span>${esc(projectName() ?? 'Kiln')}</span>`;
-  setProject(projectName()); setOnline(others.length);
+  setProject(projectName(), isPersonal()); setOnline(others.length);
 }
 
 // ---------- Workspace: explorer + editor + modeler/preview ----------
@@ -234,7 +235,8 @@ function renderTabs() {
   const el = $('#tabs'); if (!el) return;
   el.innerHTML = S.openTabs.map((p) => {
     const n = p.split('/').pop(), on = p === S.active;
-    return `<div class="tab ${on ? 'on' : ''}" role="tab" aria-selected="${on}" data-path="${esc(p)}" title="${esc(p)}"><button data-act="file" data-path="${esc(p)}">${fileIcon(n)}<span class="tab-name">${esc(n)}</span></button><button class="x" data-act="close-tab" data-path="${esc(p)}" aria-label="Close ${esc(n)}" title="Close">${icon('x', 16)}</button></div>`;
+    const unnamed = UNTITLED.test(p);
+    return `<div class="tab ${on ? 'on' : ''}" role="tab" aria-selected="${on}" data-path="${esc(p)}" title="${esc(unnamed ? `${p} — save to give this file a name` : p)}"><button data-act="file" data-path="${esc(p)}">${fileIcon(n)}<span class="tab-name">${esc(n)}</span>${unnamed ? '<span class="mdot" title="Not named yet" aria-hidden="true"></span>' : ''}</button><button class="x" data-act="close-tab" data-path="${esc(p)}" aria-label="Close ${esc(n)}" title="Close">${icon('x', 16)}</button></div>`;
   }).join('') + `<div class="tab-tools">` +
     `<button class="icon-btn" data-act="history-open" title="File history" aria-label="File history">${icon('history', 16)}</button>` +
     `<button class="icon-btn" data-act="run-file" title="Run File (F5)" aria-label="Run File">${icon('play', 16)}</button>` +
@@ -345,7 +347,8 @@ function saveAs(path = S.active) {
   const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : '';
   const hint = UNTITLED.test(path) ? dir : path;
   promptDialog('Save As', 'File name (include the extension, e.g. main.py)', hint, 'Save', (to) => {
-    if (!to || to === path) return;
+    if (!to) throw new Error('Enter a file name');
+    if (to === path) return;
     checkPath(to);
     if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists');
     renameFile(P.proj.doc, path, to);
@@ -642,6 +645,7 @@ function renderHub() {
   $('#v-page').innerHTML = welcomeHtml({
     mark: brandMark(48), projects: sortProjects(D.projects), activity: D.activity, mates, cur, currentId: S.project,
     done: { project: D.projects.some((p) => !p.personal), file: files > 0, team: mates.length > 0 },
+    personal: isPersonal(),
     esc, av, userOf, label: projectLabel,
   });
   bindWelcome($('#v-page'));
@@ -806,7 +810,7 @@ function settingsBody() {
   const t = S.settingsTab, me = ME();
   if (t === 'profile') return `<div class="set-sec"><h2 class="title">Profile</h2><div class="profile">${av(D.me, 'xl', false)}<div><div class="title">${esc(me.name)}</div><div class="muted">${esc(me.email)}</div><div class="faint">${esc(me.title || '')}${me.role ? ` · ${esc(me.role)} in ${esc(project()?.name ?? '')}` : ''}</div></div></div></div>
     <form class="set-sec" data-form="profile"><h2 class="title">Account details</h2>
-      ${setRow('Profile', 'Display Name', 'Shown to teammates in chat, on cursors and in the member list.', `<input class="input" name="name" value="${esc(me.name)}" maxlength="80" required>`)}
+      ${setRow('Profile', 'Display Name', 'Shown to other people on cursors and in the member list.', `<input class="input" name="name" value="${esc(me.name)}" maxlength="80" required>`)}
       <div class="set-row" data-set-row><span class="set-meta"><span class="set-name" id="em-label"><b>Profile:</b> Email Address</span><span class="set-desc">Used to sign in and for account messages.</span></span><span class="set-ctl"><input class="input" value="${esc(me.email)}" readonly aria-readonly="true" aria-labelledby="em-label"><span class="email-status" id="email-status">${emailStatusHtml()}</span></span></div>
       ${setRow('Profile', 'Title', 'Your role or job, shown under your name.', `<input class="input" name="title" value="${esc(me.title || '')}" maxlength="80">`)}
       ${setRow('Profile', 'Colour', 'Your colour for cursors and avatars.', `<input type="color" name="color" value="${esc(me.color)}" aria-label="Your colour for cursors and avatars">`)}
@@ -840,7 +844,7 @@ function membersBody() {
         <td class="mem-acts">${myRole === 'Owner' && m.id !== D.me ? `<button class="btn ghost" data-act="transfer-owner" data-id="${esc(m.id)}" data-name="${esc(m.name)}">Make owner</button>` : ''}${canManage(m) ? `<button class="icon-btn" data-act="remove-member" data-id="${esc(m.id)}" data-name="${esc(m.name)}" aria-label="Remove ${esc(m.name)}" title="Remove">${icon('user-minus', 16)}</button>` : m.id === D.me && m.role !== 'Owner' ? `<button class="btn ghost" data-act="leave-project">Leave</button>` : ''}</td>
       </tr>`).join('')}</tbody></table></div>
     ${isAdmin() ? `<div class="set-sec"><h2 class="title">Invite Links</h2>${S.invites.filter((i) => i.status === 'active').length ? `<div class="list">${S.invites.filter((i) => i.status === 'active').map((v) => `<div class="li"><span class="ai-av" style="background:var(--bg-elev);color:var(--text-2)">${icon('link', 13)}</span><div class="grow"><div>${esc(v.role)} link${v.email ? ` for ${esc(v.email)}` : ''}</div><div class="sub">${v.uses} of ${v.maxUses} used · expires ${new Date(v.expiresAt).toLocaleDateString()}</div></div><button class="btn danger" data-act="revoke-invite" data-id="${esc(v.id)}">Revoke</button></div>`).join('')}</div>` : `<div class="empty card" style="padding:20px">${icon('inbox', 20)}<div>No active invite links.</div></div>`}</div>` : ''}
-    <div class="set-sec"><h2 class="title">Roles</h2><div class="list">${[['Owner', 'Everything, including transfer and delete'], ['Admin', 'Invite, change roles below Admin'], ['Editor', 'Edit files and 3D, run code, prompt AI'], ['Viewer', 'Read code, watch runs, chat and read the AI thread']].map(([r, d]) => `<div class="li" style="min-height:30px"><b style="font-weight:600;width:72px">${r}</b><span class="muted">${d}</span></div>`).join('')}</div></div>
+    <div class="set-sec"><h2 class="title">Roles</h2><div class="list">${[['Owner', 'Everything, including transfer and delete'], ['Admin', 'Invite, change roles below Admin'], ['Editor', 'Edit files and run code'], ['Viewer', 'Read files and watch runs']].map(([r, d]) => `<div class="li" style="min-height:30px"><b style="font-weight:600;width:72px">${r}</b><span class="muted">${d}</span></div>`).join('')}</div></div>
     ${myRole === 'Owner' ? `<div class="set-sec"><h2 class="title">Danger Zone</h2><div><button class="btn danger" data-act="delete-project">${icon('trash-2', 14)} Delete ${esc(project().name)}</button></div></div>` : ''}`;
 }
 
@@ -932,7 +936,7 @@ function notifsHtml() {
     <button class="icon-btn" data-act="notif-dnd" aria-pressed="${dnd}" aria-label="Toggle Do Not Disturb Mode" title="Toggle Do Not Disturb Mode">${icon('bell-off', 14)}</button>
     <button class="icon-btn" data-act="notif-clear" aria-label="Clear All Notifications" title="Clear All Notifications">${icon('clear-all', 14)}</button>
     <button class="icon-btn" data-act="close" aria-label="Close notifications" title="Close">${icon('chevron-down', 14)}</button></span></div>
-    <div class="nc-list">${S.notifs.length ? S.notifs.slice(0, 30).map((n) => `<div class="notif ${esc(n.type)}"><span class="ni">${icon(n.icon || 'bell', 14)}</span><div style="flex:1"><div>${esc(n.text)}</div><time>${esc(n.time)}</time>${n.type === 'ai' && !n.read ? `<div class="acts"><a class="btn ghost" href="#prefs" data-tab="ai">Review in AI settings</a></div>` : ''}</div></div>`).join('')
+    <div class="nc-list">${S.notifs.length ? S.notifs.slice(0, 30).map((n) => `<div class="notif ${esc(n.type)}"><span class="ni">${icon(n.icon || 'bell', 14)}</span><div style="flex:1"><div>${esc(n.text)}</div><time>${esc(n.time)}</time>${n.type === 'ai' && !n.read ? `<div class="acts"><a class="btn ghost" href="#prefs">Open Settings</a></div>` : ''}</div></div>`).join('')
     : `<div class="empty">${icon('bell-off', 22)}<div>You’re all caught up.</div></div>`}</div></section>`;
 }
 function toggleNotifs() {
@@ -1046,9 +1050,10 @@ function route() {
     if (r === 'search' || r === 'scm') S.leftPane = r;
     else if (r === 'code') S.leftPane = 'explorer';
     ensureBg3d();
-    ensureEditor().then(() => { if (S.active) ed.openInEditor(S.active); });
+    ensureEditor().then(() => { if (S.active) ed.openInEditor(S.active); else if (r === 'code') { openFirstFile(); if (!S.active) showEmpty(); } });
     ensureRunPanel();
     renderTree(); renderTabs(); renderLeftPane();
+    if (r === 'code') openFirstFile();
   } else M?.pause(true);
   if (r === 'code' && S.model !== 'off' && S.pane === '3d') M?.pause(false);
   if (r === 'prefs') loadSettingsData();
@@ -1130,7 +1135,7 @@ function initSigninArt() {}
 const A = {
   ...emailActions,
   'bg3d-reset': () => bg3d?.reset(),
-  'sync-status': () => toast(rt.connected() ? 'Live. Edits reach everyone in the project as you type.' : 'Offline. Edits stay here and sync when you reconnect.', rt.connected() ? 'circle-check' : 'triangle-alert'),
+  'sync-status': () => toast(rt.connected() ? (isPersonal() ? 'Saved. Edits save as you type.' : 'Live. Edits reach everyone in this project as you type.') : 'Offline. Edits stay here and sync when you reconnect.', rt.connected() ? 'circle-check' : 'triangle-alert'),
   'ai-ext-history': () => runCommand('kiln.history.open'),
   'sign-mode': () => { signMode = signMode === 'in' ? 'up' : 'in'; $('#app').innerHTML = signinHtml(); initSigninArt(); loadProviders(); },
   oauth: (b) => {
@@ -1150,7 +1155,7 @@ const A = {
   'close-all': () => { closeLayer(); closeAllTabs(); },
   'new-file': () => newUntitled(),
   'file-menu': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="file-history" data-path="${esc(b.dataset.path)}">${icon('history', 15)} File history</button><button role="menuitem" data-act="file-rename" data-path="${esc(b.dataset.path)}">${icon('pencil', 15)} Rename</button><button role="menuitem" data-act="file-delete" data-path="${esc(b.dataset.path)}">${icon('trash-2', 15)} Delete</button></div>`),
-  'file-rename': (b) => { const from = b.dataset.path; closeLayer(); promptDialog('Rename file', 'New path', from, 'Rename', (to) => { if (to === from) return; checkPath(to); if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists'); renameFile(P.proj.doc, from, to); }); },
+  'file-rename': (b) => { const from = b.dataset.path; closeLayer(); promptDialog('Rename file', 'New path', from, 'Rename', (to) => { if (!to) throw new Error('Enter a file name'); if (to === from) return; checkPath(to); if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists'); renameFile(P.proj.doc, from, to); }); },
   'history-open': () => { if (P) ensureHistory().open(S.active); },
   'file-history': (b) => { closeLayer(); if (P) ensureHistory().open(b.dataset.path); },
   'file-delete': (b) => { const p = b.dataset.path; closeLayer(); confirmDialog(`Are you sure you want to delete '${p.split('/').pop()}'?`, 'This action is irreversible!', 'Delete', () => { deleteFile(P.proj.doc, p); toast(`${p} deleted`); }, 'warning'); },
@@ -1208,7 +1213,9 @@ const A = {
   copy: async (b) => { try { await navigator.clipboard.writeText(b.dataset.code); toast('Copied'); } catch { toast('Copy is blocked here, select the text instead', 'info'); } },
   'open-project': async (b) => { closeLayer(); try { await connectProject(b.dataset.id); location.hash = 'code'; route(); } catch (e) { toast(e.message, 'triangle-alert'); } },
   'gh-import': () => openImportDialog({ api: { get, post, put, del }, toast, onCreated: async (id) => { await connectProject(id); location.hash = 'code'; route(); } }),
-  'new-project': () => promptDialog('New project', 'Name', '', 'Create', async (name) => {
+  'new-project': () => promptDialog('New project', 'Name (letters, numbers, dots, dashes, or underscores; no spaces)', '', 'Create', async (name) => {
+    const err = projectNameError(name);
+    if (err) throw new Error(err);
     const p = await post('/api/projects', { name });
     await connectProject(p.id); location.hash = 'code'; route();
     toast(`${p.name} created with starter files`);
@@ -1219,7 +1226,7 @@ const A = {
   'transfer-owner': (b) => confirmDialog(`Make ${b.dataset.name} the Owner?`, 'You become an Admin. Only the Owner can delete the project or transfer it again.', 'Transfer', async () => { try { await post(`/api/projects/${S.project}/transfer`, { userId: b.dataset.id }); toast(`${b.dataset.name} is now the Owner`); loadSettingsData(); } catch (e) { toast(e.message, 'triangle-alert'); } }),
   'remove-member': (b) => confirmDialog(`Remove ${b.dataset.name}?`, 'They lose access to this project right away. Their messages stay.', 'Remove', async () => { try { await del(`/api/projects/${S.project}/members/${b.dataset.id}`); toast(`${b.dataset.name} removed`); loadSettingsData(); } catch (e) { toast(e.message, 'triangle-alert'); } }),
   'leave-project': () => confirmDialog('Leave this project?', 'You lose access until someone invites you again.', 'Leave', async () => { S.leaving = S.project; try { await del(`/api/projects/${S.project}/members/${D.me}`); await afterProjectGone(); } catch (e) { toast(e.message, 'triangle-alert'); } finally { S.leaving = null; } }),
-  'delete-project': () => confirmDialog(`Delete ${project().name}?`, 'All files, chat, the 3D scene and assets are deleted for everyone. This cannot be undone.', 'Delete project', async () => { try { await del(`/api/projects/${S.project}`); await afterProjectGone(); } catch (e) { toast(e.message, 'triangle-alert'); } }),
+  'delete-project': () => confirmDialog(`Delete ${project().name}?`, 'All files in this project are deleted for everyone. This cannot be undone.', 'Delete project', async () => { try { await del(`/api/projects/${S.project}`); await afterProjectGone(); } catch (e) { toast(e.message, 'triangle-alert'); } }),
   'revoke-invite': async (b) => { try { await del(`/api/projects/${S.project}/invites/${b.dataset.id}`); toast('Invite link revoked'); loadSettingsData(); } catch (e) { toast(e.message, 'triangle-alert'); } },
   share: () => shareDialog(),
   notifs: () => toggleNotifs(),

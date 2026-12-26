@@ -1,8 +1,8 @@
 /* Workbench chrome: menu bar, dropdowns, command center, activity badges, status bar items. */
 
 /* Menu bar (inside the 30px title bar; the title bar itself is a drag region) */
-.tb-menu { display: flex; align-items: center; height: 30px; -webkit-app-region: no-drag; }
-.tb-menu-btn { height: 22px; padding: 0 8px; border: 0; border-radius: 4px; background: none; color: var(--text); font: 13px/22px var(--font); cursor: default; }
+.tb-menu { display: flex; align-items: center; height: 30px; flex: none; -webkit-app-region: no-drag; }
+.tb-menu-btn { height: 22px; padding: 0 8px; border: 0; border-radius: 4px; background: none; color: var(--text); font: 13px/22px var(--font); cursor: default; flex: none; white-space: nowrap; }
 .tb-menu-btn:hover, .tb-menu-btn.on, .tb-menu-btn:focus-visible { background: rgba(255, 255, 255, 0.1); outline: none; }
 .tb-share { height: 22px; padding: 0 8px; }
 .tb-right .icon-btn { width: 28px; height: 28px; }
