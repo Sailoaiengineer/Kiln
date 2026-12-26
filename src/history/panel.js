@@ -175,7 +175,7 @@ export function mountHistory(host, deps) {
     try {
       const [version, { ed: editorModule, m }] = await Promise.all([loadContent(id), loadMonaco()]);
       if (disposed || seq !== diffSeq) return;
-      ensureEditor(m);
+      ensureEditor(m, editorModule);
       setTexts(m, version.content ?? '', current(), editorModule.langOf(S.path));
     } catch (e) {
       if (!disposed && seq === diffSeq) S.diffError = historyErrorMessage(e);
@@ -189,9 +189,9 @@ export function mountHistory(host, deps) {
     return contents.get(id);
   }
 
-  function ensureEditor(m) {
+  function ensureEditor(m, editorModule) {
     ed ??= m.editor.createDiffEditor(diffHost, {
-      theme: 'kiln-dark', readOnly: true, originalEditable: false, renderSideBySide: false, automaticLayout: true,
+      theme: editorModule.monacoTheme(), readOnly: true, originalEditable: false, renderSideBySide: false, automaticLayout: true,
       minimap: { enabled: false }, fontFamily: "'JetBrains Mono', ui-monospace, monospace", fontSize: 12, lineHeight: 18,
       scrollBeyondLastLine: false,
     });

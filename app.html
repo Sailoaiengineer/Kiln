@@ -6,23 +6,23 @@
   <title>Kiln</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <meta name="claude:search" content="Kiln is a dark, IDE-style workspace for game and 3D teams: a Monaco code editor with version history, team channels and direct messages, a shared AI assistant, extensions and a built-in Three.js 3D modeler, all running inside the page. Install it as a desktop app from Claude. Similar to a cloud IDE or collaborative code editor.">
-  <meta name="theme-color" content="#181818">
+  <meta name="theme-color" content="#141416">
   <script type="application/json" id="claude-artifacts-manifest">{"permissions": []}</script>
   <style>
-    #boot{position:fixed;inset:0;display:grid;place-content:center;gap:16px;justify-items:center;background:#1F1F1F;color:#9D9D9D;font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;z-index:9999}
-    #boot svg{width:96px;height:96px;color:rgba(255,255,255,.08)}
-    #boot .bar{width:160px;height:2px;background:#2B2B2B;overflow:hidden}
-    #boot .bar::after{content:"";display:block;width:35%;height:100%;background:#0078D4;animation:kb 1.1s ease-in-out infinite}
+    #boot{position:fixed;inset:0;display:grid;place-content:center;gap:16px;justify-items:center;background:#0B0B0C;color:#9B9A97;font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;z-index:9999}
+    #boot svg{width:96px;height:96px;color:#E86A2A}
+    #boot .bar{width:160px;height:2px;background:#1C1C1F;overflow:hidden}
+    #boot .bar::after{content:"";display:block;width:35%;height:100%;background:#E86A2A;animation:kb 1.1s ease-in-out infinite}
     #boot.failed .bar{display:none}
     @keyframes kb{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}
     @media (prefers-reduced-motion:reduce){#boot .bar::after{animation:none;width:100%}}
-    .kiln-install{position:fixed;right:12px;bottom:34px;z-index:9000;display:flex;align-items:center;gap:10px;width:min(450px,calc(100vw - 24px));padding:10px 10px 10px 12px;border-radius:6px;background:#202020;border:1px solid #3C3C3C;box-shadow:0 0 8px 2px rgba(0,0,0,.36);color:#CCCCCC;font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
+    .kiln-install{position:fixed;right:12px;bottom:34px;z-index:9000;display:flex;align-items:center;gap:10px;width:min(450px,calc(100vw - 24px));padding:10px 10px 10px 12px;border-radius:6px;background:#1C1C1F;border:1px solid rgba(255,255,255,.14);color:#ECEBE8;font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
     .kiln-install img{width:20px;height:20px;border-radius:4px}
-    .kiln-install button{font:inherit;border:0;border-radius:2px;min-height:26px;cursor:pointer}
-    .kiln-install .primary{margin-left:auto;padding:0 12px;background:#0078D4;color:#fff}
-    .kiln-install .primary:hover{background:#026EC1}
-    .kiln-install .x{width:26px;background:transparent;color:#CCCCCC;font-size:16px}
-    .kiln-install button:focus-visible{outline:1px solid #0078D4;outline-offset:1px}
+    .kiln-install button{font:inherit;border:0;border-radius:4px;min-height:26px;cursor:pointer}
+    .kiln-install .primary{margin-left:auto;padding:0 12px;background:#E86A2A;color:#0B0B0C}
+    .kiln-install .primary:hover{background:#F57E42}
+    .kiln-install .x{width:26px;background:transparent;color:#ECEBE8;font-size:16px}
+    .kiln-install button:focus-visible{outline:1px solid #E86A2A;outline-offset:1px}
   </style>
 </head>
 <body>

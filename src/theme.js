@@ -1,7 +1,7 @@
 // Kiln colour themes. The theme is a data-theme attribute on <html>; the CSS tokens live in style.css.
 export const THEMES = [
-  { id: 'dark-modern', label: 'Kiln Dark Modern' },
-  { id: 'dark-plus', label: 'Kiln Dark+ (classic)' },
+  { id: 'dark-modern', label: 'Kiln Dark' },
+  { id: 'dark-plus', label: 'Kiln Dark+' },
 ];
 const KEY = 'kiln.theme';
 const DEFAULT = THEMES[0].id;
@@ -17,6 +17,7 @@ export function setTheme(id) {
   const next = known(id) ? id : DEFAULT;
   try { globalThis.localStorage?.setItem(KEY, next); } catch { /* storage blocked: applies for this page only */ }
   if (typeof document !== 'undefined') document.documentElement.dataset.theme = next;
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('kiln-theme'));
   return next;
 }
 

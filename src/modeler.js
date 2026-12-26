@@ -12,8 +12,8 @@ import { KEYMAP, actionFor, isMacPlatform } from './modeler-keys.js';
 export { presets } from './modeler-model.js';
 export { KEYMAP } from './modeler-keys.js';
 
-const ACCENT = 0x0078D4; // --accent: selection outline
-const AXIS = { x: '#F14C4C', y: '#73C991', z: '#3794FF', active: '#CCA700' }; // VS Code-like gizmo colours
+const ACCENT = 0xE86A2A; // --accent: selection outline
+const AXIS = { x: '#F14C4C', y: '#73C991', z: '#3794FF', active: '#CCA700' }; // axis gizmo colours
 const LIVE_MS = 50;
 const TWEEN_MS = 240;
 const FOV = 50;
@@ -51,7 +51,7 @@ export function createModeler(host, {
   if (!host.hasAttribute('tabindex')) host.tabIndex = 0; // keys go to the host, so it must be focusable
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x1F1F1F); // --bg-app
+  scene.background = new THREE.Color(0x0B0B0C); // --bg-app
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 

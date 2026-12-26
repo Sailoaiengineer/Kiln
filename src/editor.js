@@ -6,6 +6,7 @@ import CssWorker from 'monaco-editor/languages/features/css/css.worker?worker';
 import HtmlWorker from 'monaco-editor/languages/features/html/html.worker?worker';
 import { filesMap } from './sync/files.js';
 import { bindEditor } from './sync/monaco-binding.js';
+import { getTheme } from './theme.js';
 import { toMonacoMarkers } from './run/diagnostics.js';
 import { languageForPath, registerLanguages } from './languages/registry.js';
 import { registerFormatters } from './run/format.js';
@@ -30,49 +31,63 @@ tsd?.setCompilerOptions({ jsx: 2 });
 let projectId = null; // set by attachProject; Format Document posts to this project
 registerFormatters(monaco, () => projectId);
 
-// VS Code Dark Modern colours on the vs-dark base; token colours follow Dark+.
+// Kiln editor themes: obsidian canvas, ember cursor and selection. Syntax colours stay readable.
 const EDITOR_FONT = "Menlo, Monaco, Consolas, 'Droid Sans Mono', 'Courier New', monospace";
+const SYNTAX_RULES = [
+  { token: '', foreground: 'ECEBE8' },
+  { token: 'comment', foreground: '6A9955' },
+  { token: 'keyword', foreground: '569CD6' },
+  { token: 'keyword.control', foreground: 'C586C0' },
+  { token: 'string', foreground: 'CE9178' },
+  { token: 'number', foreground: 'B5CEA8' },
+  { token: 'type', foreground: '4EC9B0' },
+  { token: 'type.identifier', foreground: '4EC9B0' },
+  { token: 'identifier', foreground: '9CDCFE' },
+  { token: 'function', foreground: 'DCDCAA' },
+  { token: 'variable', foreground: '9CDCFE' },
+  { token: 'delimiter', foreground: 'D4D4D4' },
+  { token: 'tag', foreground: '569CD6' },
+  { token: 'attribute.name', foreground: '9CDCFE' },
+];
+const kilnEditorColors = (bg, elev, line) => ({
+  'editor.background': bg,
+  'editor.foreground': '#ECEBE8',
+  'editorLineNumber.foreground': '#686765',
+  'editorLineNumber.activeForeground': '#ECEBE8',
+  'editor.lineHighlightBackground': line,
+  'editor.lineHighlightBorder': line,
+  'editor.selectionBackground': '#E86A2A47',
+  'editor.inactiveSelectionBackground': '#262529',
+  'editorCursor.foreground': '#E86A2A',
+  'editorIndentGuide.background1': '#2A2A2D',
+  'editorIndentGuide.activeBackground1': '#686765',
+  'editorWidget.background': elev,
+  'editorWidget.border': '#FFFFFF24',
+  'editorGutter.background': bg,
+  'editorOverviewRuler.border': '#00000000',
+  'minimap.background': bg,
+  'scrollbarSlider.background': '#FFFFFF29',
+  'scrollbarSlider.hoverBackground': '#FFFFFF3D',
+  'scrollbarSlider.activeBackground': '#FFFFFF52',
+  'editorSuggestWidget.selectedBackground': '#262529',
+  'editorHoverWidget.background': elev,
+  'editorHoverWidget.border': '#FFFFFF24',
+  'focusBorder': '#E86A2A',
+});
 
 monaco.editor.defineTheme('kiln-dark', {
-  base: 'vs-dark', inherit: true,
-  rules: [
-    { token: '', foreground: 'CCCCCC' },
-    { token: 'comment', foreground: '6A9955' },
-    { token: 'keyword', foreground: '569CD6' },
-    { token: 'keyword.control', foreground: 'C586C0' },
-    { token: 'string', foreground: 'CE9178' },
-    { token: 'number', foreground: 'B5CEA8' },
-    { token: 'type', foreground: '4EC9B0' },
-    { token: 'type.identifier', foreground: '4EC9B0' },
-    { token: 'identifier', foreground: '9CDCFE' },
-    { token: 'function', foreground: 'DCDCAA' },
-    { token: 'variable', foreground: '9CDCFE' },
-    { token: 'delimiter', foreground: 'D4D4D4' },
-    { token: 'tag', foreground: '569CD6' },
-    { token: 'attribute.name', foreground: '9CDCFE' },
-  ],
-  colors: {
-    'editor.background': '#1F1F1F',
-    'editor.foreground': '#CCCCCC',
-    'editorLineNumber.foreground': '#6E7681',
-    'editorLineNumber.activeForeground': '#CCCCCC',
-    'editor.lineHighlightBackground': '#282828',
-    'editor.lineHighlightBorder': '#282828',
-    'editor.selectionBackground': '#264F78',
-    'editor.inactiveSelectionBackground': '#3A3D41',
-    'editorCursor.foreground': '#AEAFAD',
-    'editorIndentGuide.background1': '#404040',
-    'editorIndentGuide.activeBackground1': '#707070',
-    'editorWidget.background': '#202020',
-    'editorWidget.border': '#454545',
-    'editorGutter.background': '#1F1F1F',
-    'editorOverviewRuler.border': '#00000000',
-    'minimap.background': '#1F1F1F',
-    'scrollbarSlider.background': '#79797966',
-    'scrollbarSlider.hoverBackground': '#646464B3',
-    'scrollbarSlider.activeBackground': '#BFBFBF66',
-  },
+  base: 'vs-dark', inherit: true, rules: SYNTAX_RULES,
+  colors: kilnEditorColors('#0B0B0C', '#1C1C1F', '#141416'),
 });
+monaco.editor.defineTheme('kiln-dark-plus', {
+  base: 'vs-dark', inherit: true, rules: SYNTAX_RULES,
+  colors: kilnEditorColors('#101012', '#222226', '#18181B'),
+});
+
+export const monacoTheme = () => (getTheme() === 'dark-plus' ? 'kiln-dark-plus' : 'kiln-dark');
+export function applyEditorTheme() { monaco.editor.setTheme(monacoTheme()); }
+if (typeof window !== 'undefined') window.addEventListener('kiln-theme', applyEditorTheme);
+applyEditorTheme();
 
 registerLanguages(monaco);
 export const langOf = (p) => languageForPath(p).id;
@@ -92,7 +107,7 @@ export function mountEditor(el) {
   binding?.destroy(); binding = null; current = null;
   editor?.dispose();
   editor = monaco.editor.create(el, {
-    model: null, theme: 'kiln-dark',
+    model: null, theme: monacoTheme(),
     fontFamily: EDITOR_FONT, fontSize: 14, lineHeight: 19,
     fontLigatures: true, minimap: { enabled: false }, automaticLayout: true,
     scrollBeyondLastLine: false, renderLineHighlight: 'line', padding: { top: 8 },
@@ -321,7 +336,7 @@ export function diffEditor(el, a, b, lang) {
   dOrig ??= monaco.editor.createModel('', lang, monaco.Uri.parse('file:///__diff/original.tsx'));
   dMod ??= monaco.editor.createModel('', lang, monaco.Uri.parse('file:///__diff/modified.tsx'));
   for (const [m, v] of [[dOrig, a], [dMod, b]]) { monaco.editor.setModelLanguage(m, lang); m.setValue(v); }
-  lastDiff = monaco.editor.createDiffEditor(el, { theme: 'kiln-dark', readOnly: true, renderSideBySide: false, automaticLayout: true, minimap: { enabled: false }, fontFamily: EDITOR_FONT, fontSize: 14, lineHeight: 19, scrollBeyondLastLine: false });
+  lastDiff = monaco.editor.createDiffEditor(el, { theme: monacoTheme(), readOnly: true, renderSideBySide: false, automaticLayout: true, minimap: { enabled: false }, fontFamily: EDITOR_FONT, fontSize: 14, lineHeight: 19, scrollBeyondLastLine: false });
   lastDiff.setModel({ original: dOrig, modified: dMod });
   return lastDiff;
 }
