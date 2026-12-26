@@ -1,7 +1,7 @@
 // Quick Input, like VS Code: Go to File (Ctrl+P), Show All Commands (Ctrl+Shift+P, F1) and pick lists.
 // It mounts in #layer, so Esc and the layer's focus return work the same as the other overlays.
 import { icon } from '../icons.js';
-import { listCommands, runCommand, keyLabel, registerCommands } from './commands.js';
+import { listCommands, runCommand, keyLabel, registerCommands, primaryKeys } from './commands.js';
 import { parseInput, rankItems, commandLabel, splitPath, pushRecent } from './palette-model.js';
 import { THEMES, getTheme, setTheme } from '../theme.js';
 
@@ -25,18 +25,21 @@ const hl = (text, positions = [], offset = 0) => {
   const hit = new Set(positions.map((p) => p - offset));
   return [...String(text)].map((ch, i) => (hit.has(i) ? `<b class="qi-hl">${esc(ch)}</b>` : esc(ch))).join('');
 };
-// Key caps: 'Ctrl+Shift+P' becomes three caps.
+// Key caps: 'Ctrl+Shift+P' becomes three caps; 'Ctrl+K Ctrl+S' is two chords.
 const keyCaps = (keys) => {
   const label = keyLabel(keys, isMac);
   if (!label) return '';
-  const caps = isMac ? [label] : label.split('+');
-  return `<span class="qi-keys" aria-hidden="true">${caps.map((k) => `<kbd class="kbd">${esc(k)}</kbd>`).join('')}</span>`;
+  const caps = label.split(/\s+/).flatMap((chord, i) => {
+    const parts = isMac ? [chord] : chord.split('+');
+    return i ? [' ', ...parts] : parts;
+  }).filter((k) => k !== '');
+  return `<span class="qi-keys" aria-hidden="true">${caps.map((k) => k === ' ' ? ' ' : `<kbd class="kbd">${esc(k)}</kbd>`).join('')}</span>`;
 };
 
 // Rows are { label, positions, desc, descPositions, keys, iconHtml, id, run }.
 function commandRows(query) {
   const all = [
-    ...listCommands().filter((c) => !/\.f1$/.test(c.id)).map((c) => ({ kind: 'command', id: c.id, label: commandLabel(c), keys: c.keys, run: () => runCommand(c.id) })),
+    ...listCommands().filter((c) => !/\.f1$/.test(c.id)).map((c) => ({ kind: 'command', id: c.id, label: commandLabel(c), keys: primaryKeys(c), run: () => runCommand(c.id) })),
     ...deps.ext.list().map((c) => ({ kind: 'command', id: 'ext:' + c.id, label: c.label, keys: '', run: () => deps.ext.run(c.id) })),
   ];
   return rankItems(all, query, { key: (c) => c.label, idOf: (c) => c.id, recent }).map(({ item, positions }) => ({ ...item, positions }));
@@ -146,7 +149,7 @@ export function registerPaletteCommands() {
     { id: 'workbench.action.showCommands', title: 'Show All Commands', keys: 'Ctrl+Shift+P', run: () => openPalette('>') },
     { id: 'workbench.action.showCommands.f1', title: 'Show All Commands (F1)', keys: 'F1', run: () => openPalette('>') },
     {
-      id: 'workbench.action.selectTheme', title: 'Color Theme', category: 'Preferences', run: () => {
+      id: 'workbench.action.selectTheme', title: 'Color Theme', category: 'Preferences', keys: 'Ctrl+K Ctrl+T', run: () => {
         const cur = getTheme();
         quickPick({ placeholder: 'Select Color Theme', items: THEMES.map((t) => ({ label: t.label, desc: t.id === cur ? 'Current' : '', run: () => setTheme(t.id) })) });
       },

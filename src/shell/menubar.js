@@ -1,5 +1,5 @@
 // VS Code-style menu bar. Every item names a registered command, so a menu entry is greyed out until its feature registers it.
-import { getCommand, runCommand, keyLabel } from './commands.js';
+import { getCommand, runCommand, keyLabel, primaryKeys } from './commands.js';
 import { IS_MAC } from './keybindings.js';
 
 const SEP = '-';
@@ -8,8 +8,10 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 export const MENUS = [
   { label: 'File', items: [
     { cmd: 'workbench.action.files.newFile', label: 'New Untitled File' },
+    { cmd: 'workbench.action.files.newFolder', label: 'New Folder' },
     { cmd: 'workbench.action.files.openFile', label: 'Open File...' },
     { cmd: 'workbench.action.files.openFolder', label: 'Open Folder...' },
+    { cmd: 'workbench.action.reopenClosedEditor', label: 'Reopen Closed Editor' },
     SEP,
     { cmd: 'workbench.action.files.save', label: 'Save' },
     { cmd: 'workbench.action.files.saveAs', label: 'Save As...' },
@@ -74,10 +76,18 @@ export const MENUS = [
       { cmd: 'workbench.action.togglePanel', label: 'Panel' },
     ] },
     { cmd: 'workbench.action.terminal.toggleTerminal', label: 'Terminal' },
+    { cmd: 'workbench.action.output.toggleOutput', label: 'Output' },
+    { cmd: 'workbench.view.debug', label: 'Run and Debug' },
     { cmd: 'workbench.actions.view.problems', label: 'Problems' },
   ] },
   { label: 'Go', items: [
     { cmd: 'workbench.action.quickOpen', label: 'Go to File...' },
+    SEP,
+    { cmd: 'workbench.action.gotoLine', label: 'Go to Line/Column...' },
+    { cmd: 'workbench.action.gotoSymbol', label: 'Go to Symbol in Editor...' },
+    SEP,
+    { cmd: 'workbench.action.navigateBack', label: 'Back' },
+    { cmd: 'workbench.action.navigateForward', label: 'Forward' },
     SEP,
     { cmd: 'workbench.action.nextEditor', label: 'Next Editor' },
     { cmd: 'workbench.action.previousEditor', label: 'Previous Editor' },
@@ -102,7 +112,7 @@ export const MENUS = [
 export function itemState(item, { isMac = IS_MAC, get = getCommand } = {}) {
   const c = item.cmd ? get(item.cmd) : null;
   const enabled = item.sub ? true : !!c && (!c.when || c.when());
-  return { label: item.label ?? c?.title ?? item.cmd, hint: c?.keys ? keyLabel(c.keys, isMac) : (item.hint ?? ''), enabled, sub: item.sub ?? null };
+  return { label: item.label ?? c?.title ?? item.cmd, hint: primaryKeys(c) ? keyLabel(primaryKeys(c), isMac) : (item.hint ?? ''), enabled, sub: item.sub ?? null };
 }
 
 // Mounts the bar into `host` and wires the dropdowns. Called again after each shell re-render; the previous wiring is dropped.

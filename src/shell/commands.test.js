@@ -16,7 +16,13 @@ test('key matching and labels', () => {
   assert.ok(matchesKeys('Ctrl+Shift+P', e({ ctrlKey: true, shiftKey: true, key: 'P', code: 'KeyP' })));
   assert.ok(!matchesKeys('Ctrl+P', e({ ctrlKey: true, shiftKey: true, key: 'P' })));
   assert.ok(matchesKeys('Ctrl+`', e({ ctrlKey: true, key: 'Dead', code: 'Backquote' })));
+  assert.ok(matchesKeys('Ctrl+Alt+-', e({ ctrlKey: true, altKey: true, key: '-', code: 'Minus' })));
+  assert.ok(matchesKeys('Ctrl+Shift+-', e({ ctrlKey: true, shiftKey: true, key: '_', code: 'Minus' })));
   assert.ok(matchesKeys('Ctrl+B', e({ metaKey: true, key: 'b' }), true));
   assert.equal(keyLabel('Ctrl+Shift+P', true), '⌘⇧P');
   assert.equal(keyLabel('Ctrl+B'), 'Ctrl+B');
+  assert.ok(matchesKeys('Ctrl+K Ctrl+S', e({ ctrlKey: true, key: 'k', code: 'KeyK' })));
+  assert.ok(!matchesKeys('Ctrl+K Ctrl+S', e({ ctrlKey: true, key: 's', code: 'KeyS' })));
+  assert.equal(keyLabel('Ctrl+K Ctrl+S', true), '⌘K ⌘S');
+  assert.equal(keyLabel('Ctrl+K Ctrl+S'), 'Ctrl+K Ctrl+S');
 });

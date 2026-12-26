@@ -574,6 +574,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     refresh,
     debugHost: dbgHost, // the Debug Console tab; the preview mounts its console here
     toggleTerminal() { if (!panel.hidden && view === 'terminal') toggle(false); else show('terminal'); },
+    toggleOutput() { if (!panel.hidden && view === 'output') toggle(false); else show('output'); },
     dispose() {
       offs.forEach((off) => off());
       mainRo.disconnect();
