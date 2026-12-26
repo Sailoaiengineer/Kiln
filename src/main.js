@@ -38,6 +38,7 @@ import { getTheme, setTheme, THEMES } from './theme.js';
 import { PERSONAL_MSG, projectLabel, sortProjects, pickStartProject } from './solo.js';
 import { createNavHistory } from './shell/nav-history.js';
 import { createClosedEditors } from './shell/closed-editors.js';
+import { nextUntitledPath, folderExists, parentDirs } from './shell/new-folder.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -218,7 +219,7 @@ function renderTree() {
   walk(tree(), 0);
   const body = rows.join('') || `<div class="empty" style="padding:24px 12px"><span class="caption">${P ? 'No files yet' : 'Open a project'}</span></div>`;
   const editorActs = S.openTabs.length ? `<button class="icon-btn" data-act="close-all" aria-label="Close All Editors" title="Close All Editors">${icon('x', 16)}</button>` : '';
-  const treeActs = `<button class="icon-btn" data-act="new-file" aria-label="New File" title="New File">${icon('file-plus', 16)}</button><button class="icon-btn" data-act="collapse" aria-label="Collapse Folders in Explorer" title="Collapse Folders in Explorer">${icon('copy-minus', 16)}</button>`;
+  const treeActs = `<button class="icon-btn" data-act="new-file" aria-label="New File" title="New File">${icon('file-plus', 16)}</button><button class="icon-btn" data-act="new-folder" aria-label="New Folder" title="New Folder">${icon('folder-plus', 16)}</button><button class="icon-btn" data-act="collapse" aria-label="Collapse Folders in Explorer" title="Collapse Folders in Explorer">${icon('copy-minus', 16)}</button>`;
   host.innerHTML = sec('editors', 'Open Editors', editorActs) + (expOpen.editors ? editors : '') + sec('tree', projectName() ?? 'Project', treeActs) + (expOpen.tree ? body : '');
 }
 
@@ -351,13 +352,26 @@ function cycleEditor(d) {
 // ---------- Untitled files, Save As, Open File / Folder (VS Code behaviour) ----------
 // New File makes "Untitled-N" at once, with no name prompt; Save (Ctrl+S) asks for the name, like VS Code.
 const UNTITLED = /(^|\/)Untitled-\d+$/;
-function newUntitled() {
+function newUntitled(dir = '') {
   if (!P) return;
   if (!canEdit()) return toast('Viewers can’t create files', 'info');
-  const files = filesMap(P.proj.doc);
-  let n = 1; while (files.has(`Untitled-${n}`)) n++;
-  createFile(P.proj.doc, `Untitled-${n}`, '');
-  openFile(`Untitled-${n}`);
+  const path = nextUntitledPath(new Set(filesMap(P.proj.doc).keys()), dir);
+  createFile(P.proj.doc, path, '');
+  for (const d of parentDirs(path)) S.openDirs.add(d);
+  openFile(path);
+}
+// Kiln folders are path prefixes, so New Folder creates the folder by adding an Untitled file inside it.
+function newFolder() {
+  if (!P) return;
+  if (!canEdit()) return toast('Viewers can’t create folders', 'info');
+  promptDialog('New Folder', 'Folder name', '', 'Create', (name) => {
+    const folder = String(name || '').replace(/\/+$/, '');
+    checkPath(folder);
+    const files = new Set(filesMap(P.proj.doc).keys());
+    if (folderExists(files, folder)) throw new Error('That folder or file already exists');
+    newUntitled(folder);
+    toast(`${folder} created. Kiln shows a folder when it contains a file.`);
+  });
 }
 function saveAs(path = S.active) {
   if (!P || !path) return;
@@ -373,7 +387,7 @@ function saveAs(path = S.active) {
 function saveFile() {
   if (!S.active) return;
   if (UNTITLED.test(S.active)) return saveAs();
-  toast('Saved. Kiln saves as you type.', 'info');
+  toast('All changes are saved as you type.', 'info');
 }
 // Imports a copy of picked files or a whole folder from this PC into the open project (text files only, no .git or node_modules).
 function pickFromPc(folder) {
@@ -474,7 +488,7 @@ registerCommands([
   { id: 'workbench.action.terminal.toggleTerminal', title: 'Terminal: Toggle Terminal', category: 'Terminal', keys: 'Ctrl+`', when: () => !!P, run: () => ensureRunPanel().toggleTerminal() },
   { id: 'workbench.action.terminal.new', title: 'Terminal: Create New Terminal', category: 'Terminal', keys: 'Ctrl+Shift+`', when: () => !!P, run: () => ensureRunPanel().newTerminal() },
   { id: 'workbench.actions.view.problems', title: 'View: Show Problems', category: 'View', keys: 'Ctrl+Shift+M', when: () => !!P, run: () => ensureRunPanel().show('problems') },
-  { id: 'workbench.view.debug', title: 'View: Show Run and Debug', category: 'View', keys: 'Ctrl+Shift+D', when: () => !!P, run: () => ensureRunPanel().show('debug') },
+  { id: 'workbench.view.debug', title: 'View: Show Run and Debug', category: 'View', keys: 'Ctrl+Shift+D', when: () => !!P, run: () => openPreview() },
   { id: 'workbench.action.output.toggleOutput', title: 'View: Toggle Output', category: 'View', keys: 'Ctrl+Shift+U', when: () => !!P, run: () => ensureRunPanel().toggleOutput() },
   { id: 'kiln.run', title: 'Run: Start Running', category: 'Run', keys: 'F5', when: () => !!P, run: () => A['run-file']() },
   { id: 'kiln.preview.open', title: 'Kiln: Open Preview', category: 'Kiln', when: () => !!P, run: () => openPreview() },
@@ -1190,10 +1204,11 @@ const A = {
   dir: (b) => { const p = b.dataset.path; S.openDirs.has(p) ? S.openDirs.delete(p) : S.openDirs.add(p); renderTree(); },
   collapse: () => { closeLayer(); S.openDirs.clear(); renderTree(); },
   'exp-sec': (b) => { expOpen[b.dataset.v] = !expOpen[b.dataset.v]; renderTree(); },
-  'explorer-more': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="new-file">${icon('file-plus', 15)} New File</button><button role="menuitem" data-act="collapse">${icon('copy-minus', 15)} Collapse Folders in Explorer</button></div>`, 'right'),
+  'explorer-more': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="new-file">${icon('file-plus', 15)} New File</button><button role="menuitem" data-act="new-folder">${icon('folder-plus', 15)} New Folder</button><button role="menuitem" data-act="collapse">${icon('copy-minus', 15)} Collapse Folders in Explorer</button></div>`, 'right'),
   'editor-more': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="close-all">${icon('x', 15)} Close All Editors</button></div>`, 'right'),
   'close-all': () => { closeLayer(); closeAllTabs(); },
   'new-file': () => newUntitled(),
+  'new-folder': () => newFolder(),
   'file-menu': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="file-history" data-path="${esc(b.dataset.path)}">${icon('history', 15)} File history</button><button role="menuitem" data-act="file-rename" data-path="${esc(b.dataset.path)}">${icon('pencil', 15)} Rename</button><button role="menuitem" data-act="file-delete" data-path="${esc(b.dataset.path)}">${icon('trash-2', 15)} Delete</button></div>`),
   'file-rename': (b) => { const from = b.dataset.path; closeLayer(); promptDialog('Rename file', 'New path', from, 'Rename', (to) => { if (to === from) return; checkPath(to); if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists'); renameFile(P.proj.doc, from, to); }); },
   'history-open': () => { if (P) ensureHistory().open(S.active); },
@@ -1297,7 +1312,8 @@ function signOutLocal() {
 
 // Explorer and editor commands for the shared registry (menus, keys, palette). VS Code ids and default keys.
 registerCommands([
-  { id: 'workbench.action.files.newFile', title: 'New Untitled File', category: 'File', keys: 'Ctrl+N', altKeys: ['Ctrl+Alt+N'], when: () => !!P, run: newUntitled },
+  { id: 'workbench.action.files.newFile', title: 'New Untitled File', category: 'File', keys: 'Ctrl+N', altKeys: ['Ctrl+Alt+N'], when: () => !!P, run: () => newUntitled() },
+  { id: 'workbench.action.files.newFolder', title: 'New Folder', category: 'File', when: () => !!P, run: newFolder },
   { id: 'workbench.action.files.openFile', title: 'Open File...', category: 'File', keys: 'Ctrl+O', when: () => !!P, run: () => pickFromPc(false) },
   { id: 'workbench.action.reopenClosedEditor', title: 'Reopen Closed Editor', category: 'View', keys: 'Ctrl+Shift+T', when: () => !!P, run: reopenClosedEditor },
   { id: 'workbench.action.gotoLine', title: 'Go to Line/Column...', category: 'Go', keys: 'Ctrl+G', when: () => !!P, run: () => runEditorAction('editor.action.gotoLine') },
