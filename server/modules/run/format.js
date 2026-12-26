@@ -2,7 +2,7 @@
 // files: the text goes in on stdin and the formatted text comes back on stdout, so nothing is written where code can read it.
 // Formatting does not write the project, so any member may use it.
 import { extname } from 'node:path';
-import { requireRole } from '../../lib/access.js';
+import { requireRole, refuseUnisolatedHostCode } from '../../lib/access.js';
 import { HttpError, str } from '../../lib/http.js';
 import { LANGUAGES } from './languages.js';
 
@@ -47,6 +47,7 @@ export function checkFormatRequest(body) {
 export function initFormat(ctx, sandbox, limits) {
   ctx.router.post('/api/projects/:id/format', async ({ params, body, user }) => {
     requireRole(ctx.db, params.id, user.id);
+    refuseUnisolatedHostCode(ctx, user.id);
     const { formatter, text } = checkFormatRequest(body);
     const status = await sandbox.imageStatus?.();
     if (status && (status.daemonError || !status.present.has(formatter.image))) {

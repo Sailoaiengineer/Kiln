@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HttpError, str } from '../../lib/http.js';
-import { requireRole, newId } from '../../lib/access.js';
+import { requireRole, newId, refuseUnisolatedHostCode } from '../../lib/access.js';
 import { LANGUAGES, detectLanguage, planRun, availability } from './languages.js';
 import { parseDiagnostics } from './diagnostics.js';
 import { createSandbox, blockedAncestor, missingImages } from './sandbox.js';
@@ -36,17 +36,9 @@ function parseArgs(v) {
 }
 
 // listener: { output(runId, stream, data), exit(runId, result) }. Returns { runId, language, handle }.
-// Desktop local mode (and any other process-sandbox host that sets soloHostRuns) has no filesystem or
-// network isolation. The owner may still run their own code; a member's run would execute as the host user.
-function refuseUnisolatedMemberRun(ctx, projectId, userId) {
-  if (ctx.config.sandbox === 'docker' || !ctx.config.soloHostRuns) return;
-  const ownerId = ctx.db.prepare('SELECT owner_id FROM projects WHERE id = ?').get(projectId)?.owner_id;
-  if (ownerId !== userId) throw new HttpError(403, 'This computer runs project code without isolation, so only the project owner can run programs here.');
-}
-
 async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, args, listener }) {
   requireRole(ctx.db, projectId, user.id, 'Editor');
-  refuseUnisolatedMemberRun(ctx, projectId, user.id);
+  refuseUnisolatedHostCode(ctx, user.id);
   const files = await ctx.services.sync.getProjectFiles(projectId);
   if (!files.has(entry)) throw new HttpError(400, `No such file: ${entry}`);
   const language = detectLanguage(entry, files);

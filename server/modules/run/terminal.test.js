@@ -232,6 +232,25 @@ test('soloHostRuns refuses sharing a terminal when the process sandbox has no is
   } finally { await t.close(); }
 });
 
+test('soloHostRuns refuses a terminal for a second local account, even in a project it owns', async () => {
+  const t = await boot({ soloHostRuns: true });
+  try {
+    const host = makeUser(t.ctx.db, 'Host');
+    const hostProject = makeProject(t.ctx.db, host.user.id, 'host-term');
+    const other = makeUser(t.ctx.db, 'Other');
+    const otherProject = makeProject(t.ctx.db, other.user.id, 'theirs');
+    t.ctx.services.sync = { getProjectFiles: async () => new Map(Object.entries(FILES)) };
+    const hostWs = connect(t.port, host.token); await hostWs.opened;
+    const otherWs = connect(t.port, other.token); await otherWs.opened;
+    const opened = await hostWs.request({ t: 'term.open', projectId: hostProject, cols: 80, rows: 24 });
+    assert.equal(opened.t, 'term.open.ok');
+    const denied = await otherWs.request({ t: 'term.open', projectId: otherProject, cols: 80, rows: 24 });
+    assert.equal(denied.status, 403);
+    assert.match(denied.error, /this computer's account/);
+    hostWs.close(); otherWs.close();
+  } finally { await t.close(); }
+});
+
 test('owner shares a terminal: members get term.shared and list it; strangers get 404', async () => {
   const { t, projectId, o, termId, share, owner, viewer, stranger } = await sharing();
   try {

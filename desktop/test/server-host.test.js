@@ -184,6 +184,11 @@ test('local process mode lets the owner run code and refuses a member run and te
     assert.equal(term.t, 'term.open.ok');
     const shared = await request(ownerWs, { t: 'term.share', termId: term.termId, mode: 'view' });
     assert.equal(shared.status, 403);
+    const memberPersonal = (await api('POST', '/api/projects/personal', member.token)).data;
+    const memberOwnRun = await request(memberWs, { t: 'run.start', projectId: memberPersonal.id, entry: 'main.py' });
+    assert.equal(memberOwnRun.status, 403);
+    const memberTerm = await request(memberWs, { t: 'term.open', projectId: memberPersonal.id, cols: 80, rows: 24 });
+    assert.equal(memberTerm.status, 403);
     ownerWs.close(); memberWs.close();
   } finally {
     await server.close();

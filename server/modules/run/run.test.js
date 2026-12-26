@@ -127,8 +127,28 @@ test('soloHostRuns: the owner can still run, a member cannot, when the process s
     assert.equal(exit.code, 0);
     const denied = await editorWs.request({ t: 'run.start', projectId, entry: 'main.py' });
     assert.equal(denied.status, 403);
-    assert.match(denied.error, /only the project owner/);
+    assert.match(denied.error, /this computer's account/);
     ownerWs.close(); editorWs.close();
+  } finally { await t.close(); }
+});
+
+test('soloHostRuns: a second local account cannot run code in a project it owns', async () => {
+  const t = await boot({ soloHostRuns: true });
+  try {
+    const host = makeUser(t.ctx.db, 'Host');
+    const hostProject = makeProject(t.ctx.db, host.user.id, 'host-app');
+    const other = makeUser(t.ctx.db, 'Other');
+    const otherProject = makeProject(t.ctx.db, other.user.id, 'theirs');
+    t.ctx.services.sync = { getProjectFiles: async () => new Map([['main.py', 'print("hello kiln")\n']]) };
+    const hostWs = wsClient(t.port, host.token); await hostWs.opened;
+    const otherWs = wsClient(t.port, other.token); await otherWs.opened;
+    const started = await hostWs.request({ t: 'run.start', projectId: hostProject, entry: 'main.py' });
+    assert.equal(started.t, 'run.start.ok');
+    await hostWs.next((m) => m.t === 'run.exit' && m.runId === started.runId, 15000);
+    const denied = await otherWs.request({ t: 'run.start', projectId: otherProject, entry: 'main.py' });
+    assert.equal(denied.status, 403);
+    assert.match(denied.error, /this computer's account/);
+    hostWs.close(); otherWs.close();
   } finally { await t.close(); }
 });
 

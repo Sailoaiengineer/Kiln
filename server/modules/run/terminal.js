@@ -3,7 +3,7 @@
 // Never a host shell. Sharing: the owner sets mode off | view | type; project members attach as watchers (read-only, or
 // typing in type mode for Editors and above, checked on every input). Only the owner resizes, shares or closes.
 import { HttpError, str } from '../../lib/http.js';
-import { requireRole, newId, rank, roleIn } from '../../lib/access.js';
+import { requireRole, newId, rank, roleIn, refuseUnisolatedHostCode } from '../../lib/access.js';
 
 const MAX_TERMS = 2;
 const MAX_HISTORY = 50;
@@ -195,6 +195,7 @@ export function initTerminal(ctx, runner) {
     const projectId = str(msg.projectId, 'projectId', { max: 100 });
     const user = client.user;
     requireRole(ctx.db, projectId, user.id, 'Editor');
+    refuseUnisolatedHostCode(ctx, user.id);
     const cols = size(msg.cols), rows = size(msg.rows);
     if ([...terms.values()].filter((t) => t.userId === user.id).length >= MAX_TERMS) throw new HttpError(429, `At most ${MAX_TERMS} terminals per user`);
     const term = { termId: newId('t_'), userId: user.id, user, projectId, client, title: docker ? 'Shell' : 'Kiln shell', mode: 'off', watchers: new Map(), scrollback: '', line: '', history: [], hist: 0, pending: '', run: null, shell: null, exited: false, chain: Promise.resolve(), ended: null };
