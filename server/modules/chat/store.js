@@ -70,6 +70,7 @@ export const migrations = [{
 const SLUG = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 const TOPIC_MAX = 250;
 const GENERAL = 'general'; // the default public channel: everyone joins it and nobody can leave it
+const PERSONAL_CHAT = 'Create a project to talk with your team.';
 const BODY_MAX = 8000;
 const LANG_MAX = 40;
 const SEND_WINDOW_MS = 10_000; // per user: a burst of 30 messages, then one message per 333 ms
@@ -106,6 +107,13 @@ const checkBody = (v) => {
 
 export function createChatStore(db) {
   const sends = createLimiter({ windowMs: SEND_WINDOW_MS, max: SEND_MAX });
+  // Store tests migrate core + chat only, so the personal column may be absent. Full apps always have it.
+  const hasPersonal = db.prepare(`PRAGMA table_info(projects)`).all().some((c) => c.name === 'personal');
+  const refusePersonal = (projectId) => {
+    if (hasPersonal && db.prepare('SELECT personal FROM projects WHERE id = ?').get(projectId)?.personal) {
+      throw new HttpError(403, PERSONAL_CHAT);
+    }
+  };
   // Statements on the post and mention paths are prepared once: a post must cost the same in a 5- and a 50-member project.
   const stmt = {
     channelRow: db.prepare('SELECT * FROM channels WHERE id = ?'),
@@ -199,6 +207,7 @@ export function createChatStore(db) {
 
   const createChannel = ({ projectId, name, topic = '', isPrivate = false, createdBy, memberIds = [] }) => {
     requireRole(db, projectId, createdBy, 'Editor');
+    refusePersonal(projectId);
     checkName(name);
     checkText(topic, 'topic', TOPIC_MAX);
     if (!isPrivate && db.prepare('SELECT 1 FROM channels WHERE project_id = ? AND name = ?').get(projectId, name)) throw new HttpError(400, `#${name} is not available`);
@@ -235,6 +244,7 @@ export function createChatStore(db) {
   // The channels the user has joined (private channels they are in, public ones they joined).
   const listChannels = (projectId, userId) => {
     requireRole(db, projectId, userId, 'Viewer');
+    refusePersonal(projectId);
     ensureGeneral(projectId, userId);
     return selectChannels(`${ACCESS} AND c.kind = 'channel' AND c.project_id = ? AND ${JOINED}`, [...access(userId), projectId, userId], userId);
   };
@@ -242,6 +252,7 @@ export function createChatStore(db) {
   // Public channels in the project the user has not joined. Private channels never appear here.
   const browseChannels = (projectId, userId) => {
     requireRole(db, projectId, userId, 'Viewer');
+    refusePersonal(projectId);
     ensureGeneral(projectId, userId);
     return selectChannels(`${ACCESS} AND c.kind = 'channel' AND c.project_id = ? AND c.is_private = 0 AND NOT ${JOINED}`, [...access(userId), projectId, userId], userId)
       .map(({ unread, ...channel }) => channel);

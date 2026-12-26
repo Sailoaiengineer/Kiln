@@ -1,47 +1,21 @@
 # Kiln
 
-Kiln is a code editor that looks and works like VS Code. On its own it is plain: Explorer, Search, Source Control, terminal, run. Once you create a project you can invite members (live cursors) and share your AI API key with them under per-member caps. (The chat, built-in extensions and 3D modeler UI were removed from the app in the plain-VS-Code edition; some server endpoints for them remain.)
+Kiln is a code editor that looks and works like VS Code. On its own it is plain: Explorer, Search, Source Control, terminal, run, live preview, and version history. Once you create a project you can invite members; everyone in that project sees live cursors and edits. The automatic Personal workspace stays private: it cannot be shared, and it has no project chat.
 
-**This is v4:** complete team channels, shared two-way terminals, automatic version history and rollback, email verification and password reset, Google Gemini, Mistral and Ollama AI providers, and preview console debugging — built on top of the v3 GitHub sync, desktop app, 50-member scaling, shared AI edits and 3D modeler.
-
-![Code, run output and the chat panel](docs/run.png)
-![3D modeler beside the code, synced live between two browsers](docs/modeler.png)
-![Channels and threads](docs/chat.png)
-![Live preview of the project's index.html](docs/preview.png)
-![Source control: connect GitHub with a fine-grained token](docs/scm.png)
-![Shared AI with file context and edit proposals](docs/ai.png)
+This is the plain VS Code edition. The activity bar is Explorer, Search, and Source Control, plus Projects after you have a real project. Team channel UI, the Kiln AI panel, the 3D modeler entry points, and the built-in extensions were removed from the app. Some of those server APIs are still mounted.
 
 ## What works
 
 - **Accounts:** email and password sign-up with email verification and password reset. One-click GitHub and Google sign-in once you add your own OAuth keys (see [docs/SIGN-IN-SETUP.md](docs/SIGN-IN-SETUP.md)); the desktop app signs in through your normal browser.
-- **Projects and roles:** Owner, Admin, Editor and Viewer. Invite links carry a role. Viewers can read but not edit.
-- **Live co-editing:** files sync through Yjs, so everyone sees each other's cursors and edits as they type.
+- **Projects and roles:** Owner, Admin, Editor and Viewer. Invite links carry a role. Viewers can read but not edit. The Personal workspace refuses invites, extra members, transfer, and delete.
+- **Live co-editing:** files sync through Yjs, so everyone in a created project sees each other's cursors and edits as they type.
 - **Editor:** syntax highlighting, file types and icons for 95 languages (every language Monaco ships, plus Haskell, Zig, Nim, OCaml, Erlang, Fortran, Crystal, Groovy, Prolog, TOML and Makefile).
-- **Run code:** Python, JavaScript, TypeScript, Rust, C, C++, Go, Java, Ruby, PHP, Bash, C#, F#, Kotlin, Swift, Dart, Lua, Perl, R, Haskell, Elixir, Erlang, Julia, Zig, SQL, Clojure, Groovy, OCaml, Nim, Crystal, Fortran, PowerShell, Racket and Prolog. Press Ctrl+Enter (Cmd+Enter on Mac) or click Run. Compiler errors show up as red squiggles and in the Problems tab for every language except SQL (SQLite reports no file position). Format Document (Shift+Alt+F) works for JavaScript, TypeScript, JSON, CSS, HTML, Go, Dart, Swift, Elixir, Zig, Crystal and Nim. The language list and each entry-file rule are in [docs/DEPLOY.md](docs/DEPLOY.md#languages-and-entry-files).
-- **Terminal:** a restricted Kiln shell in dev mode, or a real shell inside the container in docker mode, with optional two-way sharing (view-only or editors can type).
+- **Run code:** Python, JavaScript, TypeScript, Rust, C, C++, Go, Java, Ruby, PHP, Bash, C#, F#, Kotlin, Swift, Dart, Lua, Perl, R, Haskell, Elixir, Erlang, Julia, Zig, SQL, Clojure, Groovy, OCaml, Nim, Crystal, Fortran, PowerShell, Racket and Prolog. Press Ctrl+Enter (Cmd+Enter on Mac) or use Run in the menu or command palette. Compiler errors show up as red squiggles and in the Problems tab for every language except SQL (SQLite reports no file position). Format Document (Shift+Alt+F) works for JavaScript, TypeScript, JSON, CSS, HTML, Go, Dart, Swift, Elixir, Zig, Crystal and Nim. The language list and each entry-file rule are in [docs/DEPLOY.md](docs/DEPLOY.md#languages-and-entry-files).
+- **Terminal:** a restricted Kiln shell in dev mode, or a real shell inside the container in docker mode. Shared terminals are available when the server has isolation; the desktop local server refuses sharing while it is using the process sandbox.
 - **Live preview:** `index.html` and everything it loads, served from a sandboxed origin with interactive console input, clickable `file:line` error links, filters, device presets and Preserve log.
-- **Chat:** public and private channels (browse, join, leave, topics, member management), threads, DMs, @mentions, edits and unread badges.
-- **Shared AI:** members connect their own provider **API key** and grant teammates access with a monthly cap. Kiln refuses a request before it reaches the provider if the cap would be exceeded. Keys are encrypted at rest and never sent back to any browser.
-- **3D co-editing:** primitives, move/rotate/scale, materials, undo, a GLB asset library, and live selection locks so two people don't drag the same object.
-
-## New in v4
-
-- **Team channels, complete:** browse and join public channels, leave them (`#general` stays), edit channel name and topic, view members, and add or remove people in private channels.
-- **Shared terminals:** share a terminal as view-only or allow editors to type; teammates get the last 64 KB of output and viewer restrictions are enforced on every keystroke.
-- **Version history and rollback:** automatic snapshots after idle edits, on delete/rename and at shutdown, with side-by-side diff, undoable restore, and deleted-file recovery.
-- **Email verification and password reset:** verification links on sign-up, unverified banner, forgot-password flow that signs out existing sessions on reset, and verified-email OAuth account linking.
-- **More AI providers:** Google Gemini, Mistral (BYOK with the same grants and caps), and local Ollama models via `KILN_OLLAMA_URL`.
-- **Preview debugging:** interactive console input, clickable `file:line` error links, level filters, repeat grouping, failed `fetch`/XHR logging, device sizes and Preserve log.
-- See [docs/V4-NOTES.md](docs/V4-NOTES.md) for upgrade notes and known limits.
-
-## New in v3
-
+- **Version history:** automatic snapshots after idle edits, on delete/rename and at shutdown, with restore and deleted-file recovery.
 - **GitHub sync:** connect GitHub with a fine-grained personal access token (or OAuth when `GITHUB_CLIENT_ID` is set), import a repo as a new project or link an existing one, see changed files with a side-by-side diff, commit and push, and pull with a three-way merge. Conflicts are written with `<<<<<<< Kiln` / `>>>>>>> GitHub` markers. Text files only; binaries and files over 1 MB are skipped and listed.
-- **Desktop app** (`desktop/`, Electron): runs Kiln locally with the server built in (your data stays on your computer), or connects to a team server. Opens `kiln://invite/...` links. See [docs/DESKTOP.md](docs/DESKTOP.md).
-- **Teams of 50:** member cap (`KILN_MAX_MEMBERS`), per-user and per-IP rate limits, login lockout, WebSocket heartbeats, backpressure and frame limits, batched cursor updates. The load test (`cd server && npm run test:load`) runs 50 members typing, chatting, dragging 3D objects and moving cursors at once; results in [docs/LOAD-TEST.md](docs/LOAD-TEST.md).
-- **Production:** the Docker sandbox is tested end to end in all 34 languages, with a real terminal inside a container. `Dockerfile` and `docker-compose.yml` deploy the server; read [docs/DEPLOY.md](docs/DEPLOY.md) first. A security review and its fixes are in [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md).
-- **Shared AI:** answers stream in as they're written, you can attach up to 5 files as context, and the AI can propose file edits that show up as diff cards any Editor can apply or reject. Billing stays exact even when someone presses Stop.
-- **3D modeler:** multi-select (Shift-click), duplicate (Ctrl+D), grid and angle snapping, keyboard shortcuts, front/right/top and orthographic views, drop to ground, import OBJ/STL/glTF into the asset library, export the scene as GLB, OBJ or STL.
+- **Shared AI (server):** members can connect their own provider API key and grant teammates access with a monthly cap. Kiln refuses a request before it reaches the provider if the cap would be exceeded. Keys are encrypted at rest and never sent back to any browser. The AI panel is not part of the plain editor UI.
 
 ## Shared AI and provider terms
 
@@ -53,8 +27,8 @@ Kiln works with Anthropic (Claude), OpenAI (GPT), Google Gemini, and Mistral thr
 
 Kiln's editor is meant to look and behave exactly like VS Code (Dark Modern theme, same menus, labels, shortcuts and dialogs). The only differences are Kiln's own features.
 
-- **Removed:** the team chat and channels, the Kiln AI panel, the Run and Preview buttons on the run bar, the 3D modeler entry points, and the built-in extensions (Blender excepted).
-- **Kiln adds, only inside a created project:** project members with live cursors and project chat, and shared AI (each member connects their own API key and grants teammates a monthly cap). The automatic Personal workspace has none of these.
+- **Removed from the UI:** the team chat and channels, the Kiln AI panel, the 3D modeler entry points, and the built-in extensions (Blender excepted).
+- **Kiln adds, only inside a created project:** project members with live cursors. The automatic Personal workspace has none of these.
 - **Brand:** a flame watermark in the empty editor.
 - **Features added in this edition:** _to be filled in by the integrator._
 
@@ -76,7 +50,7 @@ For UI work with hot reload, run `npm run server` in one terminal and `npm run d
 
 Tests: `npm test` (client), `cd server && npm test` (server, several minutes because it compiles and runs real programs in every language), `npm run test:desktop` (desktop app) and `cd server && npm run test:load` (load test, not part of `npm test`).
 
-Desktop app in dev: `npm run build && (cd desktop && npm install) && npm run desktop`.
+Desktop app in dev: `npm run build && (cd desktop && npm install) && npm run desktop`. See [docs/DESKTOP.md](docs/DESKTOP.md).
 
 ## Configuration
 
@@ -116,20 +90,11 @@ Desktop app in dev: `npm run build && (cd desktop && npm install) && npm run des
 | `src/editor.js` | Monaco setup and the Kiln theme |
 | `src/sync/` | Yjs client and the Monaco binding |
 | `src/run/` | Run panel, terminal, problems and live preview |
-| `src/chat/` | Chat store, channel list, messages, threads, composer |
-| `src/scene/` | 3D scene sync, presence and locks, asset library |
-| `src/modeler.js` | Three.js viewport, primitives, gizmos, multi-select, snapping, views, shortcuts |
+| `src/history/` | Version history panel |
 | `src/scm/` | Source control page and GitHub import dialog |
-| `src/ai/` | Shared AI panel, streaming, markdown, file edit proposals |
+| `src/shell/` | VS Code-style menus, keymap, palette, layout |
 | `desktop/` | Electron desktop app and installer config |
 | `docs/V2-ARCHITECTURE.md`, `docs/V3-PLAN.md` | Server, realtime and v3 contracts |
-
-## Roadmap
-
-- **v2:** real backend, live code and 3D co-editing, run code, chat, shared AI gateway.
-- **v3:** GitHub sync, desktop app, teams up to 50, production hardening, AI file edits, 3D modeler tools.
-- **v4 (this):** complete team channels, shared two-way terminals, version history, email verification and password reset, Gemini/Mistral/Ollama providers, preview debugging.
-- **Next:** voice calls, NVIDIA and Cursor providers, terminal width sync, signed Mac and Windows installers.
 
 ## Credits
 

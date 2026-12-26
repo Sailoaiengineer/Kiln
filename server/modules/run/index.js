@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HttpError, str } from '../../lib/http.js';
-import { requireRole, newId } from '../../lib/access.js';
+import { requireRole, newId, refuseUnisolatedHostCode } from '../../lib/access.js';
 import { LANGUAGES, detectLanguage, planRun, availability } from './languages.js';
 import { parseDiagnostics } from './diagnostics.js';
 import { createSandbox, blockedAncestor, missingImages } from './sandbox.js';
@@ -38,6 +38,7 @@ function parseArgs(v) {
 // listener: { output(runId, stream, data), exit(runId, result) }. Returns { runId, language, handle }.
 async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, args, listener }) {
   requireRole(ctx.db, projectId, user.id, 'Editor');
+  refuseUnisolatedHostCode(ctx, user.id);
   const files = await ctx.services.sync.getProjectFiles(projectId);
   if (!files.has(entry)) throw new HttpError(400, `No such file: ${entry}`);
   const language = detectLanguage(entry, files);

@@ -80,7 +80,7 @@ No secrets are in the repository. electron-builder reads signing credentials fro
 
 On first start the app shows a server picker: **This computer** (local) or a server address. The choice is saved in `settings.json` and can be changed from **File > Switch server** (Ctrl+Alt+S, Cmd+Alt+S on macOS).
 
-- **Local.** `main.js` calls `startLocalServer()` in `server-host.js`. It creates the data folder if needed, keeps a generated 32-byte key in `secret.key` (mode 0600), listens on 127.0.0.1 on a free port, and loads that URL. The server's sandbox is `docker` when `docker info` answers, otherwise `process`. The `process` sandbox runs code on this computer with no filesystem or network isolation, the same as `npm run server` in development.
+- **Local.** `main.js` calls `startLocalServer()` in `server-host.js`. It creates the data folder if needed, keeps a generated 32-byte key in `secret.key` (mode 0600), listens on 127.0.0.1 on a free port, and loads that URL. The local server uses the `process` sandbox: code runs on this computer with no filesystem or network isolation, the same as `npm run server` in development. The first account created on this computer can still run files and open a terminal. Any other local account cannot run code or open a terminal, and terminals cannot be shared, until an isolated sandbox is available.
 - **Team server.** The address must be `https://`. `http://` is allowed only for `localhost`, `127.0.0.1` and `[::1]`. Addresses with a path, query, fragment or username/password are refused. The app keeps up to 20 saved servers.
 
 ## Where data lives
