@@ -38,7 +38,7 @@ import { getTheme, setTheme, THEMES } from './theme.js';
 import { PERSONAL_MSG, projectLabel, sortProjects, pickStartProject } from './solo.js';
 import { createNavHistory } from './shell/nav-history.js';
 import { createClosedEditors } from './shell/closed-editors.js';
-import { nextUntitledPath, folderExists, parentDirs } from './shell/new-folder.js';
+import { nextUntitledPath, folderExists, parentDirs, newFileDir } from './shell/new-folder.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -64,7 +64,7 @@ const projectName = () => (project() ? projectLabel(project()) : null);
 const S = {
   route: 'signin',
   project: null,
-  openDirs: new Set(), openTabs: [], active: null,
+  openDirs: new Set(), openTabs: [], active: null, explorerSel: null,
   leftPane: 'explorer',
   model: 'off', pane: '3d', splitW: null, // model: off | split | full; pane: 3d | preview
   settingsTab: 'profile',
@@ -210,10 +210,12 @@ function renderTree() {
   const walk = (nodes, depth) => nodes.forEach((n) => {
     if (n.type === 'dir') {
       const open = S.openDirs.has(n.path);
-      rows.push(`<button class="row ${open ? 'open' : ''}" style="padding-left:${8 + depth * 8}px" data-act="dir" data-path="${esc(n.path)}" role="treeitem" aria-expanded="${open}">${guides(depth)}${icon(open ? 'chevron-down' : 'chevron-right', 16, 'chev')}${icon(open ? 'folder-open' : 'folder', 16, 'fi dir')}<span class="nm">${esc(n.name)}</span></button>`);
+      const selected = S.explorerSel?.kind === 'dir' && S.explorerSel.path === n.path;
+      rows.push(`<button class="row ${open ? 'open' : ''} ${selected ? 'sel' : ''}" style="padding-left:${8 + depth * 8}px" data-act="dir" data-path="${esc(n.path)}" role="treeitem" aria-expanded="${open}" aria-selected="${selected}">${guides(depth)}${icon(open ? 'chevron-down' : 'chevron-right', 16, 'chev')}${icon(open ? 'folder-open' : 'folder', 16, 'fi dir')}<span class="nm">${esc(n.name)}</span></button>`);
       if (open) walk(n.children, depth + 1);
     } else {
-      rows.push(`<div class="row-wrap"><button class="row ${S.active === n.path ? 'sel' : ''}" style="padding-left:${24 + depth * 8}px" data-act="file" data-path="${esc(n.path)}" role="treeitem">${guides(depth)}${fileIcon(n.name)}<span class="nm">${esc(n.name)}</span>${presenceDots(viewers.get(n.path))}</button>${canEdit() ? `<button class="icon-btn row-menu" data-act="file-menu" data-path="${esc(n.path)}" aria-label="Actions for ${esc(n.name)}" title="Rename or delete">${icon('ellipsis', 14)}</button>` : ''}</div>`);
+      const selected = S.explorerSel ? S.explorerSel.kind === 'file' && S.explorerSel.path === n.path : S.active === n.path;
+      rows.push(`<div class="row-wrap"><button class="row ${selected ? 'sel' : ''}" style="padding-left:${24 + depth * 8}px" data-act="file" data-path="${esc(n.path)}" role="treeitem">${guides(depth)}${fileIcon(n.name)}<span class="nm">${esc(n.name)}</span>${presenceDots(viewers.get(n.path))}</button>${canEdit() ? `<button class="icon-btn row-menu" data-act="file-menu" data-path="${esc(n.path)}" aria-label="Actions for ${esc(n.name)}" title="Rename or delete">${icon('ellipsis', 14)}</button>` : ''}</div>`);
     }
   });
   walk(tree(), 0);
@@ -315,6 +317,7 @@ async function openFile(path) {
   if (S.active && S.active !== path) rememberLocation();
   if (!S.openTabs.includes(path)) S.openTabs.push(path);
   S.active = path;
+  S.explorerSel = { kind: 'file', path };
   for (let i = path.indexOf('/'); i > 0; i = path.indexOf('/', i + 1)) S.openDirs.add(path.slice(0, i));
   if (S.model === 'full') setModel('split');
   if (location.hash !== '#code' && location.hash !== '#modeler') location.hash = 'code';
@@ -332,7 +335,7 @@ function closeTab(p) {
   if (P && filesMap(P.proj.doc).has(p)) closedEditors.remember(p);
   S.openTabs.splice(i, 1);
   ed?.closeModel(p);
-  if (S.active === p) { S.active = null; if (S.openTabs.length) return openFile(S.openTabs[Math.max(0, i - 1)]); }
+  if (S.active === p) { S.active = null; if (S.explorerSel?.kind === 'file' && S.explorerSel.path === p) S.explorerSel = null; if (S.openTabs.length) return openFile(S.openTabs[Math.max(0, i - 1)]); }
   renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh();
   if (!S.active) showEmpty();
 }
@@ -341,7 +344,7 @@ function closeAllTabs() {
     if (P && filesMap(P.proj.doc).has(p)) closedEditors.remember(p);
     ed?.closeModel(p);
   }
-  S.openTabs = []; S.active = null;
+  S.openTabs = []; S.active = null; S.explorerSel = null;
   renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh(); showEmpty();
 }
 function cycleEditor(d) {
@@ -352,10 +355,11 @@ function cycleEditor(d) {
 // ---------- Untitled files, Save As, Open File / Folder (VS Code behaviour) ----------
 // New File makes "Untitled-N" at once, with no name prompt; Save (Ctrl+S) asks for the name, like VS Code.
 const UNTITLED = /(^|\/)Untitled-\d+$/;
-function newUntitled(dir = '') {
+function newUntitled(dir) {
   if (!P) return;
   if (!canEdit()) return toast('Viewers can’t create files', 'info');
-  const path = nextUntitledPath(new Set(filesMap(P.proj.doc).keys()), dir);
+  const folder = dir ?? newFileDir({ selected: S.explorerSel, active: S.active });
+  const path = nextUntitledPath(new Set(filesMap(P.proj.doc).keys()), folder);
   createFile(P.proj.doc, path, '');
   for (const d of parentDirs(path)) S.openDirs.add(d);
   openFile(path);
@@ -1042,7 +1046,7 @@ async function connectProject(id) {
   disconnectProject();
   const gen = connectGen;
   S.project = id; localStorage.setItem('kiln.project', id);
-  S.openTabs = []; S.active = null; S.openDirs = new Set(['src']);
+  S.openTabs = []; S.active = null; S.explorerSel = null; S.openDirs = new Set(['src']);
   navHistory.reset(); closedEditors.reset();
   S.members = []; S.invites = []; S.lastInvite = null; // per-project settings; the old project's invite link must not show here
   if (!await loadBootstrap(id)) return; // a newer switch started while this one was loading
@@ -1201,7 +1205,7 @@ const A = {
   },
   'sign-out': async () => { await auth.signOut().catch(() => {}); signOutLocal(); },
   'command-center': (b) => { if (!runCommand('workbench.action.showCommands')) A['ws-menu'](b); },
-  dir: (b) => { const p = b.dataset.path; S.openDirs.has(p) ? S.openDirs.delete(p) : S.openDirs.add(p); renderTree(); },
+  dir: (b) => { const p = b.dataset.path; S.explorerSel = { kind: 'dir', path: p }; S.openDirs.has(p) ? S.openDirs.delete(p) : S.openDirs.add(p); renderTree(); },
   collapse: () => { closeLayer(); S.openDirs.clear(); renderTree(); },
   'exp-sec': (b) => { expOpen[b.dataset.v] = !expOpen[b.dataset.v]; renderTree(); },
   'explorer-more': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="new-file">${icon('file-plus', 15)} New File</button><button role="menuitem" data-act="new-folder">${icon('folder-plus', 15)} New Folder</button><button role="menuitem" data-act="collapse">${icon('copy-minus', 15)} Collapse Folders in Explorer</button></div>`, 'right'),
