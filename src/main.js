@@ -13,6 +13,9 @@ import { openDoc, setLocalUser } from './sync/provider.js';
 import { filesMap, listTree, createFile, renameFile, deleteFile, observeFiles } from './sync/files.js';
 import { mountRunPanel } from './run/run-panel.js';
 import { guessLanguage } from './run/guess-language.js';
+import { createChatStore } from './chat/store.js';
+import { mountChatView, attachChat, paintChatBadge } from './chat/chat-view.js';
+import { chatMode } from './chat/notify.js';
 import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, nameToSave, websitePage, runnableLanguage, notRunnableText, pickOrder } from './run/unsaved.js';
 import { mountPreview } from './run/preview.js';
 import './shell/shell.css';
@@ -83,12 +86,12 @@ let P = null; // { id, proj: handle of project doc, scene: handle|null, chat, of
 
 // ---------- Rail & routes ----------
 // Plain VS Code activity bar. Projects and the shared AI only appear once the person has a real project.
-const RAIL_BASE = [['code', 'files', 'Explorer'], ['search', 'search', 'Search'], ['scm', 'git-branch', 'Source Control']];
+const RAIL_BASE = [['code', 'files', 'Explorer'], ['search', 'search', 'Search'], ['scm', 'git-branch', 'Source Control'], ['chat', 'message-square', 'Chat']];
 const RAIL_PROJECT = [['hub', 'layout-grid', 'Projects']];
-const railHtml = () => railItems().map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 24)}<span class="tip">${t}</span></a>`).join('');
+const railHtml = () => railItems().map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 24)}<span class="tip">${t}</span>${r === 'chat' ? '<span class="rail-badge" id="chat-badge" hidden></span>' : ''}</a>`).join('');
 const railItems = () => (D.projects.some((p) => !p.personal) ? [...RAIL_BASE, ...RAIL_PROJECT] : RAIL_BASE);
-const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'prefs', 'members']);
-const NEEDS_PROJECT = new Set(['code', 'search', 'scm', 'members']);
+const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'chat', 'prefs', 'members']);
+const NEEDS_PROJECT = new Set(['code', 'search', 'scm', 'chat', 'members']);
 
 // VS Code-style shell. Slots (stable ids other modules rely on):
 // #titlebar (.tb-left #tb-menu, .tb-center #tb-command, .tb-right #online)
@@ -145,6 +148,7 @@ function sidebarViewsHtml() {
     </div>
     <div class="sb-view" id="view-search" hidden></div>
     <div class="sb-view" id="view-scm" hidden data-own-events></div>
+    <div class="sb-view" id="view-chat" hidden></div>
   `;
 }
 
@@ -810,12 +814,14 @@ function initDivider() {
 function renderLeftPane() {
   const exp = $('#explorer-pane');
   if (!exp) return;
-  const showSearch = S.leftPane === 'search', showScm = S.leftPane === 'scm';
-  exp.hidden = showSearch || showScm;
+  const showSearch = S.leftPane === 'search', showScm = S.leftPane === 'scm', showChat = S.leftPane === 'chat';
+  exp.hidden = showSearch || showScm || showChat;
   $('#view-search').hidden = !showSearch;
   $('#view-scm').hidden = !showScm;
+  $('#view-chat').hidden = !showChat;
   if (showSearch) renderSearch();
   if (showScm) renderScm(); else disposeScm();
+  if (showChat) renderChat(); else disposeChatView();
   markRail();
 }
 
@@ -1151,6 +1157,26 @@ function shareDialog() {
   });
 }
 
+// ---------- Chat in the side bar (src/chat/chat-view.js) ----------
+let chatView = null, chatHost = null, chatKey = '';
+function renderChat() {
+  const host = $('#view-chat'); if (!host || !P) return;
+  const mode = chatMode({ localOnly: auth.isLocalOnly(), personal: isPersonal() });
+  const alone = Object.values(U).filter((u) => u.role).length < 2; // bootstrap sets a role only for this project's members
+  const key = [P.id, mode, canEdit(), alone].join('|');
+  if (chatView && chatHost === host && chatKey === key) return;
+  chatView?.dispose();
+  chatHost = host; chatKey = key;
+  chatView = mountChatView(host, P.chat, { mode, users: U, meId: D.me, canEdit: canEdit(), alone });
+}
+function disposeChatView() { chatView?.dispose(); chatView = null; chatHost = null; chatKey = ''; }
+// A new direct message while the Chat view is not open: one entry in the notification centre and one toast. No sound.
+function notifyChat(message) {
+  const text = `New message from ${userOf(message.userId).name}`;
+  S.notifs.unshift({ type: 'chat', icon: 'message-square', text, time: nowTime(), read: false });
+  renderNotifs(); toast(text, 'message-square');
+}
+
 // ---------- Projects: connect, switch, bootstrap ----------
 // Bumped by every connectProject. A bootstrap that returns after a newer switch started is dropped, so it cannot set the old project's roles.
 let connectGen = 0;
@@ -1165,9 +1191,10 @@ async function loadBootstrap(projectId) {
 }
 function disconnectProject() {
   ++connectGen;
-  disposeScm(); historyPanel?.close(); for (const id of ['view-search', 'view-scm']) { const v = $('#' + id); if (v) v.innerHTML = ''; }
+  disposeScm(); disposeChatView(); historyPanel?.close(); for (const id of ['view-search', 'view-scm']) { const v = $('#' + id); if (v) v.innerHTML = ''; }
   if (!P) return;
   for (const off of P.offs) off();
+  P.chat?.dispose();
   rt.send({ t: 'presence.leave', projectId: P.id });
   sceneBind?.destroy(); scenePres?.dispose(); sceneBind = scenePres = null;
   preview?.dispose(); preview = null;
@@ -1183,7 +1210,9 @@ async function connectProject(id) {
   S.members = []; S.invites = []; S.lastInvite = null; // per-project settings; the old project's invite link must not show here
   if (!await loadBootstrap(id)) return; // a newer switch started while this one was loading
   const proj = openDoc('project:' + id);
-  P = { id, proj, scene: null, offs: [] };
+  P = { id, proj, scene: null, chat: createChatStore({ api: { get, post, patch, del }, rt, meId: D.me }), offs: [] };
+  P.offs.push(attachChat(P.chat, { meId: D.me, sideShowingChat: () => S.leftPane === 'chat' && isWork() && !S.sideHidden, onNotice: notifyChat }));
+  if (chatMode({ localOnly: auth.isLocalOnly(), personal: isPersonal() }) === 'team') P.chat.loadProject(id).catch((e) => toast(e.message, 'triangle-alert'));
   P.offs.push(observeFiles(proj.doc, moves => {
     if (P?.proj !== proj) return;
     const next = moves.get(S.active);
@@ -1216,7 +1245,7 @@ function openFirstFile() {
   if (first) openFile(first);
 }
 // ---------- Router ----------
-const isWork = () => ['code', 'search', 'scm'].includes(S.route);
+const isWork = () => ['code', 'search', 'scm', 'chat'].includes(S.route);
 function route() {
   const link = takeEmailLink(location, history); // strips the token from the URL at once
   if (link && handleEmailLink(link)) return;
@@ -1240,7 +1269,7 @@ function route() {
   applySideVisibility();
   markRail();
   if (work) {
-    if (r === 'search' || r === 'scm') S.leftPane = r;
+    if (r === 'search' || r === 'scm' || r === 'chat') S.leftPane = r;
     else if (r === 'code') S.leftPane = 'explorer';
     ensureBg3d();
     ensureEditor().then(() => { if (S.active) ed.openInEditor(S.active); });
@@ -1254,8 +1283,9 @@ function route() {
 function markRail() {
   const items = $('#rail-items'); if (items) { const h = railHtml(); if (items.dataset.h !== h) { items.innerHTML = h; items.dataset.h = h; } }
   let k = S.route === 'prefs' ? (S.settingsTab === 'profile' ? 'profile' : 'prefs') : S.route;
-  if (isWork()) k = ['search', 'scm'].includes(S.leftPane) ? S.leftPane : 'code';
+  if (isWork()) k = ['search', 'scm', 'chat'].includes(S.leftPane) ? S.leftPane : 'code';
   $$('.rail a').forEach((a) => { const on = a.dataset.r === k; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  paintChatBadge(P?.chat);
 }
 // Side bar (primary) visibility: hidden by Ctrl+B or by clicking the active activity bar icon; always hidden where there is no side bar.
 function applySideVisibility() {
@@ -1265,7 +1295,7 @@ function applySideVisibility() {
 }
 // The side bar belongs to the project views; the Welcome and Settings pages have none, so say so instead of doing nothing.
 function toggleSideBar() {
-  if (!isWork()) return toast('The side bar opens in Explorer, Search and Source Control.', 'info');
+  if (!isWork()) return toast('The side bar opens in Explorer, Search, Source Control and Chat.', 'info');
   S.sideHidden = !S.sideHidden; applySideVisibility();
 }
 // Shows one activity view: code | search | scm.
@@ -1659,6 +1689,7 @@ function registerShellCommands() {
     { id: 'workbench.view.explorer', title: 'Show Explorer', category: 'View', keys: 'Ctrl+Shift+E', when: () => !!P, run: () => showView('code') },
     { id: 'workbench.view.search', title: 'Show Search', category: 'View', keys: 'Ctrl+Shift+F', when: () => !!P, run: () => showView('search') },
     { id: 'workbench.view.scm', title: 'Show Source Control', category: 'View', keys: 'Ctrl+Shift+G', when: () => !!P, run: () => showView('scm') },
+    { id: 'workbench.view.chat', title: 'Chat: Open Chat', category: 'View', keys: 'Ctrl+Alt+I', when: () => !!P, run: () => showView('chat') },
     { id: 'kiln.signOut', title: 'Sign Out', category: 'File', when: () => !auth.isLocalOnly(), run: () => A['sign-out']() },
     { id: 'kiln.help.shortcuts', title: 'Keyboard Shortcuts', category: 'Help', run: showShortcuts },
     { id: 'kiln.help.about', title: 'About Kiln', category: 'Help', run: showAbout },

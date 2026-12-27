@@ -17,7 +17,7 @@ const MAP = {
   'panel-right': 'layout-sidebar-right', 'columns-2': 'split-horizontal', 'maximize-2': 'screen-full',
   'user-plus': 'person-add', user: 'account', users: 'organization', 'key-round': 'key', shield: 'shield',
   'log-out': 'log-out', bell: 'bell', 'bell-off': 'bell-slash', x: 'close', 'chevron-right': 'chevron-right',
-  'chevron-down': 'chevron-down', 'chevron-up': 'chevron-up', 'arrow-right': 'arrow-right',
+  'chevron-down': 'chevron-down', 'chevron-left': 'chevron-left', 'chevron-up': 'chevron-up', 'arrow-right': 'arrow-right',
   'arrow-down-to-line': 'cloud-download', folder: 'folder', 'folder-open': 'folder-opened', 'folder-plus': 'new-folder',
   'file-plus': 'new-file', file: 'file', 'file-code': 'file-code', 'file-text': 'file-text', braces: 'json',
   database: 'database', 'copy-minus': 'collapse-all', copy: 'copy', 'copy-plus': 'copy', 'bookmark-plus': 'bookmark',

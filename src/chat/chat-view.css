@@ -1,0 +1,13 @@
+/* Chat in the side bar: the list, one conversation and its thread stack in the same column. */
+.chat-view { display: flex; flex-direction: column; flex: 1; min-height: 0; height: 100%; }
+.chat-pane-list, .chat-pane-conv { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.chat-pane-list[hidden], .chat-pane-conv[hidden], .chat-conv-body[hidden], .chat-thread-body[hidden] { display: none; }
+.chat-conv-bar { display: flex; align-items: center; gap: 4px; height: 28px; padding: 0 6px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.chat-conv-name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-conv-body, .chat-thread-body { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.chat-hint { margin: 8px 10px; font-size: 13px; color: var(--text-2); }
+.chat-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 24px 16px; text-align: center; font-size: 13px; }
+.chat-empty .title { font-size: 13px; font-weight: 600; }
+.chat-empty p { margin: 0; }
+/* The side bar is narrow: the presence line under a DM name is cut to "O...", so it is left out here (the list shows the dot). */
+.chat-conv-body .ch-sub { display: none; }
