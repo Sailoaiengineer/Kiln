@@ -17,6 +17,12 @@ const MAX_RUNS_PER_USER = 2;
 const MAX_RUNS_PER_PROJECT = 6;
 const PARSE_CAP = 1024 * 1024; // chars of output kept for diagnostics; the live stream is not capped here
 const LIMITS = { outputBytes: 1024 * 1024, pids: 64, fileMb: 50 };
+// On This computer (config.localSignIn) the program is the user's own: it may run for as long as they like (Stop ends it) and
+// wait for typed input, and a whole opened folder may go with it. A shared server keeps the short limits. Compiles keep theirs.
+const DAY_MS = 24 * 60 * 60 * 1000;
+export const runLimits = (local, steps) => (local
+  ? { limits: { ...LIMITS, totalBytes: 100 * 1024 * 1024 }, steps: steps.map((s) => (s.label === 'run' ? { ...s, timeoutMs: DAY_MS } : s)) }
+  : { limits: LIMITS, steps });
 export const SHELL_IDLE_MS = 15 * 60 * 1000; // a docker terminal with no keystrokes for this long is closed (container removed)
 const SHELL_MEM_MB = 512;
 const SHELL_SYNC_MS = 300;
@@ -76,7 +82,7 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
   let handle;
   try {
     const plan = planRun(language, runEntry, runFiles, args);
-    handle = sandbox.run({ files: runFiles, steps: plan.steps, limits: LIMITS, image: plan.image, env: { ...hostEnv(ctx), ...plan.env }, onOutput });
+    handle = sandbox.run({ files: runFiles, ...runLimits(ctx.config.localSignIn, plan.steps), image: plan.image, env: { ...hostEnv(ctx), ...plan.env }, onOutput });
   } catch (e) {
     throw new HttpError(400, e.message); // planRun and the sandbox reject bad input with plain errors
   }

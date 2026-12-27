@@ -118,7 +118,7 @@ function checkPath(p) {
   if (p.split('/').some((s) => s === '' || s === '.' || s === '..')) throw new Error(`file path has an empty, '.' or '..' segment: ${p}`);
 }
 
-function checkFiles(files) {
+function checkFiles(files, { totalBytes = MAX_TOTAL_BYTES } = {}) {
   const entries = [...(files instanceof Map ? files : Object.entries(files ?? {}))];
   if (entries.length > MAX_FILES) throw new Error(`too many files: ${entries.length} (max ${MAX_FILES})`);
   const paths = new Set(entries.map(([p]) => p));
@@ -133,7 +133,7 @@ function checkFiles(files) {
       if (paths.has(dir)) throw new Error(`${dir} is both a file and a directory`);
     }
   }
-  if (total > MAX_TOTAL_BYTES) throw new Error(`files total ${total} bytes (max 5 MB)`);
+  if (total > totalBytes) throw new Error(`files total ${total} bytes (max ${Math.floor(totalBytes / MB)} MB)`);
   return entries;
 }
 
@@ -229,7 +229,7 @@ async function stageFile(stage, rel, content, owner) {
 }
 
 function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx) {
-  const entries = checkFiles(files);
+  const entries = checkFiles(files, limits);
   checkSteps(steps);
   const lim = limitsOf(limits);
   const userEnv = checkEnv(env);

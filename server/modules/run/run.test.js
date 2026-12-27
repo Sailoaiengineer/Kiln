@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { runLimits } from './index.js';
 import { boot, makeUser, makeProject, addMember, wsClient } from '../../test/helpers.js';
 
 // Boots the app with project files stubbed in place of the sync module (group 2 owns the real store).
@@ -342,3 +343,29 @@ for (const [id, [entry, source]] of Object.entries(HELLO)) {
     } finally { await t.close(); }
   });
 }
+
+test('on This computer a program may run past 10 s and take a big folder; a shared server and compiles keep their limits', () => {
+  const steps = [{ label: 'compile', timeoutMs: 30_000 }, { label: 'run', timeoutMs: 10_000 }];
+  const local = runLimits(true, steps);
+  assert.equal(local.steps[0].timeoutMs, 30_000);
+  assert.ok(local.steps[1].timeoutMs > 3_600_000);
+  assert.ok(local.limits.totalBytes > 5 * 1024 * 1024);
+  assert.deepEqual(runLimits(false, steps).steps, steps);
+  assert.equal(runLimits(undefined, steps).limits.totalBytes, undefined);
+});
+
+test('a run on This computer takes a bigger folder than a shared server allows', async () => {
+  const { t, owner, projectId } = await setup({ 'main.py': 'print("big ok")\n', 'data.txt': 'x'.repeat(6 * 1024 * 1024) });
+  try {
+    const c = wsClient(t.port, owner.token); await c.opened;
+    const seen = record(c);
+    const refused = await c.request({ t: 'run.start', projectId, entry: 'main.py' });
+    await c.next((m) => m.t === 'run.exit' && m.runId === refused.runId, 10000);
+    assert.doesNotMatch(outputOf(seen, refused.runId), /big ok/);
+    t.ctx.config.localSignIn = true;
+    const started = await c.request({ t: 'run.start', projectId, entry: 'main.py' });
+    await c.next((m) => m.t === 'run.exit' && m.runId === started.runId, 10000);
+    assert.match(outputOf(seen, started.runId), /big ok/);
+    c.close();
+  } finally { await t.close(); }
+});

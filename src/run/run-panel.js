@@ -194,7 +194,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     const secs = ((m.durationMs ?? 0) / 1000).toFixed(1);
     let text, tone;
     if (m.timedOut) { text = `Timed out after ${secs} s`; tone = 'warn'; }
-    else if (userKilled) { text = 'Killed'; tone = 'warn'; }
+    else if (userKilled) { text = 'Stopped'; tone = 'warn'; }
     else if (m.signal) { text = `Killed by ${m.signal}`; tone = 'warn'; }
     else { text = m.code === 0 ? `Done in ${secs} s` : `Exited with code ${m.code} in ${secs} s`; tone = m.code === 0 ? 'ok' : 'err'; }
     userKilled = false;

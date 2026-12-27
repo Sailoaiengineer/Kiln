@@ -243,7 +243,8 @@ Per run (defaults in `server/modules/run/index.js` and `languages.js`):
 - Output: 1 MB per run (the run is stopped after that).
 - Files written: 50 MB per file. Processes: 64. Open files: 1024.
 - Network: none. Root filesystem: read-only. `/tmp` is a 64 MB non-executable tmpfs. Linux capabilities: none.
-- Workspace: up to 500 files and 5 MB of source per run.
+- Workspace: up to 2000 files and 5 MB of source per run.
+- The desktop app on This computer has no 10 s limit (Stop ends a program), and takes up to 100 MB of source per run.
 
 Per user and project:
 
