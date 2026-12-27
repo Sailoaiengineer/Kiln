@@ -8,6 +8,8 @@ export const MAX_FILE = 1_000_000; // bytes; bigger files are never loaded (same
 export const MAX_FILES = 2000; // same as the project document limit in sync
 export const IGNORED_DIRS = new Set(['.git', 'node_modules']);
 const TEMP_RE = /\.kiln-tmp$/;
+const UNTITLED = /(^|\/)Untitled-\d+$/; // the same rule as src/run/unsaved.js: unnamed tabs are never files on disk
+export const isUntitled = (path) => UNTITLED.test(path ?? '');
 
 export const sha = (text) => createHash('sha256').update(text).digest('hex');
 // Kiln holds text with LF line ends. writeText puts back the CRLF of the file it replaces.
@@ -57,31 +59,44 @@ export async function readDisk(root, rel) {
 }
 
 // Relative paths of the files that may load: regular files outside .git and node_modules, at most MAX_FILES.
-// Links are never followed. A failure to read a folder throws, so the caller never mistakes it for "all files gone".
+// The walk stops at the first file past the cap (more: true). Links are never followed. A failure to read a folder
+// throws, so the caller never mistakes it for "all files gone".
 export async function scanFolder(root) {
   const paths = [];
-  let overflow = 0;
+  let more = false;
   const walk = async (rel) => {
     for (const ent of await readdir(rel ? join(root, rel) : root, { withFileTypes: true })) {
+      if (more) return;
       const p = rel ? `${rel}/${ent.name}` : ent.name;
       if (ent.isDirectory()) { if (!IGNORED_DIRS.has(ent.name)) await walk(p); }
-      else if (ent.isFile() && !TEMP_RE.test(ent.name)) { if (paths.length < MAX_FILES) paths.push(p); else overflow++; }
+      else if (ent.isFile() && !ignoredPath(p) && !isUntitled(p)) {
+        if (paths.length < MAX_FILES) paths.push(p);
+        else { more = true; return; }
+      }
     }
   };
   await walk('');
-  return { paths, overflow };
+  return { paths, more };
+}
+
+// 'missing' when the folder is not there (an unplugged drive), 'empty' when it holds nothing at its top level, else 'ok'.
+export async function rootState(root) {
+  const st = await lstatOrNull(root);
+  if (!st?.isDirectory()) return 'missing';
+  return (await readdir(root)).length ? 'ok' : 'empty';
 }
 
 // Writes text as the file at rel: a temp file beside it, then a rename, so a crash never leaves half a file.
 // `disk` is what readDisk returned for the file being replaced (null for a new file): its mode and CRLF are kept.
 // shortcut: no re-read right before the rename, so another program saving the same file in that instant can lose.
 export async function writeText(root, rel, text, disk) {
-  if (text.length > MAX_FILE) throw new Error('The file is over 1 MB, so it was not saved.');
+  if (Buffer.byteLength(text) > MAX_FILE) throw new Error('The file is over 1 MB, so it was not saved.');
+  if (!(await lstatOrNull(root))?.isDirectory()) throw new Error('The folder is missing, so it was not saved. Kiln keeps the text.');
   const loc = await locate(root, rel);
   if (loc.skip) throw new Error(loc.skip === 'symlink' ? 'A folder or file on the way is a link, so it was not saved.' : 'The path is not a plain file, so it was not saved.');
   const body = disk?.crlf ? text.replace(/\n/g, '\r\n') : text;
   const dir = dirname(loc.abs);
-  await mkdir(dir, { recursive: true });
+  await mkdir(dir, { recursive: true }); // the root is known to exist, so only folders inside it are made
   const tmp = join(dir, `.${basename(loc.abs)}.${randomBytes(4).toString('hex')}.kiln-tmp`);
   try {
     await writeFile(tmp, body, { flag: 'wx', mode: 0o666 });
