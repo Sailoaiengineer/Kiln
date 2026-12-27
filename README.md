@@ -100,6 +100,7 @@ Desktop app in dev: `npm run build && (cd desktop && npm install) && npm run des
 | `KILN_MAIL_FROM` | | Verified Resend sender address, required when `KILN_MAIL_TRANSPORT=resend` |
 | `KILN_OLLAMA_URL` | | Optional base URL of a local Ollama server |
 | `KILN_OLLAMA_MODELS` | | Optional comma-separated list of Ollama model names to offer |
+| `KILN_AI_KEYS` | `on` | Set `off` to keep no provider API keys: saving one is refused and saved ones are not used. Ollama still works |
 
 ## How code runs (read before deploying)
 
