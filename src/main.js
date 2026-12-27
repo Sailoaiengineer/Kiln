@@ -286,6 +286,7 @@ function updateStatusBar() {
     const untitled = isUntitled(S.active);
     l.textContent = !S.active ? 'No file' : untitled ? languageName(untitledLanguage(S.active)) : languageForPath(S.active).name;
     l.title = untitled ? 'Change the language of this file' : 'Language';
+    l.disabled = !untitled; // only an Untitled file can be given a language
   }
   const c = $('#sb-cursor'); if (c) c.hidden = !S.active;
   bg3d?.setHasFile(!!S.active);

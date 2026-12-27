@@ -64,7 +64,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
           <span class="badge run-lang" hidden></span>
           <input class="input run-args" type="text" aria-label="Program arguments" placeholder="Arguments" spellcheck="false" autocomplete="off">
           <button class="btn ghost" data-act="preview" title="Open live preview">${icon('monitor', 14)} Preview</button>
-          <button class="btn primary run-go" data-act="run" aria-keyshortcuts="Control+Enter" title="Run (Ctrl+Enter)"></button>
+          <button class="btn primary run-go" data-act="run" aria-keyshortcuts="F5 Control+Enter" title="Run (F5)"></button>
         </div>
         <div class="run-xterm run-out"></div>
       </div>
@@ -194,7 +194,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     if (m.timedOut) { text = `Timed out after ${secs} s`; tone = 'warn'; }
     else if (userKilled) { text = 'Killed'; tone = 'warn'; }
     else if (m.signal) { text = `Killed by ${m.signal}`; tone = 'warn'; }
-    else { text = `Exited ${m.code} in ${secs} s`; tone = m.code === 0 ? 'ok' : 'err'; }
+    else { text = m.code === 0 ? `Done in ${secs} s` : `Exited with code ${m.code} in ${secs} s`; tone = m.code === 0 ? 'ok' : 'err'; }
     userKilled = false;
     setRunning(false);
     setStatus(text, tone);
@@ -225,8 +225,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     unsavedJs = unsavedRun && plan.language === 'javascript';
     pageHint = false;
     select('output');
-    out.clear();
-    out.focus();
+    out.clear(); // focus stays in the editor; the output takes it only when the program waits for input
     typed = '';
     inputClosed = false;
     diags = [];
