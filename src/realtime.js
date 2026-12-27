@@ -1,18 +1,22 @@
 // One JSON WebSocket (/ws) shared by chat, run, presence. Reconnects with backoff and replays subscriptions.
-import { wsUrl } from './api.js';
+import { get, wsUrl } from './api.js';
 
 const listeners = new Map(); // type -> Set<fn>
 const pending = new Map(); // id -> {resolve, reject, timer}
 const onOpen = new Set(); // fns re-run after every (re)connect, e.g. re-subscribe
+const STABLE_MS = 5000; // a socket that lived this long resets the backoff; one closed right after opening does not
+let retry = null;
 let ws, seq = 0, backoff = 500, wanted = false, queue = [];
 
 export const connected = () => ws?.readyState === 1;
 
 export function connect() {
   wanted = true;
+  clearTimeout(retry);
   if (ws && ws.readyState <= 1) return;
   ws = new WebSocket(wsUrl('/ws'));
-  ws.onopen = () => { backoff = 500; emit('rt.open', {}); for (const fn of onOpen) fn(); for (const m of queue.splice(0)) ws.send(m); };
+  let openedAt = Infinity;
+  ws.onopen = () => { openedAt = Date.now(); emit('rt.open', {}); for (const fn of onOpen) fn(); for (const m of queue.splice(0)) ws.send(m); };
   ws.onmessage = (e) => {
     let m; try { m = JSON.parse(e.data); } catch { return; }
     if (m.id && pending.has(m.id) && (m.t.endsWith('.ok') || m.t.endsWith('.error') || m.t === 'error')) {
@@ -25,11 +29,16 @@ export function connect() {
   ws.onclose = () => {
     emit('rt.close', {});
     for (const [id, p] of pending) { clearTimeout(p.timer); p.reject(new Error('Disconnected')); pending.delete(id); }
-    if (wanted) setTimeout(connect, backoff = Math.min(backoff * 2, 10000));
+    if (!wanted) return;
+    // A refused upgrade looks like any other drop. If the session was revoked, this request gets 401 and api() signs out.
+    if (openedAt === Infinity) get('/api/auth/me').catch(() => {});
+    else if (Date.now() - openedAt > STABLE_MS) backoff = 500;
+    backoff = Math.min(backoff * 2, 10000);
+    retry = setTimeout(connect, backoff * (0.5 + Math.random() / 2)); // spread out, so a server restart is not met by every client at once
   };
 }
 
-export function disconnect() { wanted = false; ws?.close(); }
+export function disconnect() { wanted = false; clearTimeout(retry); ws?.close(); }
 
 function emit(t, m) {
   for (const fn of listeners.get(t) ?? []) fn(m);

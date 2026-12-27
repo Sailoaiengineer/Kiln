@@ -42,6 +42,17 @@ services:
       KILN_MAIL_FROM: ${KILN_MAIL_FROM:-}
       # Set to 1 only when exactly one reverse proxy (see docs/DEPLOY.md) sits in front of Kiln.
       KILN_TRUST_PROXY: ${KILN_TRUST_PROXY:-0}
+      # Optional settings (docs/DEPLOY.md). A variable in .env reaches the server only when it is listed here.
+      KILN_MAX_MEMBERS: ${KILN_MAX_MEMBERS:-}
+      KILN_OLLAMA_URL: ${KILN_OLLAMA_URL:-}
+      KILN_OLLAMA_MODELS: ${KILN_OLLAMA_MODELS:-}
+      KILN_RATE_IP_PER_MIN: ${KILN_RATE_IP_PER_MIN:-}
+      KILN_RATE_USER_PER_MIN: ${KILN_RATE_USER_PER_MIN:-}
+      KILN_RATE_WRITES_PER_MIN: ${KILN_RATE_WRITES_PER_MIN:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       # Optional --runtime for run containers (runsc, sysbox-runc). Empty means the daemon's default runtime.
       KILN_DOCKER_RUNTIME: ${KILN_DOCKER_RUNTIME:-}
     ports:

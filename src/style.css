@@ -120,7 +120,7 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .45; cu
 
 /* ---------- Shell (VS Code layout) ---------- */
 .shell { height: 100vh; display: grid; grid-template-rows: 30px minmax(0, 1fr) 22px; grid-template-columns: 48px auto auto minmax(0, 1fr) auto; grid-template-areas: "top top top top top" "rail sidebar sash main side" "status status status status status"; }
-.titlebar { grid-area: top; display: grid; grid-template-columns: 1fr minmax(200px, 600px) 1fr; align-items: center; gap: 8px; padding: 0 6px 0 0; background: var(--bg-panel); border-bottom: 1px solid var(--border); -webkit-app-region: drag; }
+.titlebar { grid-area: top; display: grid; grid-template-columns: 1fr minmax(200px, 400px) 1fr; align-items: center; gap: 8px; padding: 0 6px 0 0; background: var(--bg-panel); border-bottom: 1px solid var(--border); -webkit-app-region: drag; }
 .titlebar button, .titlebar a, .titlebar input { -webkit-app-region: no-drag; }
 .tb-left, .tb-right { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .tb-right { justify-content: flex-end; }

@@ -18,8 +18,9 @@ const MINUTE = 60e3;
 const USER_COLS = 'id, email, name, title, color';
 const INVALID = 'Invalid email or password';
 // Per-IP limits go through the router's route option, so they honour trustProxy like every other route.
-const LOGIN_IP = { windowMs: 10 * MINUTE, max: 20, key: 'ip' };
-const SIGNUP_IP = { windowMs: 60 * MINUTE, max: 5, key: 'ip' };
+// Successful requests count too, so they must leave room for an office, school or mobile carrier behind one address.
+const LOGIN_IP = { windowMs: 10 * MINUTE, max: 100, key: 'ip' };
+const SIGNUP_IP = { windowMs: 60 * MINUTE, max: 50, key: 'ip' };
 // Failed attempts per account. Only failures count; a successful login clears the email's count.
 const EMAIL_FAILURES = { windowMs: 15 * MINUTE, max: 10 };
 const PASSWORD_FAILURES = { windowMs: 15 * MINUTE, max: 5 };

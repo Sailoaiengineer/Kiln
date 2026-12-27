@@ -12,8 +12,8 @@ import { WS_LIMITS, createHeartbeat, sendBounded } from '../../lib/ws.js';
 import { createLimiter } from '../../lib/ratelimit.js';
 
 const NAME_RE = /^(project|scene):[A-Za-z0-9_-]{1,64}$/;
-// Kept at 2 MB (not the /ws 1 MB): one pasted file is one Yjs update, and a rejected update would loop on reconnect.
-const MAX_MSG = 2 * 1024 * 1024;
+// One paste, or everything typed offline, is one Yjs update, and a refused one stops the client's sync for good.
+const MAX_MSG = 16 * 1024 * 1024;
 const RATE = { windowMs: 1000, max: 100 }; // Yjs and awareness frames per socket per second (awareness bursts are normal)
 const AWARENESS_FLUSH_MS = 50; // awareness changes in one window go to each client as one frame
 const MAX_DOC_TEXT = 50 * 1024 * 1024; // stored state bytes per doc (encodeStateAsUpdate), enforced in applyEdit
@@ -163,12 +163,19 @@ export default {
     const roleStmt = db.prepare('SELECT role FROM members WHERE project_id = ? AND user_id = ?');
     const roleOf = (projectId, userId) => roleStmt.get(projectId, userId)?.role ?? null;
 
-    const send = (conn, bytes) => sendBounded(conn.ws, bytes, lim.maxBuffered);
+    // The first full copy of a big project can exceed maxBuffered by itself, so it does not count while it is on its way.
+    const send = (conn, bytes) => {
+      if (conn.initial && conn.ws.bufferedAmount <= lim.maxBuffered) conn.initial = 0;
+      return sendBounded(conn.ws, bytes, lim.maxBuffered + conn.initial);
+    };
+    const projectStmt = db.prepare('SELECT 1 FROM projects WHERE id = ?');
+    const projectGone = (name) => !projectStmt.get(name.slice(name.indexOf(':') + 1));
 
     function persist(room) {
       clearTimeout(room.saveTimer); room.saveTimer = null;
       if (room.dirtySince === null) return true;
       try {
+        if (projectGone(room.name)) { room.dirtySince = null; return true; } // a late writer must not bring a deleted project back
         const state = Y.encodeStateAsUpdate(room.doc);
         db.prepare(UPSERT).run(room.name, state, Date.now());
         room.bytes = state.byteLength; room.exact = true;
@@ -308,7 +315,11 @@ export default {
         const type = decoding.readVarUint(dec);
         if (type === MSG_SYNC) {
           const step = decoding.readVarUint(dec);
-          if (step === 0) return send(conn, frame(MSG_SYNC, (e) => syncProtocol.readSyncStep1(dec, e, room.doc)));
+          if (step === 0) {
+            const reply = frame(MSG_SYNC, (e) => syncProtocol.readSyncStep1(dec, e, room.doc));
+            if (send(conn, reply)) conn.initial = reply.byteLength;
+            return;
+          }
           if (step > 2) throw new Error('unknown sync step');
           if (role !== 'Viewer') applyEdit(room, conn, decoding.readVarUint8Array(dec));
         } else if (type === MSG_AWARENESS) {
@@ -326,7 +337,7 @@ export default {
       const projectId = name.slice(name.indexOf(':') + 1);
       if (!roleOf(projectId, user.id)) return ws.close(4403, 'Not a project member');
       if ([...conns].filter(c => c.user.id === user.id).length >= 20) return ws.close(4408, 'Too many live connections');
-      const conn = { ws, user, projectId, room: null, closed: false, controlled: new Set(), id: ++seq };
+      const conn = { ws, user, projectId, room: null, closed: false, controlled: new Set(), id: ++seq, initial: 0 };
       conns.add(conn);
       heartbeat.track(ws);
       const fail = (e) => { ctx.log('error', e); ws.close(1011, 'Internal error'); };
@@ -346,6 +357,7 @@ export default {
     ctx.services.sync = {
       getDoc,
       loadedDocs: () => [...rooms.keys()],
+      flush() { for (const room of rooms.values()) persist(room); }, // writes pending edits now (the in-page build, before it exports the database)
       async previewFiles(projectId) {
         const files = projectFiles(await getDoc(`project:${projectId}`));
         return { keys: () => files.keys(), get: path => {
@@ -385,6 +397,20 @@ export default {
       disconnectUser(projectId, userId) {
         for (const c of [...conns]) if (c.projectId === projectId && c.user.id === userId) c.ws.close(4403, 'Removed from project');
       },
+    };
+
+    // Deleting a project deletes its documents too, loaded or stored.
+    ctx.services.sync.dropProject = (projectId) => {
+      for (const name of [`project:${projectId}`, `scene:${projectId}`]) {
+        const room = rooms.get(name);
+        if (room) {
+          rooms.delete(name);
+          for (const c of room.conns) c.room = null;
+          for (const t of [room.saveTimer, room.unloadTimer, room.awareTimer]) clearTimeout(t);
+          room.awareness.destroy(); room.doc.destroy();
+        }
+        db.prepare('DELETE FROM yjs_docs WHERE name = ?').run(name);
+      }
     };
 
     closers.set(ctx, () => {

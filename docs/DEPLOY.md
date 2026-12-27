@@ -68,7 +68,7 @@ Put these in `.env` next to `docker-compose.yml`. `chmod 600 .env`, and never co
 | `KILN_SECRET_KEY` | **yes** | 64 hex characters, e.g. `openssl rand -hex 32`. Encrypts every saved provider API key. The server refuses to start without it. Back it up separately from the database. |
 | `KILN_PUBLIC_URL` | **yes** | The public address users open, e.g. `https://kiln.example.com`. Used in invite links, OAuth redirects and email links. |
 | `DOCKER_GID` | **yes** | Host docker group id, see step 3 above. |
-| `KILN_TRUST_PROXY` | recommended | `1` when exactly one reverse proxy that appends to `X-Forwarded-For` sits in front of Kiln. Without it, rate limits see the proxy's address for every user. Leave it unset with no proxy. |
+| `KILN_TRUST_PROXY` | recommended | `1` when exactly one reverse proxy that appends to `X-Forwarded-For` sits in front of Kiln. Without it, rate limits see the proxy's address for every user, so all visitors together get 50 sign-ups an hour. Leave it unset with no proxy. |
 | `KILN_DOCKER_RUNTIME` | no | `--runtime` for run containers, e.g. `runsc`. Empty means the daemon's default. |
 | `KILN_MAX_MEMBERS` | no | Members per project (default 50). |
 | `KILN_OLLAMA_URL` | no | Base URL of a local Ollama server, e.g. `http://192.168.1.20:11434`. Unset turns Ollama off. Only the server reads it, so no member or request can make Kiln fetch another address. Inside Docker, `localhost` is the container itself: use the host's LAN address. |
@@ -77,7 +77,7 @@ Put these in `.env` next to `docker-compose.yml`. `chmod 600 .env`, and never co
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | no | Turn on OAuth sign-in. Step by step: [SIGN-IN-SETUP.md](SIGN-IN-SETUP.md). |
 | `KILN_MAIL_TRANSPORT` | no | `resend` (the default in production) or `console`. `console` (the default elsewhere) writes each mail, links included, to the log and sends nothing. Production with `console` logs a warning at startup. |
 | `KILN_RESEND_API_KEY` | with `resend` | Resend API key. The server refuses to start with `resend` and no key. |
-| `KILN_MAIL_FROM` | with `resend` | Sender, e.g. `Kiln <no-reply@kiln.example.com>`, from a domain verified in Resend. The default `Kiln <no-reply@localhost>` is not a verified sender, so set this. |
+| `KILN_MAIL_FROM` | with `resend` | Sender, e.g. `Kiln <no-reply@kiln.example.com>`, from a domain verified in Resend. The server refuses to start with `resend` and no sender. |
 
 The container already sets `NODE_ENV=production`, `KILN_SANDBOX=docker`, `KILN_DATA=/var/lib/kiln` and
 `KILN_DB=/var/lib/kiln/kiln.db`. Do not change `KILN_SANDBOX` to `process` in production: the process driver has no
@@ -90,6 +90,8 @@ KILN_SECRET_KEY=<openssl rand -hex 32>
 KILN_PUBLIC_URL=https://kiln.example.com
 KILN_TRUST_PROXY=1
 DOCKER_GID=996
+KILN_RESEND_API_KEY=<key from resend.com>
+KILN_MAIL_FROM=Kiln <no-reply@kiln.example.com>
 ```
 
 ## Start
@@ -130,6 +132,10 @@ server {
     server_name kiln.example.com;
     ssl_certificate     /etc/letsencrypt/live/kiln.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/kiln.example.com/privkey.pem;
+
+    # WebSocket and asset URLs carry the session token, so log the path without the query string.
+    # Put this line in the http block: log_format kiln '$remote_addr [$time_local] "$request_method $uri" $status $body_bytes_sent';
+    access_log /var/log/nginx/kiln.log kiln;
 
     client_max_body_size 21m;   # 20 MB 3D assets plus JSON overhead
 

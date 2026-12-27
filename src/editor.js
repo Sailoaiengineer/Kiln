@@ -77,10 +77,16 @@ monaco.editor.defineTheme('kiln-dark', {
 registerLanguages(monaco);
 export const langOf = (p) => languageForPath(p).id;
 
+let lastDiags = []; // the last run's problems, so a file opened later is marked too
+const markModel = (path, m) => monaco.editor.setModelMarkers(m, 'kiln-run', toMonacoMarkers(lastDiags, path, monaco.MarkerSeverity));
+
 // One Monaco model per path while a project is open; contents come from the project's Y.Doc through y-monaco.
 const models = new Map();
 export const modelFor = (path) => {
-  if (!models.has(path)) models.set(path, monaco.editor.createModel('', langOf(path), monaco.Uri.parse('file:///' + path)));
+  if (!models.has(path)) {
+    models.set(path, monaco.editor.createModel('', langOf(path), monaco.Uri.parse('file:///' + path)));
+    markModel(path, models.get(path));
+  }
   return models.get(path);
 };
 
@@ -108,7 +114,7 @@ export function attachProject(d, aw, pid) {
   binding?.destroy(); binding = null;
   editor?.setModel(null);
   for (const m of models.values()) m.dispose();
-  models.clear();
+  models.clear(); lastDiags = [];
   for (const k of Object.keys(viewStates)) delete viewStates[k];
   doc = d; awareness = aw; projectId = pid; current = null;
 }
@@ -304,7 +310,8 @@ export const getEditor = () => editor; // Edit and Selection menu commands (src/
 
 // Run diagnostics as squiggles: clears every file, then marks the ones in the list.
 export function setDiagnostics(diags) {
-  for (const [path, m] of models) monaco.editor.setModelMarkers(m, 'kiln-run', toMonacoMarkers(diags, path, monaco.MarkerSeverity));
+  lastDiags = diags;
+  for (const [path, m] of models) markModel(path, m);
 }
 
 export function reveal(line, column = 1) {

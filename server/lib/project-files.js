@@ -14,14 +14,12 @@ export function projectFiles(doc) {
     const alias = text?.getAttribute?.('kilnPath');
     let path = legal(alias) ? alias : key;
     if (!legal(path)) continue;
-    for (let i = 1; paths.has(path); i++) path = 'recovered-' + i + '-' + key.slice(-220).replaceAll('/', '_');
+    for (let i = 1; paths.has(path); i++) path = 'recovered-' + i + '-' + (legal(alias) ? alias : key).slice(-220).replaceAll('/', '_');
     paths.set(path, key);
   }
   const view = new Map([...paths].map(([path, key]) => [path, raw.get(key)]));
-  view.set = (path, text) => {
+  const put = (path, text, key) => {
     if (!legal(path)) throw new Error('Invalid path');
-    let key = paths.get(path) ?? path;
-    if (!paths.has(path) && raw.has(key)) key = 'kiln-' + crypto.randomUUID();
     doc.transact(() => {
       raw.set(key, text);
       if (key !== path) text.setAttribute('kilnPath', path);
@@ -29,6 +27,12 @@ export function projectFiles(doc) {
     paths.set(path, key);
     return Map.prototype.set.call(view, path, text);
   };
+  // Not crypto.randomUUID: it is missing on plain-http pages.
+  const ownKey = () => `kiln-${doc.clientID.toString(36)}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  view.set = (path, text) => put(path, text, paths.get(path) ?? (raw.has(path) ? ownKey() : path));
+  // For files people create: two of them can pick the same name before they sync. Under the path as key they would share one
+  // map entry and one text would be lost; with a key each, both stay and one shows as recovered-N.
+  view.create = (path, text) => put(path, text, ownKey());
   view.delete = path => {
     if (!paths.has(path)) return false;
     raw.delete(paths.get(path));

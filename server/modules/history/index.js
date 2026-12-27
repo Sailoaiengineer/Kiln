@@ -66,7 +66,9 @@ export default {
     const ageStmt = db.prepare(`DELETE FROM history_versions WHERE created_at < ? AND (reason = 'delete' OR id != (SELECT h.id FROM history_versions h
       WHERE h.project_id = history_versions.project_id AND h.path = history_versions.path ORDER BY h.created_at DESC, h.rowid DESC LIMIT 1))`);
     const sizeStmt = db.prepare('SELECT COALESCE(SUM(size), 0) AS n FROM history_versions WHERE project_id = ?');
-    const oldestStmt = db.prepare('SELECT id, size FROM history_versions WHERE project_id = ? ORDER BY created_at, rowid LIMIT 100');
+    // Like ageStmt, never the newest version of a live path.
+    const oldestStmt = db.prepare(`SELECT id, size FROM history_versions WHERE project_id = ? AND (reason = 'delete' OR id != (SELECT h.id FROM history_versions h
+      WHERE h.project_id = history_versions.project_id AND h.path = history_versions.path ORDER BY h.created_at DESC, h.rowid DESC LIMIT 1)) ORDER BY created_at, rowid LIMIT 100`);
     const deleteStmt = db.prepare('DELETE FROM history_versions WHERE id = ?');
     const listStmt = db.prepare(`SELECT id, path, created_at AS createdAt, reason, size, authors FROM history_versions
       WHERE project_id = ? AND path = ? ORDER BY created_at DESC, rowid DESC LIMIT ${LIST_MAX}`);

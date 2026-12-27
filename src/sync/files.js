@@ -54,7 +54,7 @@ export function createFile(doc, path, content = '') {
   checkPath(path);
   const m = filesMap(doc);
   if (clashes(m, path)) throw new Error(`File exists: ${path}`);
-  m.set(path, new Y.Text(content));
+  m.create(path, new Y.Text(content));
 }
 
 // Rename the existing shared text in place so concurrent edits retain their target.

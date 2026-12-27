@@ -46,6 +46,8 @@ function main() {
   let pendingRoute = null; // deep-link route waiting for an app window
   let creating = null; // role of the window whose webContents is being created
   let quitting = false;
+  let closedDown = false; // the local server has saved and stopped
+  let started = false; // the first window has been asked for
 
   const persist = () => {
     saving = saving.then(() => saveSettings(settingsFile, settings)).catch((err) => log('could not save settings:', err.message));
@@ -84,9 +86,10 @@ function main() {
   });
   // Waits for a server start in flight, closes the local server and the last settings write, then really quits.
   app.on('before-quit', (event) => {
+    if (closedDown) return;
+    event.preventDefault(); // also for a second quit while the first is still saving
     if (quitting) return;
     quitting = true;
-    event.preventDefault();
     (localStarting ?? Promise.resolve())
       .catch(() => null)
       .then(() => localServer?.close())
@@ -95,6 +98,7 @@ function main() {
       .finally(() => {
         localServer = null;
         localStarting = null;
+        closedDown = true;
         app.quit();
       });
   });
@@ -357,6 +361,8 @@ function main() {
       appWin.loadURL(new URL(route, appBase).href);
     } else {
       pendingRoute = route;
+      // macOS keeps running with no window. While starting up, the window on its way takes the route.
+      if (started && BrowserWindow.getAllWindows().length === 0) openFromSettings();
     }
   }
 
@@ -403,6 +409,7 @@ function main() {
     }
     const link = findDeepLinkArg(process.argv);
     if (link) handleLink(link);
+    started = true;
     await openFromSettings();
   });
 }

@@ -266,6 +266,7 @@ export default {
       requireRole(db, pid, user.id, isBuiltin ? 'Editor' : 'Admin');
 
       const cur = db.prepare('SELECT * FROM project_extensions WHERE project_id = ? AND ext_id = ?').get(pid, extId);
+      if (!cur && !BUILTIN_BY_ID.get(extId)?.defaultInstalled) throw new HttpError(409, 'Install the extension first');
       const enabled = typeof body?.enabled === 'boolean' ? (body.enabled ? 1 : 0) : (cur ? cur.enabled : 1);
       const config = body?.config && typeof body.config === 'object' && !Array.isArray(body.config)
         ? JSON.stringify(body.config)

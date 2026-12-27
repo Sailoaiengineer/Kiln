@@ -153,3 +153,27 @@ test('a non-member is denied (close 4403) and is not retried', async () => {
     useToken(alice.token);
   }
 });
+
+test('edits typed offline still reach the server when the document is released before the reconnect', async () => {
+  const t = await tab();
+  const sockets = [];
+  const keep = (req, socket) => sockets.push(socket);
+  server.on('upgrade', keep);
+  useToken(alice.token);
+  const a = t.openDoc(docName);
+  try {
+    await a.whenSynced;
+    sockets[0].destroy();
+    await waitFor(() => a.status() === 'offline');
+    createFile(a.doc, 'offline-then-switched.js', 'kept');
+    assert.equal(t.hasUnsent(), true);
+    a.release(); // a project switch
+    const pid = docName.slice('project:'.length);
+    const t0 = Date.now();
+    while ((await app.ctx.services.sync.getProjectFiles(pid)).get('offline-then-switched.js') !== 'kept') {
+      if (Date.now() - t0 > 6000) throw new Error('the offline edit never arrived');
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await waitFor(() => !t.hasUnsent());
+  } finally { server.off('upgrade', keep); a.release(); }
+});

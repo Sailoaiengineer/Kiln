@@ -3,6 +3,8 @@ import http from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { join, normalize, extname, resolve, sep } from 'node:path';
 import { mkdirSync } from 'node:fs';
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import { loadConfig } from './lib/config.js';
 import { openDb, migrate } from './lib/db.js';
 import { coreMigrations } from './lib/core-schema.js';
@@ -13,6 +15,9 @@ import { userForToken, sha256 } from './lib/access.js';
 import { modules } from './modules/index.js';
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.wasm': 'application/wasm', '.glb': 'model/gltf-binary' };
+
+const COMPRESS = new Set(['.html', '.js', '.css', '.json', '.svg', '.ttf', '.wasm']);
+const gzipAsync = promisify(gzip);
 
 export async function createApp(overrides = {}) {
   const config = loadConfig(overrides);
@@ -50,6 +55,7 @@ export async function createApp(overrides = {}) {
   }, overrides.sessionSweepMs ?? 5000);
   sweep.unref();
 
+  const zipped = new Map(); // file -> { mtimeMs, body: Promise<Buffer> }: each build file is compressed once
   const distDir = resolve(overrides.distDir ?? join(import.meta.dirname, '..', 'dist'));
   const server = http.createServer(async (req, res) => {
     if (await router.handle(req, res, ctx, auth)) return;
@@ -59,10 +65,20 @@ export async function createApp(overrides = {}) {
       let p = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^([/\\])+/, '');
       let file = resolve(distDir, p || 'index.html');
       if (file !== distDir && !file.startsWith(distDir + sep)) return send(res, 400, { error: 'Bad path' });
-      if (!(await stat(file).catch(() => null))?.isFile()) file = join(distDir, 'index.html');
-      const body = await readFile(file);
+      let info = await stat(file).catch(() => null);
+      const hashed = file.startsWith(join(distDir, 'assets') + sep); // Vite puts a content hash in these names
+      if (!info?.isFile()) {
+        if (hashed) return send(res, 404, { error: 'Not found' }); // a tab from before a deploy must not get HTML as a script
+        file = join(distDir, 'index.html');
+        info = await stat(file);
+      }
+      const cache = { 'cache-control': hashed ? 'public, max-age=31536000, immutable' : 'no-cache', vary: 'accept-encoding' };
+      const zip = COMPRESS.has(extname(file)) && /\bgzip\b/.test(req.headers['accept-encoding'] ?? '');
+      if (zip && zipped.get(file)?.mtimeMs !== info.mtimeMs) zipped.set(file, { mtimeMs: info.mtimeMs, body: readFile(file).then((b) => gzipAsync(b)).catch((e) => { zipped.delete(file); throw e; }) });
+      const body = await (zip ? zipped.get(file).body : readFile(file));
+      if (zip) cache['content-encoding'] = 'gzip';
       const framing = extname(file) === '.html' ? { 'content-security-policy': "frame-ancestors 'self'", 'x-frame-options': 'SAMEORIGIN' } : {};
-      res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream', ...framing });
+      res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream', ...cache, ...framing });
       res.end(body);
     } catch { send(res, 404, { error: 'Not found' }); }
   });

@@ -36,7 +36,11 @@ export function matchesKeys(keys, e, isMac = false) {
   if (key === ',') return k === ',' || code === 'Comma';
   if (key === '\\') return k === '\\' || code === 'Backslash';
   if (key === 'tab') return k === 'tab';
-  return k === key || code.toLowerCase() === 'key' + key;
+  if (k === key) return true;
+  // The physical key counts only when the layout types no Latin letter there (Cyrillic, Greek) or Option changed it on a Mac.
+  // Otherwise AZERTY's Ctrl+Z (on KeyW) would close the editor, and AltGr+N would open a file instead of typing a letter.
+  const altGr = !isMac && e.ctrlKey && e.altKey;
+  return !/^[\x20-\x7e]$/.test(k) && !altGr && code.toLowerCase() === 'key' + key;
 }
 // Label for menus/palette: 'Ctrl+Shift+P' -> '⇧⌘P' on Mac.
 export const keyLabel = (keys, isMac = false) => !keys ? '' : isMac

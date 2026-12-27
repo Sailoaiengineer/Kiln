@@ -80,3 +80,9 @@ test('changeSpan: one span that turns a into b, leaving the untouched ends alone
   }
   assert.deepEqual(changeSpan('hello world', 'hello there'), { start: 6, del: 5, ins: 'there' });
 });
+
+test('replaceInText: ^ and $ work on every line, like the search, and CRLF endings stay', () => {
+  assert.equal(replaceInText('  a;\n  b;\n\n  c;', '^ +', { regex: true }, ''), 'a;\nb;\n\nc;');
+  assert.equal(replaceInText('a;\r\nb;\r\n', ';$', { regex: true }, ''), 'a\r\nb\r\n');
+  assert.equal(findInText('a;\r\nb;\r\n', buildMatcher(';$', { regex: true }).re).length, 2);
+});

@@ -18,7 +18,7 @@ export function buildMatcher(query, { matchCase = false, wholeWord = false, rege
 export function findInText(text, re) {
   const out = [];
   if (!re) return out;
-  text.split('\n').forEach((lineText, i) => {
+  text.split(/\r?\n/).forEach((lineText, i) => {
     for (const m of lineText.matchAll(re)) {
       if (m[0].length) out.push({ line: i + 1, col: m.index + 1, len: m[0].length, lineText });
     }
@@ -74,7 +74,9 @@ export function searchFiles(entries, query, opts = {}) {
 export function replaceInText(text, query, opts = {}, replacement = '') {
   const { re } = buildMatcher(query, opts);
   if (!re) return text;
-  return text.replace(re, opts.regex ? replacement : () => replacement);
+  // Line by line, as findInText matches, so ^ and $ work on every line and the count shown is the count replaced.
+  const to = opts.regex ? replacement : () => replacement;
+  return text.split(/(\r?\n)/).map((s, i) => (i % 2 ? s : s.replace(re, to))).join('');
 }
 
 // The single span that turns `a` into `b`: { start, del, ins }. Applying it keeps text outside the span (and collaborators' cursors) intact.

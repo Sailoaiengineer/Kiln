@@ -240,7 +240,7 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx
   const containerName = `kiln-run-${randomUUID()}`;
   const workdir = path.join(ctx.dataDir, 'runs', randomUUID());
   const owner = ownerFor(ctx.driver);
-  const st = { child: null, stop: null, pending: [], stdinEnded: false, killed: false, truncated: false, outBytes: 0, finished: false };
+  const st = { child: null, last: false, stop: null, pending: [], stdinEnded: false, killed: false, truncated: false, outBytes: 0, finished: false };
   const notice = (text) => onOutput('system', text);
 
   async function prepare() {
@@ -282,8 +282,9 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx
         return;
       }
       st.child = child;
+      st.last = i === steps.length - 1;
       child.stdin.on('error', () => {}); // EPIPE when the program exits without reading its stdin
-      for (const chunk of st.pending.splice(0)) child.stdin.write(chunk);
+      if (st.last) for (const chunk of st.pending.splice(0)) child.stdin.write(chunk); // input is for the program, not its compiler
       if (st.stdinEnded) child.stdin.end();
 
       let exitInfo = null;
@@ -367,8 +368,8 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx
 
   const write = (data) => {
     if (st.finished || st.stdinEnded) return;
-    if (st.child) st.child.stdin.write(data);
-    else st.pending.push(data); // between steps or before the first spawn: delivered to the next step
+    if (st.child && st.last) st.child.stdin.write(data);
+    else st.pending.push(data); // typed before the program started: delivered when it does
   };
   // Closing stdin applies to every later step too: a program after an EOF-ed step gets EOF immediately.
   const closeStdin = () => {
@@ -505,6 +506,12 @@ async function openShell(o, ctx) {
     let want;
     try { want = new Map(checkFiles(desired)); } catch (e) { onOutput('stdout', `\r\n[sync stopped: ${e.message}]\r\n`); return; }
     const writes = [...want].filter(([p, c]) => mirror.get(p) !== c);
+    const remove = (p) => execFileP('docker', ['exec', '-u', `${owner}:${owner}`, name, 'rm', '-rf', '--', `/work/${p}`], { timeout: 30000 });
+    // Deletions first: docker cp cannot put a file where a folder was, or the reverse.
+    for (const p of [...mirror.keys()].filter((k) => !want.has(k))) {
+      const folder = writes.find(([w]) => p.startsWith(w + '/'))?.[0]; // this folder is a file now
+      await remove(folder ?? p).then(() => mirror.delete(p), () => {});
+    }
     if (writes.length) {
       const stage = `${workdir}.sync-${randomUUID()}`;
       try {
@@ -516,10 +523,6 @@ async function openShell(o, ctx) {
       } finally {
         await rm(stage, { recursive: true, force: true }).catch(() => {});
       }
-    }
-    for (const p of [...mirror.keys()].filter((k) => !want.has(k))) {
-      await execFileP('docker', ['exec', '-u', `${owner}:${owner}`, name, 'rm', '-rf', '--', `/work/${p}`], { timeout: 30000 })
-        .then(() => mirror.delete(p), () => {});
     }
   };
   const sync = (files) => {

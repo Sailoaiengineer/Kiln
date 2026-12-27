@@ -126,6 +126,7 @@ export function createGitHub({ token, fetch = globalThis.fetch, apiBase = 'https
 
     async getBranchHead(owner, repo, branch) {
       const { data } = await request('GET', `${repoPath(owner, repo)}/git/ref/heads/${refPath(branch)}`);
+      if (!data.object) throw new HttpError(404, `Branch ${branch} was not found on GitHub`); // GitHub lists the refs that start with the name
       return data.object.sha;
     },
 

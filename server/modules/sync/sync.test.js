@@ -216,14 +216,14 @@ test('disconnectUser closes that user connections to the project docs only', asy
   } finally { await t.close(); }
 });
 
-test('messages over 2 MB close the connection with 1009', async () => {
+test('messages over 16 MB close the connection with 1009', async () => {
   const t = await boot();
   try {
     const { owner, name } = setupProject(t.ctx);
     const c = connectY(t.port, owner.token, name);
     await c.synced;
     const code = closeCode(c.ws);
-    c.ws.send(new Uint8Array(2 * 1024 * 1024 + 1));
+    c.ws.send(new Uint8Array(16 * 1024 * 1024 + 1));
     assert.equal(await code, 1009);
   } finally { await t.close(); }
 });
@@ -662,5 +662,44 @@ test('a keystroke in a 44 MB project at the file cap is relayed with p95 under 2
     const p95 = lat[Math.floor(0.95 * lat.length)];
     assert.ok(p95 < 20, `p95 ${p95.toFixed(1)} ms`);
     e.close(); o.close();
+  } finally { await t.close(); }
+});
+
+test('deleting a project removes its stored documents, tells every member, and a late writer cannot bring them back', async () => {
+  const t = await boot();
+  try {
+    const { pid, owner, editor, name } = setupProject(t.ctx);
+    const s = t.ctx.services.sync;
+    await s.writeFile(pid, 'secret.txt', 'source');
+    const c = connectY(t.port, editor.token, name);
+    await c.synced;
+    await until(() => storedDoc(t.ctx.db, name));
+    const told = [];
+    const toUser = t.ctx.hub.toUser;
+    t.ctx.hub.toUser = (id, m) => { if (m.t === 'project.member') told.push([id, m.role, m.deleted]); return toUser(id, m); };
+    const code = closeCode(c.ws);
+    assert.equal((await t.api('DELETE', `/api/projects/${pid}`, undefined, owner.token)).status, 200);
+    assert.equal(await code, 4403);
+    assert.ok(told.some(([id, role, deleted]) => id === editor.user.id && role === null && deleted));
+    await s.writeFile(pid, 'late.txt', 'x');
+    s.flush();
+    assert.equal(storedDoc(t.ctx.db, name), null);
+  } finally { await t.close(); }
+});
+
+test('a slow joiner of a big project survives edits made while its first copy is on the way', { timeout: 20000 }, async () => {
+  const t = await boot({ realtime: { maxBuffered: 256 * 1024 } });
+  try {
+    const { pid, owner, name } = setupProject(t.ctx);
+    const s = t.ctx.services.sync;
+    const big = 'z'.repeat(1024 * 1024);
+    for (let i = 0; i < 24; i++) await s.writeFile(pid, `big${i}.txt`, big);
+    const c = connectY(t.port, owner.token, name);
+    c.ws.on('open', () => c.ws._socket.pause());
+    await sleep(300);
+    await s.writeFile(pid, 'edit.txt', 'made meanwhile');
+    c.ws._socket.resume();
+    await until(() => text(c, 'edit.txt') === 'made meanwhile', 8000);
+    c.close();
   } finally { await t.close(); }
 });

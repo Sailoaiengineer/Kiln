@@ -298,3 +298,15 @@ test('blockedAncestor finds a folder the sandbox user cannot enter', async () =>
     assert.equal(blockedAncestor(join(base, 'private/data/not-yet')), null);
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
+
+test('input typed while an earlier step runs reaches the program, not the compiler', async (t) => {
+  const { sb } = await setup(t);
+  const out = [];
+  const h = sb.run({ files: {}, steps: [
+    { cmd: [NODE, '-e', "process.stdin.on('data', () => {}); setTimeout(() => process.exit(0), 400)"], timeoutMs: 5000, memMb: null },
+    { cmd: [NODE, '-e', "process.stdin.once('data', (d) => { process.stdout.write('got:' + d); process.exit(0); })"], timeoutMs: 5000, memMb: null },
+  ], onOutput: (s, x) => out.push([s, x]) });
+  setTimeout(() => h.write('42\n'), 150);
+  assert.equal((await h.done).code, 0);
+  assert.equal(stdoutOf(out), 'got:42\n');
+});

@@ -102,7 +102,7 @@ export const MENUS = [
 export function itemState(item, { isMac = IS_MAC, get = getCommand } = {}) {
   const c = item.cmd ? get(item.cmd) : null;
   const enabled = item.sub ? true : !!c && (!c.when || c.when());
-  return { label: item.label ?? c?.title ?? item.cmd, hint: c?.keys ? keyLabel(c.keys, isMac) : (item.hint ?? ''), enabled, sub: item.sub ?? null };
+  return { label: item.label ?? c?.title ?? item.cmd, hint: c?.keys ? keyLabel(c.keys, isMac) : keyLabel(item.hint ?? '', isMac), enabled, sub: item.sub ?? null };
 }
 
 // Mounts the bar into `host` and wires the dropdowns. Called again after each shell re-render; the previous wiring is dropped.

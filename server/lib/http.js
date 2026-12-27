@@ -13,9 +13,16 @@ const SECURITY_HEADERS = { 'x-content-type-options': 'nosniff', 'referrer-policy
 
 // The client address for rate limits. X-Forwarded-For is read only with config.trustProxy: the one trusted proxy appends the
 // address it saw as the rightmost entry, and anything to its left was sent by the client.
+let warnedProxy = false;
 export function clientIp(req, config) {
   const socketIp = req.socket?.remoteAddress ?? '';
-  if (!config?.trustProxy) return socketIp;
+  if (!config?.trustProxy) {
+    if (!warnedProxy && process.env.NODE_ENV === 'production' && req.headers['x-forwarded-for']) {
+      warnedProxy = true;
+      console.warn('[warn] Requests arrive through a proxy but KILN_TRUST_PROXY is not 1: every visitor shares one sign-up and sign-in limit.');
+    }
+    return socketIp;
+  }
   const hops = String(req.headers['x-forwarded-for'] ?? '').split(',').map((h) => h.trim()).filter(Boolean);
   return hops.at(-1) ?? socketIp;
 }
@@ -99,7 +106,7 @@ function readRaw(req, limit) {
     // On overflow keep draining (discarding) so the client still receives the 413 instead of a reset.
     req.on('data', (c) => { size += c.length; if (over) return; if (size > limit) { over = true; chunks.length = 0; reject(new HttpError(413, 'Body too large')); } else chunks.push(c); });
     req.on('end', () => { if (!over) resolve(Buffer.concat(chunks)); });
-    req.on('error', reject);
+    req.on('error', () => reject(new HttpError(400, 'Request aborted'))); // the client left: not a server error
   });
 }
 

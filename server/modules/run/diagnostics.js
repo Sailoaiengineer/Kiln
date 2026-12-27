@@ -130,7 +130,8 @@ function node(lines, rel) {
     if (!file) continue;
     const caret = lines.slice(i + 1, i + 4).find((x) => /^\s*\^+\s*$/.test(x));
     const column = f ? +f[3] : caret ? caret.indexOf('^') + 1 : 1;
-    const message = lines.find((x) => /^\w*(?:Error|Exception)(?: \[[^\]]+\])?: /.test(x))
+    const isError = (x) => /^\w*(?:Error|Exception)(?: \[[^\]]+\])?: /.test(x);
+    const message = (h ? lines.slice(i).find(isError) : null) ?? lines.find(isError)
       ?? lines.find((x) => /^[A-Za-z_$][\w$]*: .+$/.test(x)) ?? 'Error';
     return [diag(file, +(h ?? f)[2], column, 'error', message)];
   }
@@ -151,7 +152,7 @@ function ruby(lines, rel) {
 
 // PHP (log and display copies are both matched; parseDiagnostics dedupes): `... in /abs/file.php on line 3`
 function php(lines, rel) {
-  const re = /^(?:PHP )?(Parse error|Fatal error|Warning|Notice|Deprecated): (.+?) in (.+?)(?::| on line )(\d+)$/;
+  const re = /(?:^|PHP )(Parse error|Fatal error|Warning|Notice|Deprecated): (.+?) in (.+?)(?::| on line )(\d+)$/;
   return lines.flatMap((l) => {
     const m = re.exec(l);
     const file = m && rel(m[3]);

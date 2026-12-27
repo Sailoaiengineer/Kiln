@@ -9,7 +9,7 @@ import { languageForPath } from './languages/registry.js';
 import { api, get, post, patch, put, del, getToken, setToken } from './api.js';
 import * as rt from './realtime.js';
 import * as auth from './auth.js';
-import { openDoc, setLocalUser } from './sync/provider.js';
+import { dropAll, hasUnsent, openDoc, setLocalUser } from './sync/provider.js';
 import { filesMap, listTree, createFile, renameFile, deleteFile, observeFiles, checkPath } from './sync/files.js';
 import { mountRunPanel } from './run/run-panel.js';
 import { mountPreview } from './run/preview.js';
@@ -32,7 +32,7 @@ import { mountHistory } from './history/panel.js';
 import { desktopSignIn, startDesktopSignIn, cancelDesktopSignIn, showSignInSetup } from './account/oauth-desktop.js';
 import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink, noteAccount, loadAccount, noticeHtml, clearNotice } from './account/email.js';
 import { takeEmailLink } from './account/email-model.js';
-import { initPalette, openPalette, registerPaletteCommands } from './shell/palette.js';
+import { closeQuick, initPalette, openPalette, quickOpen, registerPaletteCommands } from './shell/palette.js';
 import { getTheme, setTheme, THEMES } from './theme.js';
 import { PERSONAL_MSG, projectLabel, sortProjects, pickStartProject } from './solo.js';
 
@@ -309,6 +309,7 @@ async function openFile(path) {
   if (P !== owner || S.active !== path) return;
   editor.openInEditor(path);
   runPanel?.refresh();
+  return true;
 }
 function closeTab(p) {
   const i = S.openTabs.indexOf(p);
@@ -354,6 +355,7 @@ function saveAs(path = S.active) {
 function saveFile() {
   if (!S.active) return;
   if (UNTITLED.test(S.active)) return saveAs();
+  if (P?.proj.status() !== 'connected') return toast('Offline. Your edits stay in this tab and sync when you reconnect.', 'triangle-alert');
   toast('Saved. Kiln saves as you type.', 'info');
 }
 // Imports a copy of picked files or a whole folder from this PC into the open project (text files only, no .git or node_modules).
@@ -365,11 +367,13 @@ function pickFromPc(folder) {
   if (folder) inp.webkitdirectory = true;
   inp.onchange = async () => {
     let added = 0, skipped = 0, firstPath = null;
+    const owner = P; // switching projects while files are read stops the import, so none land in the other project
     for (const f of inp.files) {
       let rel = f.webkitRelativePath ? f.webkitRelativePath.split('/').slice(1).join('/') : f.name;
       if (!rel || /(^|\/)(\.git|node_modules)\//.test(rel) || f.size > 1_000_000) { skipped++; continue; }
       try {
         const text = await f.text();
+        if (P !== owner) return toast(`Import stopped because you switched projects. ${added} file${added === 1 ? ' was' : 's were'} added.`, 'triangle-alert');
         if (text.includes('\0')) { skipped++; continue; }
         if (filesMap(P.proj.doc).has(rel)) { skipped++; continue; }
         createFile(P.proj.doc, rel, text); added++; firstPath ??= rel;
@@ -401,7 +405,7 @@ function ensureHistory() {
   return historyPanel;
 }
 // Opens a file at a line and column (run problems, preview console links).
-async function openLocation(file, line, column) { await openFile(file); ed?.reveal(line, column); }
+async function openLocation(file, line, column) { if (await openFile(file)) ed?.reveal(line, column); }
 function ensureRunPanel() {
   runPanel ??= mountRunPanel($('#panel'), {
     getProjectId: () => S.project,
@@ -653,7 +657,7 @@ function renderSearch() {
   if ($('.sv', host)) return;
   const st = { q: '', rep: '', cs: false, ww: false, re: false, inc: '', exc: '', files: [], error: '', collapsed: new Set() };
   const ROWS_MAX = 2000; // shortcut: rows past this are not drawn (counts stay exact), upgrade: virtual list
-  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : w === 'match' ? 'es' : 's'}`;
   host.innerHTML = `<div class="panel-head sv-head"><span class="sv-title">Search</span><span class="grow"></span>
     <button class="icon-btn" data-sv="refresh" title="Refresh" aria-label="Refresh search results">${icon('refresh', 14)}</button>
     <button class="icon-btn" data-sv="clear" title="Clear Search Results" aria-label="Clear search results">${icon('clear-all', 14)}</button>
@@ -745,12 +749,13 @@ function renderSearch() {
   $s('#sq').addEventListener('input', (e) => { st.q = e.target.value; later(); });
   $s('#sq').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { clearTimeout(timer); run(); }
-    else if (e.altKey && KEYS[e.key.toLowerCase()]) { e.preventDefault(); $s(`[data-sv=${KEYS[e.key.toLowerCase()]}]`).click(); }
+    else if (e.altKey && KEYS[e.code.slice(3).toLowerCase()]) { e.preventDefault(); $s(`[data-sv=${KEYS[e.code.slice(3).toLowerCase()]}]`).click(); } // code: Option changes key on a Mac
   });
   $s('#srep').addEventListener('input', (e) => { st.rep = e.target.value; });
   $s('#sinc').addEventListener('input', (e) => { st.inc = e.target.value; later(); });
   $s('#sexc').addEventListener('input', (e) => { st.exc = e.target.value; later(); });
-  host.addEventListener('click', (e) => {
+  // Assigned, not added: #view-search outlives a project switch, and the old project's Replace All must not run again.
+  host.onclick = (e) => {
     const b = e.target.closest('[data-sv]');
     if (!b || !host.contains(b)) return;
     const a = b.dataset.sv;
@@ -762,7 +767,7 @@ function renderSearch() {
     else if (a === 'det-toggle') { const d = $s('#sdet'); d.hidden = !d.hidden; b.setAttribute('aria-expanded', String(!d.hidden)); }
     else if (a === 'cs' || a === 'ww' || a === 're') { st[a] = !st[a]; b.setAttribute('aria-pressed', String(st[a])); run(); }
     else if (a === 'repall') replaceAll();
-  });
+  };
   $s('#sq').focus();
 }
 
@@ -916,8 +921,13 @@ function confirmDialog(title, text, okLabel, onOk, ic = 'info') {
 // One-field dialog; onOk(value) may throw to show an inline error.
 function promptDialog(title, label, value, okLabel, onOk) {
   dialog(title, `<label class="field"><span>${esc(label)}</span><input class="input mono" id="pd" value="${esc(value)}" aria-label="${esc(label)}"></label><div class="caption" id="pd-err" role="alert" style="color:#F85149"></div>`, `<button class="btn primary" id="pd-ok">${esc(okLabel)}</button><button class="btn ghost" data-act="close">Cancel</button>`);
-  const go = async () => { try { await onOk($('#pd').value.trim()); closeLayer(); } catch (e) { $('#pd-err').textContent = e.message; } };
-  $('#pd-ok').onclick = go;
+  const field = $('#pd'), ok = $('#pd-ok'), err = $('#pd-err');
+  const go = async () => {
+    if (ok.disabled) return; // a second Enter while the first is still running
+    ok.disabled = true;
+    try { await onOk(field.value.trim()); if (field.isConnected) closeLayer(); } catch (e) { err.textContent = e.message; } finally { ok.disabled = false; }
+  };
+  ok.onclick = go;
   $('#pd').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
 }
 function renderNotifs() {
@@ -978,6 +988,8 @@ function disconnectProject() {
   rt.send({ t: 'presence.leave', projectId: P.id });
   sceneBind?.destroy(); scenePres?.dispose(); sceneBind = scenePres = null;
   preview?.dispose(); preview = null;
+  if (S.pane === 'preview') { S.pane = '3d'; if ($('#ws')) setModel('off'); }
+  runPanel?.dispose(); runPanel = null; // its run, terminals and problems belong to the old project
   P.proj.release(); P.scene?.release();
   P = null;
 }
@@ -1002,14 +1014,22 @@ async function connectProject(id) {
   }));
   const onAware = () => syncViewers();
   proj.awareness.on('change', onAware); P.offs.push(() => proj.awareness.off('change', onAware));
-  P.offs.push(proj.onStatus((st) => { if (st === 'rejected') toast('Sync stopped. Copy unsaved edits before reloading.', 'triangle-alert'); if (st === 'denied') toast('You no longer have access to this project', 'triangle-alert'); }));
+  P.offs.push(proj.onStatus((st) => { if (st === 'rejected') toast('Sync stopped. Copy unsaved edits before reloading.', 'triangle-alert'); if (st === 'denied' && S.leaving !== id) { toast('You no longer have access to this project', 'triangle-alert'); afterProjectGone(id); } }));
   rt.send({ t: 'presence.join', projectId: id });
   ed?.attachProject(proj.doc, proj.awareness, id);
   ed?.setReadOnly(!canEdit());
   if (M) M.reattach();
-  if (await proj.whenSynced === false) return;
-  if (gen !== connectGen) return;
-  renderTree();
+  // Not awaited: when the sync socket cannot connect, the rest of the app must still open.
+  proj.whenSynced.then((ok) => {
+    if (ok === false || gen !== connectGen) return;
+    renderTree(); openFirstFile();
+    if (S.route === 'hub') renderHub(); // its checklist counts files
+  });
+}
+// Opens a project in the editor, from any page.
+async function enterProject(id) {
+  await connectProject(id);
+  location.hash = 'code'; route();
   openFirstFile();
 }
 function openFirstFile() {
@@ -1024,7 +1044,7 @@ function route() {
   const link = takeEmailLink(location, history); // strips the token from the URL at once
   if (link && handleEmailLink(link)) return;
   let r = location.hash.slice(1) || 'hub';
-  if (r.startsWith('open=')) { const id = r.slice(5); history.replaceState(null, '', '#code'); if (getToken() && /^p_[A-Za-z0-9_-]{12}$/.test(id)) { connectProject(id).then(route).catch((e) => { toast(e.message, 'triangle-alert'); location.hash = 'hub'; }); return; } r = 'hub'; }
+  if (r.startsWith('open=')) { const id = r.slice(5); history.replaceState(null, '', '#code'); if (getToken() && /^p_[A-Za-z0-9_-]{12}$/.test(id)) { enterProject(id).catch((e) => { toast(e.message, 'triangle-alert'); location.hash = 'hub'; }); return; } r = 'hub'; }
   if (r.startsWith('invite=')) { localStorage.setItem('kiln.invite', r.slice(7)); history.replaceState(null, '', location.pathname + location.search); return boot(); }
   if (!ROUTES.has(r)) r = 'hub';
   if (!getToken()) r = 'signin';
@@ -1140,7 +1160,11 @@ const A = {
     if (!deskSignIn[p].configured) return showSignInSetup(p, deskSignIn[p], { back });
     startDesktopSignIn(p, { say: (m) => { const el = $('#si-err'); if (el) { el.style.color = ''; el.textContent = m; } }, onToken: () => boot() });
   },
-  'sign-out': async () => { await auth.signOut().catch(() => {}); signOutLocal(); },
+  'sign-out': () => {
+    const go = async () => { await auth.signOut().catch(() => {}); signOutLocal(); };
+    if (!hasUnsent()) return go();
+    confirmDialog('Sign out and lose your offline edits?', 'Some edits have not reached the server yet. Reconnect first to keep them.', 'Sign Out', go, 'warning');
+  },
   'command-center': (b) => { if (!runCommand('workbench.action.showCommands')) A['ws-menu'](b); },
   dir: (b) => { const p = b.dataset.path; S.openDirs.has(p) ? S.openDirs.delete(p) : S.openDirs.add(p); renderTree(); },
   collapse: () => { closeLayer(); S.openDirs.clear(); renderTree(); },
@@ -1155,7 +1179,7 @@ const A = {
   'file-history': (b) => { closeLayer(); if (P) ensureHistory().open(b.dataset.path); },
   'file-delete': (b) => { const p = b.dataset.path; closeLayer(); confirmDialog(`Are you sure you want to delete '${p.split('/').pop()}'?`, 'This action is irreversible!', 'Delete', () => { deleteFile(P.proj.doc, p); toast(`${p} deleted`); }, 'warning'); },
   file: (b) => openFile(b.dataset.path),
-  goto: async (b) => { await openFile(b.dataset.path); ed?.reveal(+b.dataset.line, +b.dataset.col || 1); },
+  goto: async (b) => { await openLocation(b.dataset.path, +b.dataset.line, +b.dataset.col || 1); },
   'close-tab': (b) => closeTab(b.dataset.path),
   'run-file': () => { if (UNTITLED.test(S.active ?? '')) { toast('Name the file first (for example main.py), then run it.', 'info'); return saveAs(); } ensureRunPanel().run(); },
   'preview-open': () => openPreview(),
@@ -1206,11 +1230,11 @@ const A = {
   'm-view': async (b) => { closeLayer(); const m = await ensureModeler(); const v = b.dataset.v; if (v === 'ortho') m.toggleOrtho(); else if (v === 'frame') m.frameSelection(); else if (v === 'reset') m.resetCamera(); else m.setView(v); },
   'm-keys': (b) => popover($('[data-act=m-more]') ?? b, `<div class="menu" role="dialog" aria-label="Keyboard shortcuts" style="min-width:260px;padding:8px 4px">${(M?.keymap ?? []).map((k) => `<div style="display:flex;gap:12px;padding:4px 10px;font-size:12px"><span class="muted">${esc(k.label)}</span><kbd style="margin-left:auto">${esc(k.key)}</kbd></div>`).join('')}<button data-act="close" style="margin-top:4px">Close</button></div>`, 'right'),
   copy: async (b) => { try { await navigator.clipboard.writeText(b.dataset.code); toast('Copied'); } catch { toast('Copy is blocked here, select the text instead', 'info'); } },
-  'open-project': async (b) => { closeLayer(); try { await connectProject(b.dataset.id); location.hash = 'code'; route(); } catch (e) { toast(e.message, 'triangle-alert'); } },
-  'gh-import': () => openImportDialog({ api: { get, post, put, del }, toast, onCreated: async (id) => { await connectProject(id); location.hash = 'code'; route(); } }),
+  'open-project': async (b) => { closeLayer(); try { await enterProject(b.dataset.id); } catch (e) { toast(e.message, 'triangle-alert'); } },
+  'gh-import': () => openImportDialog({ api: { get, post, put, del }, toast, onCreated: enterProject }),
   'new-project': () => promptDialog('New project', 'Name', '', 'Create', async (name) => {
     const p = await post('/api/projects', { name });
-    await connectProject(p.id); location.hash = 'code'; route();
+    await enterProject(p.id);
     toast(`${p.name} created with starter files`);
   }),
   'set-tab': (b) => { S.settingsTab = b.dataset.v; renderSettings(); markRail(); loadSettingsData(); },
@@ -1219,12 +1243,12 @@ const A = {
   'transfer-owner': (b) => confirmDialog(`Make ${b.dataset.name} the Owner?`, 'You become an Admin. Only the Owner can delete the project or transfer it again.', 'Transfer', async () => { try { await post(`/api/projects/${S.project}/transfer`, { userId: b.dataset.id }); toast(`${b.dataset.name} is now the Owner`); loadSettingsData(); } catch (e) { toast(e.message, 'triangle-alert'); } }),
   'remove-member': (b) => confirmDialog(`Remove ${b.dataset.name}?`, 'They lose access to this project right away. Their messages stay.', 'Remove', async () => { try { await del(`/api/projects/${S.project}/members/${b.dataset.id}`); toast(`${b.dataset.name} removed`); loadSettingsData(); } catch (e) { toast(e.message, 'triangle-alert'); } }),
   'leave-project': () => confirmDialog('Leave this project?', 'You lose access until someone invites you again.', 'Leave', async () => { S.leaving = S.project; try { await del(`/api/projects/${S.project}/members/${D.me}`); await afterProjectGone(); } catch (e) { toast(e.message, 'triangle-alert'); } finally { S.leaving = null; } }),
-  'delete-project': () => confirmDialog(`Delete ${project().name}?`, 'All files, chat, the 3D scene and assets are deleted for everyone. This cannot be undone.', 'Delete project', async () => { try { await del(`/api/projects/${S.project}`); await afterProjectGone(); } catch (e) { toast(e.message, 'triangle-alert'); } }),
+  'delete-project': () => confirmDialog(`Delete ${project().name}?`, 'All files, chat, the 3D scene and assets are deleted for everyone. This cannot be undone.', 'Delete project', async () => { S.leaving = S.project; try { await del(`/api/projects/${S.project}`); await afterProjectGone(); } catch (e) { toast(e.message, 'triangle-alert'); } finally { S.leaving = null; } }),
   'revoke-invite': async (b) => { try { await del(`/api/projects/${S.project}/invites/${b.dataset.id}`); toast('Invite link revoked'); loadSettingsData(); } catch (e) { toast(e.message, 'triangle-alert'); } },
   share: () => shareDialog(),
   notifs: () => toggleNotifs(),
   'notif-read': async () => { try { await post('/api/notifications/read', {}); } catch { /* keep local state anyway */ } S.notifs.forEach((n) => (n.read = true)); renderNotifs(); refreshNotifs(); },
-  'notif-clear': async () => { try { await post('/api/notifications/read', {}); } catch { /* the list still clears here */ } S.notifs = []; renderNotifs(); refreshNotifs(); },
+  'notif-clear': async () => { try { await del('/api/notifications'); } catch { /* the list still clears here */ } S.notifs = []; renderNotifs(); refreshNotifs(); },
   'notif-dnd': () => { setDnd(!isDnd()); refreshNotifs(); },
   'open-invite': () => promptDialog('Open invite link', 'Invite link', '', 'Join', (url) => {
     const token = /invite=([A-Za-z0-9_-]+)/.exec(url)?.[1];
@@ -1238,14 +1262,14 @@ const A = {
   scrim: (b, e) => { if (e.target === b) closeLayer(); },
 };
 // Deleting or leaving the open project falls back to the personal workspace, never to a dead state.
-async function afterProjectGone() {
+async function afterProjectGone(id = S.project) {
+  if (id !== S.project) return; // the push and the closed sync socket both report it
   disconnectProject(); S.project = null; localStorage.removeItem('kiln.project');
   await loadBootstrap(null);
-  await connectProject(await ensurePersonal());
-  location.hash = 'code'; route();
+  await enterProject(await ensurePersonal());
 }
 function signOutLocal() {
-  disconnectProject(); rt.disconnect(); setToken(null);
+  disconnectProject(); dropAll(); rt.disconnect(); setToken(null);
   S.project = null; D.projects = [];
   $('#app').innerHTML = ''; location.hash = 'signin'; route();
 }
@@ -1285,6 +1309,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && isWork() && P && !e.target.closest?.('.composer, .ch-cmp')) { e.preventDefault(); e.stopPropagation(); ensureRunPanel().run(); }
 }, true);
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && quickOpen()) { closeQuick(); return; } // returns focus to where it was opened from
   if (e.key === 'Escape' && $('#layer')?.innerHTML) { closeLayer(); return; }
   // Enter confirms an open dialog when focus is not on a field or button (those already handle Enter themselves).
   const okBtn = $('#layer .dialog .dlg-f .btn.primary');
@@ -1376,7 +1401,7 @@ rt.on('presence.update', (m) => { if (m.projectId !== S.project) return; S.onlin
 rt.on('notification', (n) => { S.notifs.unshift(n); renderNotifs(); toast(n.text, n.icon || 'bell'); });
 rt.on('project.member', async (m) => {
   if (m.projectId !== S.project) return;
-  if (m.userId === D.me && !m.role) { if (S.leaving !== m.projectId) toast('You were removed from this project', 'triangle-alert'); return afterProjectGone(); }
+  if (m.userId === D.me && !m.role) { if (S.leaving === m.projectId) return; toast(m.deleted ? 'This project was deleted' : 'You were removed from this project', 'triangle-alert'); return afterProjectGone(m.projectId); }
   await loadBootstrap(S.project); ed?.setReadOnly(!canEdit()); M?.refreshEditable?.(); refreshHistory(); renderOnline();
   if (S.route === 'prefs') loadSettingsData();
 });
@@ -1386,6 +1411,7 @@ addEventListener('kiln:signed-out', () => { if (S.route !== 'signin') signOutLoc
 // Commands that need this file's internals. Palette commands register in shell/palette.js.
 const goTo = (r) => (location.hash === '#' + r ? route() : (location.hash = r));
 registerPaletteCommands();
+initPalette({ files: () => (P ? [...filesMap(P.proj.doc).keys()] : []), openFile, fileIcon });
 registerCommands([
   { id: 'workbench.action.openSettings', title: 'Open Settings', category: 'Preferences', keys: 'Ctrl+,', run: () => { if (S.route !== 'prefs') S.settingsTab = 'profile'; goTo('prefs'); } },
   { id: 'kiln.share', title: 'Share Project...', category: 'Kiln', when: () => !!P && !isPersonal(), run: () => shareDialog() },
@@ -1410,8 +1436,13 @@ async function ensurePersonal() {
 // ---------- Boot ----------
 async function boot() {
   const frag = auth.consumeAuthFragment?.();
-  if (frag?.error) toast(frag.error === 'email_in_use' ? 'An account with this email already exists. Sign in with your password.' : `Sign-in failed (${frag.error})`, 'triangle-alert');
-  if (!getToken()) return route();
+  if (!getToken()) {
+    route();
+    // After route(), and in the form itself: the toast host exists only once signed in.
+    const err = $('#si-err');
+    if (frag?.error && err) err.textContent = frag.error === 'email_in_use' ? 'An account with this email already exists. Sign in with your password, or use “Forgot password?”.' : `Sign-in failed (${frag.error}). Try again.`;
+    return;
+  }
   try {
     rt.connect();
     const invite = localStorage.getItem('kiln.invite');

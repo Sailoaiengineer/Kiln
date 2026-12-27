@@ -20,3 +20,11 @@ test('key matching and labels', () => {
   assert.equal(keyLabel('Ctrl+Shift+P', true), '⌘⇧P');
   assert.equal(keyLabel('Ctrl+B'), 'Ctrl+B');
 });
+
+test('the physical key counts only when the layout types no Latin letter there', () => {
+  const ev = (o) => ({ ctrlKey: true, shiftKey: false, altKey: false, metaKey: false, ...o });
+  assert.equal(matchesKeys('Ctrl+W', ev({ key: 'z', code: 'KeyW' })), false, 'AZERTY undo must not close the editor');
+  assert.equal(matchesKeys('Ctrl+S', ev({ key: 'ы', code: 'KeyS' })), true, 'Cyrillic layout');
+  assert.equal(matchesKeys('Ctrl+Alt+N', ev({ key: 'ń', code: 'KeyN', altKey: true })), false, 'AltGr types a letter');
+  assert.equal(matchesKeys('Ctrl+Alt+N', ev({ key: 'n', code: 'KeyN', altKey: true })), true);
+});

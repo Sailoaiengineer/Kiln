@@ -42,6 +42,17 @@ async function mapLimit(items, limit, fn) {
 }
 
 export function createEngine({ db, sync, clientFor }) {
+  // Blobs never change, so one that is not text stays that way: sha -> reason. Otherwise every pull downloads every binary again.
+  const notText = new Map();
+  const readBlob = async (gh, owner, repo, sha) => {
+    if (notText.has(sha)) return { reason: notText.get(sha) };
+    const d = decode(await gh.getBlob(owner, repo, sha));
+    if (d.text === undefined) {
+      if (notText.size >= 200_000) notText.delete(notText.keys().next().value);
+      notText.set(sha, d.reason);
+    }
+    return d;
+  };
   const queues = new Map(); // projectId -> settled tail of the last queued operation
 
   // One operation per project at a time; a failed operation does not block the ones after it.
@@ -87,7 +98,7 @@ export function createEngine({ db, sync, clientFor }) {
         while (next < candidates.length && imported.length < MAX_FILES) {
           const batch = candidates.slice(next, next + MAX_FILES - imported.length);
           next += batch.length;
-          const decoded = await mapLimit(batch, CONCURRENCY, async (b) => ({ b, ...decode(await gh.getBlob(owner, repo, b.sha)) }));
+          const decoded = await mapLimit(batch, CONCURRENCY, async (b) => ({ b, ...await readBlob(gh, owner, repo, b.sha) }));
           for (const { b, text, reason } of decoded) {
             if (reason) skipped.push({ path: b.path, reason });
             else imported.push({ path: b.path, sha: b.sha, text });
@@ -191,13 +202,15 @@ export function createEngine({ db, sync, clientFor }) {
         const ourMoved = (p) => (local.has(p) ? gitBlobSha(local.get(p)) !== base.get(p) : base.has(p));
 
         // Fetch first, write after: a network failure leaves the project untouched.
-        // shortcut: a binary or oversized file that is new on the remote is fetched again on every pull, cache its verdict if pulls get slow.
+        // Files left out of the import because the project is full stay out, so they are not fetched either.
+        let room = MAX_FILES - local.size;
+        const isNew = (p) => !base.has(p) && !local.has(p);
         const moved = paths.filter((p) => remote.get(p)?.sha !== base.get(p));
         const remoteText = new Map(); // path -> text, or null when the remote version is not a project file
-        await mapLimit(moved.filter((p) => remote.has(p)), CONCURRENCY, async (p) => {
+        await mapLimit(moved.filter((p) => remote.has(p) && !(room <= 0 && isNew(p))), CONCURRENCY, async (p) => {
           const b = remote.get(p);
           const skip = skipByPath(p) ?? (b.size > MAX_FILE_BYTES ? 'Larger than 1 MB' : null);
-          remoteText.set(p, skip ? null : (decode(await gh.getBlob(owner, repo, b.sha)).text ?? null));
+          remoteText.set(p, skip ? null : ((await readBlob(gh, owner, repo, b.sha)).text ?? null));
         });
         const needBase = moved.filter((p) => base.has(p) && remoteText.get(p) != null && local.has(p) && ourMoved(p));
         const baseText = new Map();
@@ -225,6 +238,7 @@ export function createEngine({ db, sync, clientFor }) {
 
           if (!ourMoved(p)) {
             if (t == null) { if (ours !== undefined) removes.push(p); continue; }
+            if (isNew(p) && room-- <= 0) continue;
             next.set(p, remoteSha);
             if (t !== ours) { writes.set(p, t); updated.push(p); }
             continue;

@@ -67,7 +67,7 @@ export function welcomeHtml(ctx) {
           ${activity.length ? `<div class="wel-rows">${activity.map((a) => `<div class="wel-row">${av(a.who, 'sm', false)}<div class="grow"><div><b class="wel-b">${esc(userOf(a.who).name)}</b> ${esc(a.text)}</div><div class="faint">${esc(a.time)}${a.sub ? ` · ${esc(a.sub)}` : ''}</div></div></div>`).join('')}</div>` : '<p class="muted">Nothing yet.</p>'}
         </section>
         <section class="wel-col" aria-labelledby="wel-mates"><h2 class="wel-h" id="wel-mates">Teammates · ${mates.filter((u) => u.online).length} online</h2>
-          ${mates.length ? `<div class="wel-rows">${mates.map((u) => `<div class="wel-row">${av(u.id, 'sm')}<div class="grow"><div>${esc(u.name)}</div><div class="faint">${esc(u.title || u.role)}</div></div><button class="icon-btn" data-act="dm-go" data-id="${esc(u.id)}" aria-label="Message ${esc(u.name)}" title="Message">${icon('message-square', 14)}</button></div>`).join('')}</div>` : '<p class="muted">Invite teammates with Share.</p>'}
+          ${mates.length ? `<div class="wel-rows">${mates.map((u) => `<div class="wel-row">${av(u.id, 'sm')}<div class="grow"><div>${esc(u.name)}</div><div class="faint">${esc(u.title || u.role)}</div></div></div>`).join('')}</div>` : '<p class="muted">Invite teammates with Share.</p>'}
         </section>
       </div>` : ''}
       <footer class="wel-foot"><label><input type="checkbox" id="wel-show"${on ? ' checked' : ''}> Show welcome page on startup</label></footer>

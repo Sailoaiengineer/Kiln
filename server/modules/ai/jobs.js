@@ -69,8 +69,8 @@ export function initJobs(ctx, deps) {
   const running = new Map(); // jobId -> { ac: AbortController, promise: Promise }
   let closed = false;
 
-  // Recover any stale 'running' jobs left over from an unexpected restart.
-  db.prepare("UPDATE ai_jobs SET status = 'failed', error = 'Server restarted while job was running', finished_at = ? WHERE status = 'running'")
+  // Fail jobs left over from a restart. Nothing resumes a queued one, and it would hold a job slot forever.
+  db.prepare("UPDATE ai_jobs SET status = 'failed', error = 'Server restarted while job was running', finished_at = ? WHERE status IN ('running','queued')")
     .run(Date.now());
 
   const getSettings = (projectId) => {

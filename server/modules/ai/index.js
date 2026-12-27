@@ -263,7 +263,7 @@ export default {
         }
         // Accepted by the provider, so bill what it consumed: input, and at least the output text it produced.
         const p = e.partial ?? {};
-        settle(usageId, src.provider, model, p.inputTokens ?? estIn, Math.max(p.outputTokens ?? 0, Math.ceil((p.text ?? '').length / 3.5)));
+        settle(usageId, src.provider, model, p.inputTokens ?? estIn, Math.max(p.outputTokens ?? 0, Math.ceil(Buffer.byteLength(p.text ?? '') / 3.5)));
         if (e.name !== 'AbortError') { // a client that left gets nothing more
           if (!(e instanceof HttpError)) ctx.log?.('error', e);
           sse({ type: 'error', status: e.status ?? 500, message: e instanceof HttpError ? e.message : 'Internal error' });

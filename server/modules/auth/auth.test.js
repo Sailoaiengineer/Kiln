@@ -109,8 +109,8 @@ test('the account lock lifts when the 15-minute window has passed', (t) => withA
   assert.equal((await ctx.api('POST', '/api/auth/login', { email: e, password: PW })).status, 200);
 }));
 
-test('signup allows 5 accounts per IP per hour', () => withApp({}, async (t) => {
-  for (let i = 0; i < 5; i++) assert.equal((await signup(t, uniq('burst'))).status, 200, `signup ${i + 1}`);
+test('signup allows 50 accounts per IP per hour', () => withApp({}, async (t) => {
+  for (let i = 0; i < 50; i++) assert.equal((await signup(t, uniq('burst'))).status, 200, `signup ${i + 1}`);
   const blocked = await fetch(`${t.base}/api/auth/signup`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: uniq('burst'), name: 'x', password: PW }),
   });
@@ -363,17 +363,17 @@ test('ctx.services.auth round-trips hashPassword and verifyPassword', () => with
   assert.equal(await verifyPassword(PW, null), false);
 }));
 
-test('login per IP: 20 attempts in 10 minutes, and X-Forwarded-For only counts with trustProxy', async () => {
+test('login per IP: 100 attempts in 10 minutes, and X-Forwarded-For only counts with trustProxy', async () => {
   await withApp({}, async (t) => {
-    for (let i = 0; i < 20; i++) assert.equal((await loginFrom(t.base, { email: uniq('ip'), password: PW }, `203.0.113.${i}`)).status, 401);
+    for (let i = 0; i < 100; i++) assert.equal((await loginFrom(t.base, { email: uniq('ip'), password: PW }, `203.0.113.${i}`)).status, 401);
     const blocked = await loginFrom(t.base, { email: uniq('ip'), password: PW }, '198.51.100.9');
     assert.equal(blocked.status, 429, 'a new X-Forwarded-For gets no new budget without trustProxy');
     const secs = Number(blocked.headers.get('retry-after'));
     assert.ok(secs > 500 && secs <= 600, `retry-after ${secs}`);
   });
   await withApp({ trustProxy: true }, async (t) => {
-    for (let i = 0; i < 21; i++) assert.equal((await loginFrom(t.base, { email: uniq('xff'), password: PW }, `203.0.113.${i}`)).status, 401, `client ${i}`);
-    for (let i = 0; i < 20; i++) await loginFrom(t.base, { email: uniq('same'), password: PW }, '192.0.2.44');
+    for (let i = 0; i < 101; i++) assert.equal((await loginFrom(t.base, { email: uniq('xff'), password: PW }, `203.0.113.${i}`)).status, 401, `client ${i}`);
+    for (let i = 0; i < 100; i++) await loginFrom(t.base, { email: uniq('same'), password: PW }, '192.0.2.44');
     assert.equal((await loginFrom(t.base, { email: uniq('same'), password: PW }, '192.0.2.44')).status, 429, 'one forwarded client is still limited');
   });
 });

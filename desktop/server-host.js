@@ -1,7 +1,7 @@
 // Runs the Kiln server inside the desktop app (local mode). Plain Node, no electron import, so node:test runs it.
 import { randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { join, resolve } from 'node:path';
@@ -41,13 +41,22 @@ export async function loadOrCreateSecretKey(dataRoot) {
   } catch (e) {
     if (e.code !== 'ENOENT') throw e;
   }
+  // A new key next to an existing database would make every saved API key unreadable, without a word.
+  if (await stat(join(dataRoot, 'kiln.db')).catch(() => null)) {
+    throw new Error(`The Kiln secret key file is missing: ${file}. Restore it from a backup, or saved API keys stay unreadable.`);
+  }
   const key = randomBytes(32).toString('hex');
+  // Written aside and linked into place, so a crash half way never leaves an empty key file. link() fails if one exists.
+  const tmp = `${file}.${randomBytes(4).toString('hex')}.tmp`;
   try {
-    await writeFile(file, key, { flag: 'wx', mode: 0o600 });
+    await writeFile(tmp, key, { flag: 'wx', mode: 0o600 });
+    await link(tmp, file);
     return key;
   } catch (e) {
     if (e.code === 'EEXIST') return read(); // another start created it between our read and write
     throw e;
+  } finally {
+    await rm(tmp, { force: true });
   }
 }
 

@@ -22,6 +22,7 @@ export function createMailer(config, log) {
 
   if (transport === 'resend') {
     if (!resendApiKey) throw new Error('KILN_RESEND_API_KEY is required when KILN_MAIL_TRANSPORT=resend');
+    if (/@localhost>?$/.test(from)) throw new Error('KILN_MAIL_FROM is required when KILN_MAIL_TRANSPORT=resend: a sender on a domain verified in Resend');
     return {
       // Global fetch is looked up on each call so a test can stub it. The error never includes the mail or the key.
       async send({ to, subject, text, html }) {

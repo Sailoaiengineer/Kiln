@@ -1,7 +1,7 @@
 // Module: scene. Asset library (GLB files per project) plus the scene snapshot/import over the `scene:<projectId>` Yjs doc.
 // Contract: export default { name, migrations: [{id:'scene-001', sql}], init(ctx), close?(ctx) }.
 import { createReadStream } from 'node:fs';
-import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import * as Y from 'yjs';
@@ -97,10 +97,9 @@ export default {
     const fileOf = (id) => join(dir, id + '.glb');
     await mkdir(dir, { recursive: true });
     ctx.services.scene = { validateSceneObject };
-    // Deleting a project cascades its asset rows; sweep files that no longer have a row.
-    ctx.services.projects?.onProjectDeleted?.(async () => {
-      const known = new Set(db.prepare('SELECT id FROM assets').all().map((r) => r.id + '.glb'));
-      for (const f of await readdir(dir)) if (f.endsWith('.glb') && !known.has(f)) await rm(join(dir, f), { force: true });
+    // Deleting a project cascades its asset rows; its files go here. Only its own: another project may be uploading right now.
+    ctx.services.projects?.onProjectDeleted?.((pid, assetIds) => {
+      for (const id of assetIds) rm(fileOf(id), { force: true }).catch((e) => ctx.log('error', e));
     });
 
     // Loads an asset the user may see; 404 for unknown ids and for non-members.

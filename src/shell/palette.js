@@ -64,6 +64,7 @@ function mixedRows(value) {
 // ---------- Widget ----------
 let open = null; // { input, list, rows, active, host, restore, run, rowsFor }
 
+export const quickOpen = () => !!open && !!document.querySelector('#qi-input');
 export function closeQuick() {
   const layer = document.querySelector('#layer');
   if (layer && open) layer.innerHTML = '';

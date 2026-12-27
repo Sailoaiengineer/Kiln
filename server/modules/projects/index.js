@@ -218,10 +218,14 @@ export default {
       requireRole(db, params.id, user.id, 'Owner');
       if (isPersonal(params.id)) throw new HttpError(403, PERSONAL_DELETE);
       const members = db.prepare('SELECT user_id FROM members WHERE project_id = ?').all(params.id).map((m) => m.user_id);
+      const assetIds = db.prepare('SELECT id FROM assets WHERE project_id = ?').all(params.id).map((a) => a.id); // the rows cascade, the files do not
       presence.drop(params.id);
       db.prepare('DELETE FROM projects WHERE id = ?').run(params.id);
+      // Everyone who has it open leaves it, as when a member is removed.
+      for (const userId of members) hub.toUser(userId, { t: 'project.member', projectId: params.id, userId, role: null, deleted: true });
       for (const userId of members) ctx.services.sync?.disconnectUser?.(params.id, userId);
-      fire(hooks.projectDeleted, params.id);
+      fire(hooks.projectDeleted, params.id, assetIds);
+      ctx.services.sync?.dropProject?.(params.id); // after the hooks: history must drop its pending versions first
       return { ok: true };
     });
 
@@ -380,6 +384,11 @@ export default {
         if (!Array.isArray(body.ids) || body.ids.length > 200 || !body.ids.every((id) => typeof id === 'string')) throw new HttpError(400, 'ids must be an array of up to 200 ids');
         for (const id of body.ids) db.prepare('UPDATE notifications SET read_at = ? WHERE id = ? AND user_id = ? AND read_at IS NULL').run(at, id, user.id);
       }
+      return { ok: true };
+    });
+
+    r.delete('/api/notifications', ({ user }) => {
+      db.prepare('DELETE FROM notifications WHERE user_id = ?').run(user.id);
       return { ok: true };
     });
 
