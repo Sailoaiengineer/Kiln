@@ -83,12 +83,12 @@ let P = null; // { id, proj: handle of project doc, scene: handle|null, chat, of
 
 // ---------- Rail & routes ----------
 // Plain VS Code activity bar. Projects and the shared AI only appear once the person has a real project.
-const RAIL_BASE = [['code', 'files', 'Explorer'], ['search', 'search', 'Search'], ['scm', 'git-branch', 'Source Control']];
+const RAIL_BASE = [['code', 'files', 'Explorer'], ['search', 'search', 'Search'], ['scm', 'git-branch', 'Source Control'], ['modeler', 'box', '3D Modeler']];
 const RAIL_PROJECT = [['hub', 'layout-grid', 'Projects']];
 const railHtml = () => railItems().map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 24)}<span class="tip">${t}</span></a>`).join('');
 const railItems = () => (D.projects.some((p) => !p.personal) ? [...RAIL_BASE, ...RAIL_PROJECT] : RAIL_BASE);
-const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'prefs', 'members']);
-const NEEDS_PROJECT = new Set(['code', 'search', 'scm', 'members']);
+const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'modeler', 'prefs', 'members']);
+const NEEDS_PROJECT = new Set(['code', 'search', 'scm', 'modeler', 'members']);
 
 // VS Code-style shell. Slots (stable ids other modules rely on):
 // #titlebar (.tb-left #tb-menu, .tb-center #tb-command, .tb-right #online)
@@ -567,6 +567,7 @@ let historyPanel = null;
 // Command palette and keybinding entries for the two views (src/shell/commands.js).
 registerCommands([
   { id: 'kiln.history.open', title: 'Kiln: Open Timeline / File History', category: 'View', when: () => !!P, run: () => { if (P) ensureHistory().open(S.active); } },
+  { id: 'kiln.modeler.open', title: '3D Modeler: Open', category: 'View', when: () => !!P, run: () => A['model-open']() },
 ]);
 function ensureHistory() {
   historyPanel ??= mountHistory($('#editor-col'), {
@@ -660,7 +661,7 @@ function modelerHtml() {
   <div class="mbody">
     <div class="outliner"><div class="sec-title">SCENE</div><div id="outl" role="tree" aria-label="Scene objects"></div></div>
     <div class="viewport" id="viewport" tabindex="0" aria-label="3D viewport">
-      <div class="vp-empty" id="vp-empty">${icon('box', 26)}<div class="title">Empty scene</div><div class="faint">Add a primitive or drag an asset in. Everyone in the project sees changes live.</div></div>
+      <div class="vp-empty" id="vp-empty">${icon('box', 26)}<div class="title">Empty scene</div><div class="faint">Click + above to add a shape, or drop a .glb file here.</div><div class="faint">The scene is kept in Kiln, not in your folder. Export saves a file.</div></div>
       <div class="vp-hint"><span>Drag to orbit</span><span>Right drag to pan</span><span>Scroll to zoom</span></div>
     </div>
     <div class="props-col"><div class="sec-title">PROPERTIES</div><div class="props" id="props"></div></div>
@@ -699,6 +700,7 @@ async function loadModeler() {
     onDragEnd: () => h.pres?.onDragEnd(),
   });
   M.pause(S.model === 'off' || S.pane !== '3d');
+  $('[data-act=add-menu]').disabled = !canEdit(); // viewers read only
   const attach = async () => {
     if (!P) return;
     sceneBind?.destroy(); scenePres?.dispose();
@@ -714,7 +716,7 @@ async function loadModeler() {
     if (P !== owner) return;
     assetClient = createAssetClient({ api, projectId: P.id, tokenFn: getToken });
     M.setAssetLoader(assetClient.loader);
-    sceneBind = bindScene(P.scene.doc, M);
+    sceneBind = bindScene(P.scene.doc, M, { onRemote: () => { renderOutliner(); if (!$('#props').contains(document.activeElement)) renderProps(); } });
     Object.assign(h, sceneBind);
     sceneBind.onStackChange?.(refreshHistory);
     scenePres = bindScenePresence({ awareness: P.scene.awareness, modeler: M, host: $('#viewport'), me: { id: D.me, name: ME().name, color: ME().color }, nameOf: (id) => M.getObject(id)?.name ?? 'an object' });
@@ -781,7 +783,7 @@ function renderAssets() {
 async function addAsset(kind, id) {
   if (!canEdit()) return toast('Viewers can’t edit the scene', 'info');
   const m = await ensureModeler();
-  if (kind === 'glb') { const a = S.libAssets.find((x) => x.id === id); m.add('glb', '#CBD5E1', undefined, id); toast(`${a?.name ?? 'Model'} added to the scene`); return; }
+  if (kind === 'glb') { const a = S.libAssets.find((x) => x.id === id); const o = m.add('glb', '#CBD5E1', undefined, id); if (a) { o.name = a.name.replace(/\.[^.]+$/, ''); m.commit(o); } toast(`${a?.name ?? 'Model'} added to the scene`); return; }
   const a = STARTERS.find((x) => x.id === id); if (!a) return;
   a.parts.forEach(([t, c]) => m.add(t, c));
   if (id === 'lantern') { const t = m.selected ?? ordered().at(-1); if (t) { t.position.y = 1.25; t.rotation.x = Math.PI / 2; m.commit(t); } }
@@ -1216,7 +1218,7 @@ function openFirstFile() {
   if (first) openFile(first);
 }
 // ---------- Router ----------
-const isWork = () => ['code', 'search', 'scm'].includes(S.route);
+const isWork = () => ['code', 'search', 'scm', 'modeler'].includes(S.route);
 function route() {
   const link = takeEmailLink(location, history); // strips the token from the URL at once
   if (link && handleEmailLink(link)) return;
@@ -1247,6 +1249,7 @@ function route() {
     ensureRunPanel();
     renderTree(); renderTabs(); renderLeftPane();
   } else M?.pause(true);
+  if (r === 'modeler') { S.pane = '3d'; setModel('full'); } else if (S.model === 'full') setModel('off'); // the modeler opens full, and leaving it gives the editor back
   if (r === 'code' && S.model !== 'off' && S.pane === '3d') M?.pause(false);
   if (r === 'prefs') loadSettingsData();
   ({ hub: renderHub, prefs: renderSettings }[r])?.();
@@ -1254,12 +1257,12 @@ function route() {
 function markRail() {
   const items = $('#rail-items'); if (items) { const h = railHtml(); if (items.dataset.h !== h) { items.innerHTML = h; items.dataset.h = h; } }
   let k = S.route === 'prefs' ? (S.settingsTab === 'profile' ? 'profile' : 'prefs') : S.route;
-  if (isWork()) k = ['search', 'scm'].includes(S.leftPane) ? S.leftPane : 'code';
+  if (isWork()) k = S.route === 'modeler' ? 'modeler' : ['search', 'scm'].includes(S.leftPane) ? S.leftPane : 'code';
   $$('.rail a').forEach((a) => { const on = a.dataset.r === k; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
 }
 // Side bar (primary) visibility: hidden by Ctrl+B or by clicking the active activity bar icon; always hidden where there is no side bar.
 function applySideVisibility() {
-  const show = isWork() && !S.sideHidden;
+  const show = isWork() && S.route !== 'modeler' && !S.sideHidden; // the 3D modeler takes the whole width
   $('#sidebar').hidden = !show; $('#sash-side').hidden = !show;
   markRail();
 }
@@ -1362,6 +1365,9 @@ const A = {
   tmode: (b) => { $$('#tmode button').forEach((x) => x.classList.toggle('on', x === b)); M?.setMode(b.dataset.v === 'select' ? 'translate' : b.dataset.v); },
   snap: (b) => { const on = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', on); b.classList.toggle('on', on); M?.setSnap(on); },
   space: (b) => { b.parentNode.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); M?.setSpace(b.dataset.v); },
+  'model-open': () => { location.hash = 'modeler'; },
+  'model-close': () => { setModel('off'); if (S.route === 'modeler') location.hash = 'code'; },
+  mview: (b) => setModel(b.dataset.v),
   'm-undo': () => { if (!canEdit()) return; sceneBind?.undo(); renderProps(); },
   'm-redo': () => { if (!canEdit()) return; sceneBind?.redo(); renderProps(); },
   osel: (b) => M.select(byId(b.dataset.id)),

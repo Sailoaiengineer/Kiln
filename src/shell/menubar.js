@@ -68,6 +68,7 @@ export const MENUS = [
     { cmd: 'workbench.view.explorer', label: 'Explorer' },
     { cmd: 'workbench.view.search', label: 'Search' },
     { cmd: 'workbench.view.scm', label: 'Source Control' },
+    { cmd: 'kiln.modeler.open', label: '3D Modeler' },
     SEP,
     { label: 'Appearance', sub: [
       { cmd: 'workbench.action.toggleSidebarVisibility', label: 'Primary Side Bar' },

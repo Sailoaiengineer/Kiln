@@ -1,6 +1,6 @@
 # Kiln
 
-Kiln is a code editor that looks and works like VS Code. On its own it is plain: Explorer, Search, Source Control, terminal, run. Once you create a project you can invite members (live cursors) and share your AI API key with them under per-member caps. (The chat, built-in extensions and 3D modeler UI were removed from the app in the plain-VS-Code edition; some server endpoints for them remain.)
+Kiln is a code editor that looks and works like VS Code. On its own it is plain: Explorer, Search, Source Control, terminal, run. Once you create a project you can invite members (live cursors) and share your AI API key with them under per-member caps. (The chat and built-in extensions were removed from the app in the plain-VS-Code edition; the 3D modeler is back in the activity bar and the View menu.)
 
 **This is v4:** complete team channels, shared two-way terminals, automatic version history and rollback, email verification and password reset, Google Gemini, Mistral and Ollama AI providers, and preview console debugging — built on top of the v3 GitHub sync, desktop app, 50-member scaling, shared AI edits and 3D modeler.
 
@@ -41,7 +41,7 @@ Kiln is a code editor that looks and works like VS Code. On its own it is plain:
 - **Teams of 50:** member cap (`KILN_MAX_MEMBERS`), per-user and per-IP rate limits, login lockout, WebSocket heartbeats, backpressure and frame limits, batched cursor updates. The load test (`cd server && npm run test:load`) runs 50 members typing, chatting, dragging 3D objects and moving cursors at once; results in [docs/LOAD-TEST.md](docs/LOAD-TEST.md).
 - **Production:** the Docker sandbox is tested end to end in all 34 languages, with a real terminal inside a container. `Dockerfile` and `docker-compose.yml` deploy the server; read [docs/DEPLOY.md](docs/DEPLOY.md) first. A security review and its fixes are in [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md).
 - **Shared AI:** answers stream in as they're written, you can attach up to 5 files as context, and the AI can propose file edits that show up as diff cards any Editor can apply or reject. Billing stays exact even when someone presses Stop.
-- **3D modeler:** multi-select (Shift-click), duplicate (Ctrl+D), grid and angle snapping, keyboard shortcuts, front/right/top and orthographic views, drop to ground, import OBJ/STL/glTF into the asset library, export the scene as GLB, OBJ or STL.
+- **3D modeler:** open it from the activity bar or View > 3D Modeler. Add shapes, multi-select (Shift-click), move, rotate and scale, grid and angle snapping, colour and material, duplicate, delete, drop to ground, undo and redo, front/right/top and orthographic views, import OBJ/STL/glTF into the asset library, export the scene as GLB, OBJ or STL. Keys are in the modeler's Keyboard shortcuts list (More 3D tools). The scene is kept in Kiln's own storage for the project, not as a file in a folder on This computer; Export saves a file through the browser's download.
 
 ## Shared AI and provider terms
 
@@ -53,7 +53,7 @@ Kiln works with Anthropic (Claude), OpenAI (GPT), Google Gemini, and Mistral thr
 
 Kiln's editor is meant to look and behave exactly like VS Code (Dark Modern theme, same menus, labels, shortcuts and dialogs). The only differences are Kiln's own features.
 
-- **Removed:** the team chat and channels, the Kiln AI panel, the Run and Preview buttons on the run bar, the 3D modeler entry points, and the built-in extensions (Blender excepted).
+- **Removed:** the team chat and channels, the Kiln AI panel, the Run and Preview buttons on the run bar, and the built-in extensions (Blender excepted).
 - **Kiln adds, only inside a created project:** project members with live cursors and project chat, and shared AI (each member connects their own API key and grants teammates a monthly cap). The automatic Personal workspace has none of these.
 - **Brand:** a flame watermark in the empty editor.
 - **Features added in this edition:** _to be filled in by the integrator._
