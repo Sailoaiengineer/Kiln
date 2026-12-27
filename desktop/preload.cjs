@@ -8,7 +8,7 @@ const ROUTE_PATTERNS = [
   /^#open=p_[A-Za-z0-9_-]{12}$/,
 ];
 const isRoute = (route) => typeof route === 'string' && ROUTE_PATTERNS.some((re) => re.test(route));
-// What main.js sends for `kiln <folder|file[:line]>`: absolute paths, and a line number or null.
+// What main.js sends for `kiln <folder|file[:line]>`: the folder (absolute), the file relative to it with forward slashes (or null), and a line number or null.
 const isOpenRequest = (req) => !!req && typeof req.folder === 'string' && req.folder.length > 0 && (req.file === null || typeof req.file === 'string') && (req.line === null || (Number.isInteger(req.line) && req.line > 0));
 
 contextBridge.exposeInMainWorld('kilnDesktop', {
@@ -34,7 +34,7 @@ contextBridge.exposeInMainWorld('kilnDesktop', {
     ipcRenderer.on('kiln:deeplink', listener);
     return () => ipcRenderer.removeListener('kiln:deeplink', listener);
   },
-  // Files and folders named on the command line: { folder, file, line }. file is null for a folder.
+  // Files and folders named on the command line: { folder, file, line }. file is relative to folder, or null for a folder.
   onOpenPath(fn) {
     if (typeof fn !== 'function') throw new TypeError('onOpenPath expects a function');
     const listener = (_event, req) => {
