@@ -50,6 +50,7 @@ export const VSCODE_KEYMAP = [
   { id: 'workbench.view.explorer', keys: 'Ctrl+Shift+E', label: 'View: Show Explorer' },
   { id: 'workbench.view.search', keys: 'Ctrl+Shift+F', label: 'View: Show Search' },
   { id: 'workbench.view.scm', keys: 'Ctrl+Shift+G', label: 'View: Show Source Control' },
+  { id: 'workbench.view.extensions', keys: 'Ctrl+Shift+X', label: 'View: Show Extensions' },
   { id: 'workbench.view.debug', keys: 'Ctrl+Shift+D', label: 'View: Show Run and Debug' },
   { id: 'workbench.action.output.toggleOutput', keys: 'Ctrl+Shift+U', label: 'View: Toggle Output' },
   { id: 'workbench.actions.view.problems', keys: 'Ctrl+Shift+M', label: 'View: Show Problems' },

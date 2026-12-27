@@ -68,7 +68,34 @@ const WORKER_SRC = `(function () {
 export function buildSrcdoc() {
   // JSON, with "<" escaped, so the worker source can never close the <script> element.
   const src = JSON.stringify(WORKER_SRC).replace(/</g, '\\u003c');
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP}"><style>html,body{margin:0;background:transparent;color:var(--ext-fg,#CCCCCC);font:12px/1.45 system-ui,sans-serif}</style></head><body><div id="kiln-ui"></div><script>
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP}"><style>
+html,body{margin:0;background:#181818;color:#CCCCCC;font:12px/1.45 system-ui,"Segoe WPC","Segoe UI",sans-serif}
+body{padding:6px 0}
+button{font:inherit}
+button:focus-visible{outline:1px solid #0078D4;outline-offset:1px}
+.ext-list{display:grid;gap:2px;padding:0 6px}
+.ext-row{display:flex;align-items:center;gap:8px;width:100%;padding:5px 8px;border:1px solid transparent;border-radius:2px;background:transparent;color:#CCCCCC;text-align:left;cursor:pointer}
+.ext-row:hover{background:#2A2D2E;border-color:#3C3C3C}
+.ext-main{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ext-meta{flex:none;color:#9D9D9D;font:11px/1.4 Menlo,Consolas,monospace;white-space:nowrap}
+.ext-tag{flex:none;padding:1px 5px;border-radius:2px;background:#37373D;color:#CCCCCC;font-size:10px;font-weight:700}
+.ext-tag-todo{background:rgba(204,167,0,.25);color:#CCA700}
+.ext-tag-fixme{background:rgba(248,81,73,.25);color:#F85149}
+.ext-tag-hack{background:rgba(168,85,247,.25);color:#D8B4FE}
+.ext-tag-note{background:rgba(0,120,212,.25);color:#4DAAFC}
+.ext-empty{padding:12px 10px;color:#6E7681;font-size:11px}
+.ext-section{padding:8px 10px;border-bottom:1px solid #2B2B2B}
+.ext-head{margin:6px 0 4px;color:#9D9D9D;font-size:11px;font-weight:700;text-transform:uppercase}
+.ext-kv{display:flex;justify-content:space-between;gap:12px;padding:2px 0}
+.ext-kv span:last-child{color:#9D9D9D;font:11px/1.4 Menlo,Consolas,monospace}
+.ext-btn{height:24px;margin-right:6px;padding:0 10px;border:1px solid #3C3C3C;border-radius:2px;background:#313131;color:#CCCCCC;cursor:pointer}
+.ext-btn:hover{background:#3C3C3C}
+.ext-actions{margin-top:8px}
+.ext-status{margin:6px 0;color:#CCCCCC}
+.ext-md{padding:8px 10px;line-height:1.6}
+.ext-md h1,.ext-md h2,.ext-md h3{margin:.6em 0 .3em;color:#E0E0E0}
+.ext-md code{padding:1px 4px;border-radius:2px;background:#2B2B2B;font-family:Menlo,Consolas,monospace}
+</style></head><body><div id="kiln-ui"></div><script>
 (function () {
   let w;
   try {

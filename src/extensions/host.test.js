@@ -44,7 +44,7 @@ function setup({ list, code, files, active, admin = true }) {
     userName: () => 'Tester',
     afterWrite: (p) => written.push(p),
   };
-  const host = createExtensionHost({ api, env, frameHost: null, mount: fakeMount(log) });
+  const host = createExtensionHost({ api, env, frameHost: () => ({}), mount: fakeMount(log) });
   return { host, api, log, written, state };
 }
 
@@ -162,4 +162,17 @@ test('a theme can change only the app colour tokens, and a bad value is refused'
     assert.match(fr.sent.find((m) => m.reqId === 10).error, /cannot be changed by a theme/);
     assert.match(fr.sent.find((m) => m.reqId === 11).error, /Bad colour/);
   } finally { delete globalThis.document; }
+});
+
+test('a call that started in one project is refused if the person has moved to another project', async () => {
+  const files = new Map([['data.json', '{}']]);
+  const { host, log, api } = setup({ list: [{ ...TODO, id: 'kiln.json-tools', permissions: ['files:read', 'files:write'] }], code: { 'kiln.json-tools': 'x' }, files, active: { path: 'data.json' } });
+  await host.load('p1');
+  const fr = log.frames[0];
+  fr.deliver({ __kilnExt: true, type: 'bootReady' });
+  fr.deliver({ __kilnExt: true, type: 'rpc', payload: { reqId: 12, method: 'files.write', args: ['data.json', '{"x":1}'] } });
+  const moved = host.load('p2'); // the synchronous part switches the project before the call runs
+  await moved;
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(api.calls.some((c) => c[0] === 'POST' && c[1].endsWith('/write')), false);
 });

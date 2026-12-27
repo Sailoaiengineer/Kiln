@@ -27,11 +27,11 @@ function saveApproved(set) {
 }
 
 // api: { get, post, patch, del } (src/api.js). env: what extensions may touch, supplied by main.js.
-// frameHost: the element the extension frames live in. onChange(): the list or status changed.
+// frameHost(): the element the extension frames live in (null until the Extensions view is drawn). onChange(): the list or status changed.
 // mount: makes the frame for one extension (tests pass a stand-in; the page uses sandbox.js).
-export function createExtensionHost({ api, env, frameHost, onChange = () => {}, mount = mountFrame }) {
+export function createExtensionHost({ api, env, frameHost = () => null, onChange = () => {}, mount = mountFrame }) {
   let pid = null; // project the state below belongs to
-  let items = new Map(); // id -> { id, name, version, author, description, permissions, contributes, builtin, installed, enabled, code, hash, error }
+  let items = new Map(); // id -> { id, name, version, author, description, icon, permissions, contributes, builtin, installed, enabled, code, hash, error }
   const frames = new Map(); // id -> { handle, hash, ready, applied }
   const statuses = new Map(); // id -> status bar text
   const approved = loadApproved();
@@ -58,7 +58,7 @@ export function createExtensionHost({ api, env, frameHost, onChange = () => {}, 
       if (seq !== loadSeq) return;
       const code = typeof bundle?.code === 'string' ? bundle.code : '';
       next.set(e.id, {
-        id: e.id, name: e.name, version: e.version, author: e.author || '', description: e.description || '',
+        id: e.id, name: e.name, version: e.version, author: e.author || '', description: e.description || '', icon: e.icon || 'puzzle',
         permissions: e.permissions || [], contributes: e.contributes || {}, builtin: !!e.builtin,
         installed: !!e.installed, enabled: !!e.enabled, code, hash: await codeHash(code), error: null,
       });
@@ -78,8 +78,10 @@ export function createExtensionHost({ api, env, frameHost, onChange = () => {}, 
     if (!it || !it.enabled) return;
     if (frames.get(id)?.hash === it.hash) return;
     if (needsApproval(it)) return; // shown as "Allow to run" until the person allows this code
+    const parent = frameHost();
+    if (!parent) return; // the view is not drawn yet: reactivate() starts it then
     deactivate(id);
-    const handle = mount({ extId: id, parent: frameHost, onMessage: (data, meta) => onFrame(id, data, meta) });
+    const handle = mount({ extId: id, parent, onMessage: (data, meta) => onFrame(id, data, meta) });
     frames.set(id, { handle, hash: it.hash, booted: false, ready: false, applied: null });
   }
 
@@ -116,8 +118,9 @@ export function createExtensionHost({ api, env, frameHost, onChange = () => {}, 
       env.openFile?.(r.payload.path, r.payload.line);
     } else if (r.type === 'rpc') {
       const reqId = data.payload.reqId;
+      const owner = pid; // the project this call started in: a switch in the middle refuses it
       Promise.resolve()
-        .then(() => handleRpc(id, data.payload.method, data.payload.args || []))
+        .then(() => handleRpc(id, data.payload.method, data.payload.args || [], owner))
         .then((result) => frames.get(id) === fr && fr.handle.post({ type: 'rpcResult', reqId, result: result ?? null }),
           (err) => frames.get(id) === fr && fr.handle.post({ type: 'rpcResult', reqId, error: String(err?.message || err) }));
     }
@@ -130,9 +133,9 @@ export function createExtensionHost({ api, env, frameHost, onChange = () => {}, 
     changed();
   }
 
-  async function handleRpc(id, method, args) {
+  async function handleRpc(id, method, args, owner) {
     const it = items.get(id);
-    if (!it) throw new Error('Extension is not running');
+    if (!it || owner !== pid) throw new Error('Extension is not running in this project');
     const path = String(args[0] ?? '');
     switch (method) {
       case 'files.list': return env.listFiles().filter((p) => !isPrivatePath(p));
@@ -142,12 +145,12 @@ export function createExtensionHost({ api, env, frameHost, onChange = () => {}, 
         if (isPrivatePath(active)) return null;
         return { path: active, content: env.readFile(active) ?? '' };
       }
-      case 'files.write': return writeFile(it, path, String(args[1] ?? ''));
+      case 'files.write': return writeFile(it, path, String(args[1] ?? ''), owner);
       case 'editor.insert': {
         const active = env.activePath();
         if (isPrivatePath(active)) throw new Error('Open a saved file first');
         const cur = env.readFile(active) ?? '';
-        return writeFile(it, active, cur + (cur && !cur.endsWith('\n') ? '\n' : '') + String(args[0] ?? ''));
+        return writeFile(it, active, cur + (cur && !cur.endsWith('\n') ? '\n' : '') + String(args[0] ?? ''), owner);
       }
       case 'statusBar.set': statuses.set(id, String(args[0] ?? '').slice(0, 120)); changed(); return true;
       case 'ui.render': frames.get(id)?.handle.post({ type: 'ui', html: String(args[0] ?? '').slice(0, 2_000_000) }); return true;
@@ -157,9 +160,10 @@ export function createExtensionHost({ api, env, frameHost, onChange = () => {}, 
   }
 
   // Writes go through the server route, which checks the role, that the extension is on, and files:write.
-  async function writeFile(it, path, content) {
+  async function writeFile(it, path, content, owner) {
     if (!path || isPrivatePath(path)) throw new Error('Unnamed files are private drafts and cannot be changed by extensions');
-    await api.post(`${base(it.id)}/write`, { path, content });
+    if (owner !== pid) throw new Error('Extension is not running in this project');
+    await api.post(`/api/projects/${owner}/extensions/${encodeURIComponent(it.id)}/write`, { path, content });
     env.afterWrite?.(path);
     notify('files:changed');
     return true;
@@ -259,6 +263,12 @@ export function createExtensionHost({ api, env, frameHost, onChange = () => {}, 
     for (const [k, fr] of frames) fr.handle.frame.hidden = k !== id;
   }
 
+  // Starts every enabled extension that is allowed (after the view is drawn, or the project is opened).
+  function reactivate() {
+    for (const it of items.values()) if (it.enabled) activate(it.id);
+    changed();
+  }
+
   function teardown() {
     for (const id of [...frames.keys()]) deactivate(id);
     items = new Map();
@@ -268,6 +278,7 @@ export function createExtensionHost({ api, env, frameHost, onChange = () => {}, 
   return {
     load,
     teardown,
+    reactivate,
     setEnabled,
     remove,
     allow,
