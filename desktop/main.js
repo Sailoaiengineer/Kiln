@@ -33,6 +33,14 @@ if (!app.requestSingleInstanceLock()) {
   main();
 }
 
+// On Wayland a hidden window is never drawn, so ready-to-show may not come and the window would stay hidden for good.
+// The page having loaded is the second sign. The dark background covers the moment before its first picture.
+function showWhenReady(win) {
+  const show = () => { if (!win.isDestroyed() && !win.isVisible()) win.show(); };
+  win.once('ready-to-show', show);
+  win.webContents.once('did-finish-load', show);
+}
+
 function main() {
   let settingsFile = null;
   let settings = defaults();
@@ -246,7 +254,7 @@ function main() {
       webPreferences: windowWebPreferences(pickerPreload),
     });
     pickerWin = win;
-    win.once('ready-to-show', () => win.show());
+    showWhenReady(win);
     win.on('closed', () => {
       if (pickerWin === win) pickerWin = null;
     });
@@ -290,7 +298,7 @@ function main() {
     creating = null;
     appWin = win;
     if (maximized) win.maximize();
-    win.once('ready-to-show', () => win.show());
+    showWhenReady(win);
     win.on('page-title-updated', (event) => event.preventDefault());
     win.on('closed', () => {
       if (appWin !== win) return;
