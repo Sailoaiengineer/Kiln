@@ -9,7 +9,7 @@ export function setShowOnStartup(on, ls = globalThis.localStorage) { ls?.setItem
 
 // Walkthrough steps. `done` says which ones the app has seen happen; `act` runs a data-act, `cmd` a command.
 export const WALKTHROUGH = [
-  { id: 'project', title: 'Create a project', text: 'Projects hold your files, team chat and shared AI.', act: 'new-project' },
+  { id: 'project', title: 'Create a project', text: 'Projects hold your files.', act: 'new-project' },
   { id: 'file', title: 'Write and run code', text: 'Type code, then press F5 to run it. No file name needed.', cmd: 'workbench.action.files.newFile' },
   { id: 'team', title: 'Invite your team', text: 'Make an invite link for a role and send it yourself.', act: 'share' },
 ];
