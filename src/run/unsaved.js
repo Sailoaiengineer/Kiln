@@ -36,3 +36,15 @@ export function suggestedName(id, taken, serverList) {
     if (!taken(name)) return name;
   }
 }
+
+// The language the server runs a file as, by its name's extension (the list from /api/run/languages), or null.
+export function runnableLanguage(path, serverList) {
+  const ext = /\.([^./]+)$/.exec(path ?? '')?.[1]?.toLowerCase();
+  return ext ? serverList?.find((l) => (l.extensions ?? []).some((e) => e.slice(1).toLowerCase() === ext)) ?? null : null;
+}
+
+// What the list says when the open file cannot run. A web page is shown in Preview, not run.
+export function notRunnableText(path) {
+  const name = path.split('/').pop();
+  return /\.html?$/i.test(name) ? `${name} is a web page. Use Preview to see it, or pick a file to run.` : `${name} can’t run. Pick a file to run.`;
+}

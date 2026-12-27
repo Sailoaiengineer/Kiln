@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName } from './unsaved.js';
+import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, runnableLanguage, notRunnableText } from './unsaved.js';
 
 const LIST = [{ id: 'python', extensions: ['.py'] }, { id: 'c', extensions: ['.c'] }];
 
@@ -37,4 +37,13 @@ test('suggestedName gives main.<ext>, index.html for a website, and a free numbe
   assert.equal(suggestedName('html', () => false, LIST), 'index.html');
   assert.equal(suggestedName('html', (n) => n === 'index.html', LIST), 'index-2.html');
   assert.equal(suggestedName(null, () => false, LIST), '');
+});
+
+test('runnableLanguage finds the language by extension, and null for files Kiln cannot run', () => {
+  assert.equal(runnableLanguage('src/app.PY', LIST)?.id, 'python');
+  assert.equal(runnableLanguage('README.md', LIST), null);
+  assert.equal(runnableLanguage('Untitled-1', LIST), null);
+  assert.equal(runnableLanguage('main.py', undefined), null);
+  assert.match(notRunnableText('site/index.html'), /^index\.html is a web page/);
+  assert.equal(notRunnableText('README.md'), 'README.md can’t run. Pick a file to run.');
 });

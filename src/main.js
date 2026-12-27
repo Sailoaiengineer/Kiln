@@ -13,7 +13,7 @@ import { openDoc, setLocalUser } from './sync/provider.js';
 import { filesMap, listTree, createFile, renameFile, deleteFile, observeFiles, checkPath } from './sync/files.js';
 import { mountRunPanel } from './run/run-panel.js';
 import { guessLanguage } from './run/guess-language.js';
-import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName } from './run/unsaved.js';
+import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, runnableLanguage, notRunnableText } from './run/unsaved.js';
 import { mountPreview } from './run/preview.js';
 import './shell/shell.css';
 import './shell/dialogs.css';
@@ -341,12 +341,13 @@ function cycleEditor(d) {
 // ---------- Untitled files, Save As, Open File / Folder (VS Code behaviour) ----------
 // New File makes "Untitled-N" at once, with no name prompt; Save (Ctrl+S) asks for the name, like VS Code.
 function newUntitled() {
-  if (!P) return;
-  if (!canEdit()) return toast('Viewers can’t create files', 'info');
+  if (!P) return false;
+  if (!canEdit()) { toast('Viewers can’t create files', 'info'); return false; }
   const files = filesMap(P.proj.doc);
   let n = 1; while (files.has(`Untitled-${n}`)) n++;
   createFile(P.proj.doc, `Untitled-${n}`, '');
   openFile(`Untitled-${n}`);
+  return true;
 }
 // Asks for a name. An Untitled file is suggested main.<ext> for its language, or index.html for a website.
 async function saveAs(path = S.active, label = 'File name (include the extension, e.g. main.py)') {
@@ -411,8 +412,41 @@ async function resolveRun(path) {
   const id = await pickUntitledLanguage(path);
   return id ? { language: id } : null;
 }
+// ---------- Nothing to run yet: the files to pick from, or a new unnamed file (run panel onNoFile / onNotRunnable) ----------
+// Shows the code view first: a list opened on the start page would be closed when the route draws it.
+const showCode = () => new Promise((done) => {
+  if (isWork()) return done();
+  addEventListener('hashchange', () => done(), { once: true });
+  location.hash = 'code';
+});
+// The files to pick from: New file first, then (Run a File... only) a pick from this computer, then the runnable files.
+// Picking a file opens it and runs it. newIfNone: with no runnable file, make a new unnamed file instead of an empty list.
+async function chooseFileToRun(placeholder, { computer = false, newIfNone = false } = {}) {
+  if (!P || document.querySelector('#qi-input')) return; // the list is already open
+  try { await serverLanguages(); } catch (e) { return toast(`Languages unavailable: ${e.message}`, 'triangle-alert'); }
+  if (!P) return;
+  const files = [...filesMap(P.proj.doc).keys()].filter((p) => runnableLanguage(p, langData)).sort();
+  if (newIfNone && !files.length) return newFileReady();
+  const items = [
+    ...(canEdit() ? [{ label: 'New file', desc: 'Untitled file', run: newFileReady }] : []),
+    ...(computer && canEdit() ? [{ label: 'From this computer...', desc: 'Copy a file into this project', run: () => pickFromPc(false, () => ensureRunPanel().run()) }] : []),
+    ...files.map((p) => ({ label: p, desc: runnableLanguage(p, langData).available === false ? 'not installed' : '', run: () => { openFile(p); ensureRunPanel().run(); } })),
+  ];
+  quickPick({ placeholder, items });
+}
+// An unnamed tab, ready for typing. Nothing runs yet: there is no code.
+function newFileReady() {
+  if (newUntitled()) toast('New file ready. Type your code, then press Run.', 'info');
+}
+// Run a File...: the runnable files, or a pick from this computer.
+async function runAFile() {
+  if (!P) return;
+  await showCode();
+  if (!canEdit()) return ensureRunPanel().run(); // the run panel says that viewers cannot run code
+  chooseFileToRun('Which file to run?', { computer: true });
+}
 // Imports a copy of picked files or a whole folder from this PC into the open project (text files only, no .git or node_modules).
-function pickFromPc(folder) {
+function pickFromPc(folder, then) {
   if (!P) return;
   if (!canEdit()) return toast('Viewers can’t add files', 'info');
   const inp = document.createElement('input');
@@ -431,7 +465,7 @@ function pickFromPc(folder) {
       } catch { skipped++; }
     }
     renderTree();
-    if (firstPath) openFile(firstPath);
+    if (firstPath) { openFile(firstPath); then?.(); }
     toast(`Added ${added} file${added === 1 ? '' : 's'}${skipped ? `, skipped ${skipped} (binary, too big or already there)` : ''}`, added ? 'circle-check' : 'info');
   };
   inp.click();
@@ -466,6 +500,9 @@ function ensureRunPanel() {
     onPreview: () => openPreview(),
     me: () => ME(),
     resolveRun,
+    canRun: () => canEdit(),
+    onNoFile: () => chooseFileToRun('Which file to run?', { newIfNone: true }),
+    onNotRunnable: (path) => chooseFileToRun(notRunnableText(path)),
   });
   return runPanel;
 }
@@ -491,6 +528,7 @@ registerCommands([
   { id: 'workbench.action.terminal.new', title: 'Terminal: Create New Terminal', category: 'Terminal', keys: 'Ctrl+Shift+`', when: () => !!P, run: () => ensureRunPanel().newTerminal() },
   { id: 'workbench.actions.view.problems', title: 'View: Show Problems', category: 'View', keys: 'Ctrl+Shift+M', when: () => !!P, run: () => ensureRunPanel().show('problems') },
   { id: 'kiln.run', title: 'Run: Start Running', category: 'Run', keys: 'F5', when: () => !!P, run: () => A['run-file']() },
+  { id: 'kiln.run.pick', title: 'Run a File...', category: 'Run', when: () => !!P, run: runAFile },
   { id: 'kiln.preview.open', title: 'Kiln: Open Preview', category: 'Kiln', when: () => !!P, run: () => openPreview() },
 ]);
 
@@ -1214,7 +1252,7 @@ const A = {
   file: (b) => openFile(b.dataset.path),
   goto: async (b) => { await openFile(b.dataset.path); ed?.reveal(+b.dataset.line, +b.dataset.col || 1); },
   'close-tab': (b) => closeTab(b.dataset.path),
-  'run-file': () => ensureRunPanel().run(),
+  'run-file': async () => { if (!P) return; await showCode(); ensureRunPanel().run(); },
   'set-language': () => { if (P && isUntitled(S.active)) pickUntitledLanguage(S.active); },
   'preview-open': () => openPreview(),
   'add-menu': (b) => popover(b, `<div class="menu" role="menu">${PRIMS.map(([p, ic]) => `<button data-act="prim" data-v="${p}" role="menuitem">${icon(ic, 15)} ${p[0].toUpperCase() + p.slice(1)}</button>`).join('')}</div>`),
@@ -1339,8 +1377,9 @@ document.addEventListener('click', (e) => {
 });
 // Capture phase: Monaco handles Ctrl+Enter itself (insert line below) and stops propagation.
 document.addEventListener('keydown', (e) => {
-  // Chat (.ch-cmp) and AI (.composer) composers send on Enter, so Ctrl+Enter stays theirs.
-  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && isWork() && P && !e.target.closest?.('.composer, .ch-cmp')) { e.preventDefault(); e.stopPropagation(); ensureRunPanel().run(); }
+  // Chat (.ch-cmp) and AI (.composer) composers send on Enter, so Ctrl+Enter stays theirs. Off the code view it runs
+  // only when no field has focus, so typing elsewhere is not hijacked.
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && P && !e.target.closest?.('.composer, .ch-cmp') && (isWork() || !e.target.closest?.('input, textarea, select, [contenteditable]'))) { e.preventDefault(); e.stopPropagation(); A['run-file'](); }
 }, true);
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('#layer')?.innerHTML) { closeLayer(); return; }
