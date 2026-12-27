@@ -504,6 +504,33 @@ async function runAFile() {
   if (!canEdit()) return ensureRunPanel().run(); // the run panel says that viewers cannot run code
   chooseFileToRun('Which file to run?', { computer: true });
 }
+// Desktop: `kiln <folder|file[:line]>` (see desktop/open-path.js). Requests run one after another, so two paths at once both open.
+let openPathQueue = Promise.resolve();
+window.kilnDesktop?.onOpenPath((req) => { openPathQueue = openPathQueue.then(() => openFromCommandLine(req)).catch((err) => toast(err.message, 'triangle-alert')); });
+// Opens the folder as a project, then the file at its line once the project's files have arrived.
+async function openFromCommandLine({ folder, file, line }) {
+  if (!await waitUntil(() => getToken() && $('.shell'), 30000)) return toast('Kiln is not ready yet. Run the command again.', 'triangle-alert');
+  const r = await post('/api/folder/open', { path: folder }).catch((err) => { toast(err.message, 'triangle-alert'); return null; });
+  if (!r) return;
+  localStorage.setItem('kiln.folder.' + r.projectId, r.path);
+  openFolderProject(r.projectId);
+  if (!file) return toast(`Opened ${r.path}`, 'folder-open');
+  if (!await waitUntil(() => P?.id === r.projectId, 30000)) return toast(`Opened ${r.path}`, 'folder-open');
+  const proj = P.proj;
+  await proj.whenSynced;
+  if (P?.proj !== proj) return; // another project was opened meanwhile
+  if (!filesMap(proj.doc).has(file)) return toast(`${file} is not in this project (binary, over 1 MB, past the file limit, or in node_modules). The folder is open.`, 'info');
+  if (line) await openLocation(file, line, 1);
+  else await openFile(file);
+}
+// Polls test() every 100 ms until it is true or ms have passed. Resolves to the last result.
+async function waitUntil(test, ms) {
+  for (const end = Date.now() + ms; Date.now() < end;) {
+    if (test()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return !!test();
+}
 // Imports a copy of picked files or a whole folder from this PC into the open project (text files only, no .git or node_modules).
 function pickFromPc(folder, then) {
   if (!P) return;

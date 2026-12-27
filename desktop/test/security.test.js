@@ -514,7 +514,7 @@ describe('preload.cjs', () => {
     api.onOpenPath((req) => got.push(req));
     const [listener] = ipc.listeners['kiln:open-path'];
     listener({}, { folder: '/home/me/p', file: null, line: null });
-    listener({}, { folder: '/home/me/p', file: '/home/me/p/a.py', line: 12 });
+    listener({}, { folder: '/home/me/p', file: 'src/a.py', line: 12 });
     // Rejected: not an object, empty folder, bad file or line
     listener({}, null);
     listener({}, { folder: '', file: null, line: null });
@@ -523,7 +523,7 @@ describe('preload.cjs', () => {
     listener({}, { folder: '/home/me/p', file: null, line: '12' });
     assert.deepEqual(got, [
       { folder: '/home/me/p', file: null, line: null },
-      { folder: '/home/me/p', file: '/home/me/p/a.py', line: 12 },
+      { folder: '/home/me/p', file: 'src/a.py', line: 12 },
     ]);
     assert.throws(() => api.onOpenPath('nope'), { name: 'TypeError' });
   });

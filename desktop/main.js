@@ -7,7 +7,7 @@ import { startLocalServer } from './server-host.js';
 import { defaults, loadSettings, saveSettings, validateServerUrl, addServer, removeServer } from './settings.js';
 import { appOriginOf, externalUrlAction, hardenSession, hardenWebContents, windowWebPreferences } from './security.js';
 import { findDeepLinkArg, parseDeepLink, registerProtocol, routeFor } from './deeplink.js';
-import { openTarget, pathArgs } from './open-path.js';
+import { openTarget, pathArgs, relativeFile } from './open-path.js';
 import { restoreBounds, trackWindow } from './window-state.js';
 import { buildMenuTemplate } from './menu.js';
 
@@ -375,7 +375,7 @@ function main() {
     const targets = pendingOpen;
     pendingOpen = [];
     if (settings.mode !== 'local') return showMessage(NOT_LOCAL);
-    for (const t of targets) appWin.webContents.send('kiln:open-path', t);
+    for (const t of targets) appWin.webContents.send('kiln:open-path', { folder: t.folder, file: relativeFile(t), line: t.line });
     focusWindow();
   }
   function showMessage(message) {
