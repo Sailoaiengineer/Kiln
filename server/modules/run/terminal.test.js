@@ -62,6 +62,19 @@ test('ls lists the project files and tree shows the folders', async () => {
   } finally { await t.close(); }
 });
 
+test('run on an unnamed file says in one sentence that the terminal cannot tell its language', async () => {
+  const { t, owner, projectId } = await setup({ ...FILES, 'Untitled-1': 'print("hi")\n' });
+  try {
+    const c = connect(t.port, owner.token); await c.opened;
+    const { termId } = await c.request({ t: 'term.open', projectId, cols: 80, rows: 24 });
+    const text = screen(c, termId);
+    await until(() => text().includes('kiln:/project$ '));
+    await type(c, termId, 'run Untitled-1\r', text, 'cannot tell its language', 5000);
+    assert.ok(text().includes('Untitled-1 has no file name, so the terminal cannot tell its language: run it from the editor, or save it with a name.'));
+    c.close();
+  } finally { await t.close(); }
+});
+
 test('run main.py streams the program output and its exit status', async () => {
   const { t, owner, projectId } = await setup();
   try {

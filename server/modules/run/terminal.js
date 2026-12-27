@@ -9,6 +9,7 @@ const MAX_TERMS = 2;
 const MAX_HISTORY = 50;
 const SCROLLBACK = 64 * 1024; // characters replayed to a watcher on attach (64 KB of ASCII output)
 const MODES = ['off', 'view', 'type'];
+const UNNAMED = /(^|\/)Untitled-\d+$/; // a new file nobody has named yet (src/run/unsaved.js)
 const PROMPT = 'kiln:/project$ ';
 const CLEAR = '\x1b[2J\x1b[H';
 const WELCOME = 'Kiln shell: a restricted shell over the project files (dev sandbox). Type help for commands.\r\n';
@@ -118,6 +119,7 @@ export function initTerminal(ctx, runner) {
     },
     async run(term, [file, ...args]) {
       if (!file) throw new Error('usage: run <file> [args...]');
+      if (UNNAMED.test(normalize(file))) throw new Error(`${file} has no file name, so the terminal cannot tell its language: run it from the editor, or save it with a name.`);
       if (term.run) throw new Error('a program is already running; press Ctrl+C to stop it');
       term.run = await runner.start({ user: term.user, client: term.client, projectId: term.projectId, entry: normalize(file), args, listener: programListener(term) });
     },
