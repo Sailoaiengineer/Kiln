@@ -147,6 +147,7 @@ export async function startLocalServer({ dataRoot, distDir, log, sandbox, server
       ...oauthKeys, // overrides GITHUB_/GOOGLE_CLIENT_* env only for a provider saved in the app
       oauthHandoff: true, // sign-in finishes in the system browser and is claimed by the app (server/modules/auth/oauth.js)
       githubRepoOAuth: false,
+      aiKeys: process.env.KILN_AI_KEYS !== 'off', // KILN_AI_KEYS=off: keep no AI keys; config.js rejects other values
     });
     try {
       await listen(app.server, port);
