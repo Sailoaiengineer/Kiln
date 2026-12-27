@@ -2,7 +2,7 @@
 // Commands are argv arrays, never a shell. Paths are project-relative. The sandbox runs them with
 // cwd = HOME = the run workdir and TMPDIR = workdir/.tmp, and merges each plan's `env` over its base env.
 import { execFile } from 'node:child_process';
-import { dirname, extname } from 'node:path';
+import { basename, dirname, extname } from 'node:path';
 
 const RUN_MS = 10_000;
 const COMPILE_MS = 30_000;
@@ -297,9 +297,22 @@ export function detectLanguage(path, files) {
   return LANGUAGES.find((l) => l.extensions.includes(e))?.id ?? null;
 }
 
+// Whether a program in a build-together language refers to the project's other sources: a quoted include in C and C++, a function
+// or type declared in the same folder's package in Go, and a file's name (its class) in Java and Kotlin.
+function usesOthers(id, text, dir, files) {
+  const word = (w) => new RegExp(`\\b${w}\\b`).test(text);
+  if (id === 'c' || id === 'cpp') return /^\s*#\s*include\s*"/m.test(text);
+  const lang = LANGUAGES.find((l) => l.id === id);
+  const others = [...files].filter(([p]) => lang.extensions.includes(ext(p)));
+  if (id === 'go') return others.some(([p, t]) => dirname(p) === dir && /^package main\b/m.test(t) && [...t.matchAll(/^(?:func|type|var|const)\s+(\w+)/gm)].some((m) => m[1] !== 'main' && word(m[1])));
+  return others.some(([p]) => { const name = basename(p, extname(p)); return /^\w+$/.test(name) && word(name); });
+}
+
 // Copy of the project for running an unnamed file as `language`. The entry is written under the name that language reads
 // (main.<ext>, or the public class name for Java), beside the original, which is left out. A name already taken gets a number.
-// Other sources of the same kind are kept, except those the plan would build into a clash (see `clash` on the language).
+// Languages with `clash` build every source of the kind together, so one broken file elsewhere in the project would stop a
+// quick program that never needed it. Their other sources are used only when the text refers to them (usesOthers), and never
+// one that brings a second main (`clash`).
 // Returns { entry, files } with new paths and a new Map; the project files are not changed.
 export function stageUnnamed(languageId, entry, files) {
   const lang = LANGUAGES.find((l) => l.id === languageId);
@@ -310,13 +323,14 @@ export function stageUnnamed(languageId, entry, files) {
   const ext0 = lang.extensions[0];
   const base = lang.id === 'java' ? (text.match(/public\s+(?:final\s+|abstract\s+)?(?:class|interface|enum|record)\s+(\w+)/)?.[1] ?? 'Main') : 'main';
   const wanted = `${prefix}${base}${ext0}`;
+  const alone = lang.clash && !usesOthers(lang.id, text, dir, files);
   const staged = new Map();
   for (const [p, content] of files) {
     if (p === entry || !lang.extensions.includes(ext(p))) {
       if (p !== entry) staged.set(p, content);
       continue;
     }
-    const clashes = lang.clash === 'all' || (lang.clash === 'name' ? p === wanted : lang.clash?.test(content));
+    const clashes = alone || lang.clash === 'all' || (lang.clash === 'name' ? p === wanted : lang.clash?.test(content));
     if (!clashes) staged.set(p, content);
   }
   let name = wanted;

@@ -93,7 +93,7 @@ describe('stageUnnamed', () => {
   });
 
   test('Java takes the public class name, and a project file with that name is left out', () => {
-    const files = new Map([['Untitled-1', 'public class Hello { public static void main(String[] a) {} }'], ['Hello.java', 'class Old {}'], ['Other.java', 'class Other {}']]);
+    const files = new Map([['Untitled-1', 'public class Hello { public static void main(String[] a) { new Other(); } }'], ['Hello.java', 'class Old {}'], ['Other.java', 'class Other {}']]);
     const s = stageUnnamed('java', 'Untitled-1', files);
     assert.equal(s.entry, 'Hello.java');
     assert.deepEqual([...s.files.keys()].sort(), ['Hello.java', 'Other.java']);
@@ -101,10 +101,20 @@ describe('stageUnnamed', () => {
   });
 
   test('C keeps a helper .c file, but leaves out a .c file with its own main, and keeps headers and other kinds', () => {
-    const files = new Map([['Untitled-1', 'int main(void){return twice(2);}'], ['helper.c', 'int twice(int x){return 2*x;}'], ['other.c', 'int main(void){return 0;}'], ['util.h', ''], ['notes.txt', '']]);
+    const files = new Map([['Untitled-1', '#include "util.h"\nint main(void){return twice(2);}'], ['helper.c', 'int twice(int x){return 2*x;}'], ['other.c', 'int main(void){return 0;}'], ['util.h', ''], ['notes.txt', '']]);
     const s = stageUnnamed('c', 'Untitled-1', files);
     assert.equal(s.entry, 'main.c');
     assert.deepEqual([...s.files.keys()].sort(), ['helper.c', 'main.c', 'notes.txt', 'util.h']);
+  });
+
+  test('a quick program that uses no other file is built alone, so a broken file elsewhere cannot stop it', () => {
+    const kept = (id, text, other) => [...stageUnnamed(id, 'Untitled-1', new Map([['Untitled-1', text], [other, 'broken (']])).files.keys()].includes(other);
+    assert.equal(kept('c', '#include <stdio.h>\nint main(void){puts("hi");}', 'lib.c'), false);
+    assert.equal(kept('cpp', 'int main(){}', 'lib.cpp'), false);
+    assert.equal(kept('go', 'package main\nfunc main() {}', 'lib.go'), false);
+    assert.equal(kept('java', 'class Main { public static void main(String[] a) {} }', 'Lib.java'), false);
+    assert.equal(kept('kotlin', 'fun main() {}', 'Lib.kt'), false);
+    assert.equal(kept('python', 'print(1)', 'lib.py'), true);
   });
 
   test('Go leaves out a same-folder file with its own main, and keeps a helper with no main', () => {
