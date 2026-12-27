@@ -580,3 +580,16 @@ test('with two accounts the local claim is refused, and the normal sign-in stays
   assert.equal(r.data.token, undefined);
   assert.equal(app.ctx.db.prepare('SELECT COUNT(*) AS n FROM users').get().n, 2);
 }));
+
+test('the account the app made has no password, so it stays reachable after another account is added', () => withApp(LOCAL, async ({ api, app }) => {
+  const claim = () => { const secret = newSecret(); app.ctx.services.auth.setLocalClaim(hashOf(secret)); return api('POST', '/api/auth/local', { secret }); };
+  const first = await claim();
+  assert.equal(first.status, 200);
+  const second = await api('POST', '/api/auth/signup', { name: 'Bob', email: 'bob@kiln.test', password: 'password-123' });
+  assert.ok(second.status < 300, `signup ${second.status}`);
+  const again = await claim();
+  assert.equal(again.status, 200);
+  assert.equal(again.data.user.id, first.data.user.id);
+  assert.equal(again.data.user.local, true);
+  assert.equal((await api('GET', '/api/auth/me', undefined, second.data.token)).data.user.local, false);
+}));

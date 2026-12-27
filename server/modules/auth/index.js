@@ -94,13 +94,15 @@ export default {
     ctx.services.auth = services;
 
     const userCount = () => db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
-    // Local mode: the desktop app's own server with at most one account. With two or more, the normal sign-in screen stays.
-    const localOnly = () => Boolean(config.localSignIn) && userCount() <= 1;
+    // The account the desktop app's own window opens as: the one it made itself, else the only account there is. The one it made has
+    // no password, so it must stay reachable here even when another account is added later. Null: no account yet, or several others.
+    const localUserId = () => db.prepare('SELECT id FROM users WHERE email = ? AND password_hash IS NULL').get(LOCAL_EMAIL)?.id
+      ?? (userCount() === 1 ? db.prepare('SELECT id FROM users').get().id : null);
 
     // The signed-in user as the client sees it. /me and /verify answer with this same shape.
     const meOf = (id) => {
       const r = db.prepare('SELECT id, email, name, title, color, password_hash, email_verified FROM users WHERE id = ?').get(id);
-      const local = localOnly();
+      const local = Boolean(config.localSignIn) && localUserId() === r.id;
       return { id: r.id, email: r.email, name: r.name, title: r.title, color: r.color, hasPassword: !!r.password_hash, emailVerified: !!r.email_verified || local, local };
     };
     const mailFlows = mountEmail(ctx, { hashPassword, meOf });
@@ -154,16 +156,15 @@ export default {
     }, { public: true, limit: LOGIN_IP });
 
     // The desktop app window trades its one-time secret for a session. A wrong secret does not use up the right one.
-    // With two or more accounts the claim is refused (409), so the sign-in screen shows.
+    // With several accounts and none made by the app, the claim is refused (409), so the sign-in screen shows.
     router.post('/api/auth/local', ({ body }) => {
       if (!config.localSignIn) throw new HttpError(404, 'Not found');
       const secret = typeof body.secret === 'string' && body.secret.length <= 200 ? body.secret : '';
       const ok = localClaim && secret && timingSafeEqual(Buffer.from(sha256(secret), 'hex'), Buffer.from(localClaim, 'hex'));
       if (!ok) throw new HttpError(401, 'Sign-in secret is wrong or was already used');
       localClaim = null;
-      const n = userCount();
-      if (n > 1) throw new HttpError(409, 'This computer has more than one account. Sign in with your email.');
-      let id = n === 1 ? db.prepare('SELECT id FROM users').get().id : null;
+      let id = localUserId();
+      if (!id && userCount() > 1) throw new HttpError(409, 'This computer has more than one account. Sign in with your email.');
       if (!id) {
         id = tx(db, () => {
           const u = insertUser({ email: LOCAL_EMAIL, name: 'Me', passwordHash: null });
