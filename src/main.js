@@ -987,6 +987,10 @@ function applySettingsFilter() {
   const host = $('#set-in'); if (!host) return;
   host.querySelectorAll('[data-set-row]').forEach((r) => { r.hidden = !!q && !r.textContent.toLowerCase().includes(q); });
   host.querySelectorAll('.set-sec').forEach((s) => { s.hidden = !!q && !s.textContent.toLowerCase().includes(q); });
+  // The search only covers this page, so say so instead of showing a blank page.
+  const none = host.querySelector('.set-none') ?? host.appendChild(Object.assign(document.createElement('p'), { className: 'muted set-none' }));
+  none.hidden = !q || [...host.querySelectorAll('[data-set-row]')].some((r) => !r.hidden);
+  none.textContent = `No settings match “${q}” on this page.`;
 }
 function settingsBody() {
   const t = S.settingsTab, me = ME();
