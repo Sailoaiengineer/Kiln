@@ -30,7 +30,7 @@ import { renderScmPage } from './scm/scm-page.js';
 import { searchFiles, previewOf, replaceInText, changeSpan } from './search-model.js';
 import './search-view.css';
 import { openImportDialog } from './scm/import-dialog.js';
-import { folderSaveToast, folderStatusToasts } from './folder/folder-messages.js';
+import { canonText, folderSaveToast, folderStatusToasts, sha256Hex } from './folder/folder-messages.js';
 import { mountHistory } from './history/panel.js';
 import { desktopSignIn, startDesktopSignIn, cancelDesktopSignIn, showSignInSetup } from './account/oauth-desktop.js';
 import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink, noteAccount, loadAccount, noticeHtml, clearNotice } from './account/email.js';
@@ -428,7 +428,11 @@ async function resolveRun(path) {
 }
 // A project linked to a folder on This computer: write it to the real files now, and say so only when they are written.
 async function saveToFolder(projectId) {
-  const r = await post(`/api/folder/${projectId}/save`).catch((err) => (err.status === 404
+  if (P?.id !== projectId || !S.active) return;
+  // The server waits for its copy of this text, so the last keystrokes are on disk before it says ok.
+  const path = S.active;
+  const sha = await sha256Hex(canonText(filesMap(P.proj.doc).get(path)?.toString() ?? ''));
+  const r = await post(`/api/folder/${projectId}/save`, { path, sha }).catch((err) => (err.status === 404
     ? { errors: [{ message: 'This project is no longer linked to a folder.' }] }
     : { errors: [{ message: err.message }] }));
   if (r.errors?.length && r.errors[0].message.startsWith('This project is no longer')) localStorage.removeItem('kiln.folder.' + projectId);

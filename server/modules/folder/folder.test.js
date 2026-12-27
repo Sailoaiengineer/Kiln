@@ -1,11 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir as osTmp } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { boot, makeUser, addMember } from '../../test/helpers.js';
-import { copyNameFor, locate } from './files.js';
+import { makeUser as makeUserIn } from '../../test/fixtures.js';
+import { createApp } from '../../app.js';
+import { canon, copyNameFor, locate, sha } from './files.js';
 
 const until = async (fn, ms = 4000) => {
   const t0 = Date.now();
@@ -25,7 +29,12 @@ async function setup() {
   return { ...h, user, token, dir, at, stop };
 }
 const docFiles = (h, projectId) => h.ctx.services.sync.getProjectFiles(projectId);
-const saveNow = (h, projectId) => h.api('POST', `/api/folder/${projectId}/save`, {}, h.token);
+// Save as the page does: the active file's path and the hash of its text.
+const saveNow = async (h, projectId, path) => {
+  const text = (await docFiles(h, projectId)).get(path);
+  return h.api('POST', `/api/folder/${projectId}/save`, { path, sha: sha(canon(text)) }, h.token);
+};
+
 const read = (p) => readFileSync(p, 'utf8');
 
 test('open loads text files and never touches the skipped ones', async () => {
@@ -54,10 +63,10 @@ test('Kiln edits are written back with mode and CRLF kept, and an unchanged file
     chmodSync(h.at('win.txt'), 0o640);
     const { projectId } = await h.ctx.services.folder.open(h.user, h.dir);
     const ino = statSync(h.at('win.txt')).ino;
-    assert.equal((await saveNow(h, projectId)).data.ok, true);
+    assert.equal((await saveNow(h, projectId, 'win.txt')).data.ok, true);
     assert.equal(statSync(h.at('win.txt')).ino, ino, 'no rewrite when nothing changed');
     await h.ctx.services.sync.writeFile(projectId, 'win.txt', 'one\ntwo\nthree\n');
-    const res = await saveNow(h, projectId);
+    const res = await saveNow(h, projectId, 'win.txt');
     assert.equal(res.data.ok, true);
     assert.equal(read(h.at('win.txt')), 'one\r\ntwo\r\nthree\r\n');
     assert.equal(statSync(h.at('win.txt')).mode & 0o777, 0o640);
@@ -82,7 +91,7 @@ test('changed in Kiln and on disk: Kiln keeps its version as a copy and the disk
     const { projectId } = await h.ctx.services.folder.open(h.user, h.dir);
     await h.ctx.services.sync.writeFile(projectId, 'both.txt', 'from Kiln\n');
     writeFileSync(h.at('both.txt'), 'from disk\n');
-    const res = await saveNow(h, projectId);
+    const res = await saveNow(h, projectId, 'both.txt');
     assert.equal(res.data.ok, true);
     assert.equal(read(h.at('both.txt')), 'from disk\n');
     assert.equal(read(h.at('both (Kiln copy).txt')), 'from Kiln\n');
@@ -100,7 +109,7 @@ test('Kiln never overwrites a binary file on disk: its text becomes a copy', asy
     writeFileSync(h.at('data.bin'), bin);
     const { projectId } = await h.ctx.services.folder.open(h.user, h.dir);
     await h.ctx.services.sync.writeFile(projectId, 'data.bin', 'text typed in Kiln\n');
-    await saveNow(h, projectId);
+    await saveNow(h, projectId, 'data.bin');
     assert.deepEqual(readFileSync(h.at('data.bin')), bin);
     assert.equal(read(h.at('data (Kiln copy).bin')), 'text typed in Kiln\n');
   } finally { await h.stop(); }
@@ -111,11 +120,12 @@ test('deleting in Kiln deletes the real file only when it still matches what Kil
   try {
     writeFileSync(h.at('gone.txt'), 'bye\n');
     writeFileSync(h.at('keep.txt'), 'kept\n');
+    writeFileSync(h.at('other.txt'), 'stays\n'); // the file open in the editor
     const { projectId } = await h.ctx.services.folder.open(h.user, h.dir);
     await h.ctx.services.sync.deleteFile(projectId, 'gone.txt');
     await h.ctx.services.sync.deleteFile(projectId, 'keep.txt');
     writeFileSync(h.at('keep.txt'), 'changed outside\n'); // disk moved on: Kiln must not delete it
-    const res = await saveNow(h, projectId);
+    const res = await saveNow(h, projectId, 'other.txt');
     assert.equal(res.data.ok, true);
     assert.equal(existsSync(h.at('gone.txt')), false);
     assert.equal(read(h.at('keep.txt')), 'changed outside\n');
@@ -130,7 +140,7 @@ test('rename in Kiln moves the real file', async () => {
     const { projectId } = await h.ctx.services.folder.open(h.user, h.dir);
     await h.ctx.services.sync.deleteFile(projectId, 'old.txt');
     await h.ctx.services.sync.writeFile(projectId, 'new.txt', 'same text\n');
-    assert.equal((await saveNow(h, projectId)).data.ok, true);
+    assert.equal((await saveNow(h, projectId, 'new.txt')).data.ok, true);
     assert.equal(existsSync(h.at('old.txt')), false);
     assert.equal(read(h.at('new.txt')), 'same text\n');
   } finally { await h.stop(); }
@@ -143,7 +153,7 @@ test('a symlink inside the folder is never followed, so nothing outside is writt
     symlinkSync(outside, h.at('link'));
     const { projectId } = await h.ctx.services.folder.open(h.user, h.dir);
     await h.ctx.services.sync.writeFile(projectId, 'link/evil.txt', 'escape\n');
-    const res = await saveNow(h, projectId);
+    const res = await saveNow(h, projectId, 'link/evil.txt');
     assert.equal(res.data.ok, false);
     assert.ok(res.data.errors.some((e) => e.path === 'link/evil.txt' && /link/.test(e.message)));
     assert.equal(existsSync(join(outside, 'evil.txt')), false);
@@ -157,7 +167,7 @@ test('a write that fails is reported, never as saved', async () => {
     writeFileSync(h.at('huge.txt'), 'small\n');
     const { projectId } = await h.ctx.services.folder.open(h.user, h.dir);
     await h.ctx.services.sync.writeFile(projectId, 'huge.txt', 'x'.repeat(1_000_001));
-    const res = await saveNow(h, projectId);
+    const res = await saveNow(h, projectId, 'huge.txt');
     assert.equal(res.data.ok, false);
     assert.match(res.data.errors[0].message, /1 MB/);
     assert.equal(read(h.at('huge.txt')), 'small\n');
@@ -218,5 +228,154 @@ test('opening the same folder again reuses its project and writes pending Kiln e
     assert.equal(again.projectId, first.projectId);
     assert.equal((await docFiles(h, again.projectId)).get('a.txt'), 'two\n');
     assert.equal(read(h.at('a.txt')), 'two\n', 'the pass that runs on open writes the edit that was still pending');
+  } finally { await h.stop(); }
+});
+
+// ---- round 2 ----
+
+// A real database file, so a second app can start on the same data. Its own temp folders, removed at the end.
+function fileApp(dbDir) {
+  return createApp({ dbPath: join(dbDir, 'kiln.db'), dataDir: join(dbDir, 'data'), log: () => {}, folderLocal: true });
+}
+const docKeysOf = async (app, projectId) => [...(await app.ctx.services.sync.getProjectFiles(projectId)).keys()].sort();
+
+test('after a restart with the document gone, real files are loaded and never deleted', async () => {
+  const dbDir = mkdtempSync(join(osTmp(), 'kiln-folder-db-'));
+  const dir = mkdtempSync(join(osTmp(), 'kiln-folder-'));
+  let app2;
+  try {
+    writeFileSync(join(dir, 'a.txt'), 'alpha\n');
+    mkdirSync(join(dir, 'sub'));
+    writeFileSync(join(dir, 'sub/b.txt'), 'beta\n');
+    const app1 = await fileApp(dbDir);
+    const { user } = makeUserIn(app1.ctx.db, 'Crash');
+    const { projectId } = await app1.ctx.services.folder.open(user, dir);
+    await app1.close(); // the hashes are on disk now
+    const db = new DatabaseSync(join(dbDir, 'kiln.db'));
+    db.prepare('DELETE FROM yjs_docs WHERE name = ?').run(`project:${projectId}`); // the document was never persisted
+    db.close();
+    app2 = await fileApp(dbDir);
+    await until(async () => (await docKeysOf(app2, projectId)).join() === 'a.txt,sub/b.txt');
+    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'alpha\n');
+    assert.equal(readFileSync(join(dir, 'sub/b.txt'), 'utf8'), 'beta\n');
+  } finally {
+    await app2?.close();
+    rmSync(dbDir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a folder is watched only after its project is opened or edited', async () => {
+  const dbDir = mkdtempSync(join(osTmp(), 'kiln-folder-db-'));
+  const dir = mkdtempSync(join(osTmp(), 'kiln-folder-'));
+  let app2;
+  try {
+    writeFileSync(join(dir, 'a.txt'), 'alpha\n');
+    const app1 = await fileApp(dbDir);
+    const { user } = makeUserIn(app1.ctx.db, 'Idle');
+    const { projectId } = await app1.ctx.services.folder.open(user, dir);
+    await app1.close();
+    app2 = await fileApp(dbDir);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual(app2.ctx.services.folder.active(), []);
+    await app2.ctx.services.sync.getProjectFiles(projectId); // the document is opened
+    await until(() => app2.ctx.services.folder.active().includes(projectId));
+  } finally {
+    await app2?.close();
+    rmSync(dbDir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Untitled tabs are never written, loaded or deleted; Save As writes the named file', async () => {
+  const h = await setup();
+  try {
+    writeFileSync(h.at('Untitled-2'), 'on disk already\n');
+    const { projectId } = await h.ctx.services.folder.open(h.user, h.dir);
+    assert.deepEqual([...(await docFiles(h, projectId)).keys()], [], 'a disk file named Untitled-N is not loaded');
+    await h.ctx.services.sync.writeFile(projectId, 'Untitled-1', 'typed, not saved\n');
+    await h.ctx.services.sync.writeFile(projectId, 'readme.txt', 'named\n');
+    assert.equal((await saveNow(h, projectId, 'readme.txt')).data.ok, true);
+    assert.equal(existsSync(h.at('Untitled-1')), false, 'an unnamed tab is not written');
+    assert.equal(read(h.at('Untitled-2')), 'on disk already\n');
+    // Save As: the rename writes the named file and nothing under the old name.
+    await h.ctx.services.sync.deleteFile(projectId, 'Untitled-1');
+    await h.ctx.services.sync.writeFile(projectId, 'notes.txt', 'typed, not saved\n');
+    assert.equal((await saveNow(h, projectId, 'notes.txt')).data.ok, true);
+    assert.equal(read(h.at('notes.txt')), 'typed, not saved\n');
+    assert.equal(existsSync(h.at('Untitled-1')), false);
+  } finally { await h.stop(); }
+});
+
+test('Save waits until the document has the text it was asked to save', async () => {
+  const h = await setup();
+  try {
+    writeFileSync(h.at('a.txt'), 'one\n');
+    const { projectId } = await h.ctx.services.folder.open(h.user, h.dir);
+    setTimeout(() => h.ctx.services.sync.writeFile(projectId, 'a.txt', 'two\n'), 300);
+    const res = await h.api('POST', `/api/folder/${projectId}/save`, { path: 'a.txt', sha: sha('two\n') }, h.token);
+    assert.equal(res.data.ok, true);
+    assert.equal(read(h.at('a.txt')), 'two\n', 'ok is only said once the disk has the text');
+    const never = await h.api('POST', `/api/folder/${projectId}/save`, { path: 'a.txt', sha: sha('never typed\n') }, h.token);
+    assert.equal(never.data.ok, false);
+    assert.equal(never.data.errors[0].path, 'a.txt');
+  } finally { await h.stop(); }
+});
+
+test('a folder that is gone is not recreated, and its text stays in Kiln', async () => {
+  const h = await setup();
+  const moved = `${h.dir}-moved`;
+  try {
+    writeFileSync(h.at('a.txt'), 'one\n');
+    const { projectId } = await h.ctx.services.folder.open(h.user, h.dir);
+    renameSync(h.dir, moved); // an unplugged drive
+    await h.ctx.services.sync.writeFile(projectId, 'a.txt', 'two\n');
+    const res = await saveNow(h, projectId, 'a.txt');
+    assert.equal(res.data.ok, false);
+    assert.equal(existsSync(h.dir), false, 'the folder is not made again');
+    assert.equal((await docFiles(h, projectId)).get('a.txt'), 'two\n');
+  } finally { rmSync(moved, { recursive: true, force: true }); await h.stop(); }
+});
+
+test('a folder that looks empty does not drop the files Kiln holds', async () => {
+  const h = await setup();
+  try {
+    writeFileSync(h.at('a.txt'), 'one\n');
+    writeFileSync(h.at('b.txt'), 'two\n');
+    const { projectId } = await h.ctx.services.folder.open(h.user, h.dir);
+    rmSync(h.at('a.txt'));
+    rmSync(h.at('b.txt'));
+    const res = await saveNow(h, projectId, 'a.txt');
+    assert.equal(res.data.ok, false);
+    assert.match(res.data.errors[0].message, /empty/);
+    assert.deepEqual([...(await docFiles(h, projectId)).keys()].sort(), ['a.txt', 'b.txt']);
+  } finally { await h.stop(); }
+});
+
+test('the home folder and a drive root are refused, and the walk stops at 2000 files', async () => {
+  const h = await setup();
+  try {
+    await assert.rejects(h.ctx.services.folder.open(h.user, '/'), /inside/);
+    await assert.rejects(h.ctx.services.folder.open(h.user, homedir()), /inside/);
+    for (let i = 0; i < 2100; i++) writeFileSync(h.at(`f${i}.txt`), 'x');
+    const { projectId } = await h.ctx.services.folder.open(h.user, h.dir);
+    assert.equal((await docFiles(h, projectId)).size, 2000);
+    const { scanFolder } = await import('./files.js');
+    const scan = await scanFolder(h.dir);
+    assert.equal(scan.paths.length, 2000);
+    assert.equal(scan.more, true);
+  } finally { await h.stop(); }
+});
+
+test('the 1 MB limit counts bytes, not characters', async () => {
+  const h = await setup();
+  try {
+    writeFileSync(h.at('a.txt'), 'x\n');
+    const { projectId } = await h.ctx.services.folder.open(h.user, h.dir);
+    await h.ctx.services.sync.writeFile(projectId, 'a.txt', 'é'.repeat(600_000)); // 600 000 characters, 1.2 MB
+    const res = await saveNow(h, projectId, 'a.txt');
+    assert.equal(res.data.ok, false);
+    assert.match(res.data.errors[0].message, /1 MB/);
+    assert.equal(read(h.at('a.txt')), 'x\n');
   } finally { await h.stop(); }
 });
