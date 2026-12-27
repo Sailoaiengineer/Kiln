@@ -12,6 +12,7 @@ import { statSync } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
+import { snapshot } from './output.js';
 
 const execFileP = promisify(execFile);
 const MB = 1024 * 1024;
@@ -189,7 +190,7 @@ function killGroup(pid) {
 const ownerFor = (driver) => (driver === 'docker' ? DOCKER_UID : SANDBOX_UID);
 
 // Creates the workdir and writes the project files into it, owned by the uid that runs the code.
-async function writeWorkspace(workdir, entries, owner) {
+async function writeWorkspace(workdir, entries, owner, extra = []) {
   const own = (p) => (ROOT ? chown(p, owner, owner) : undefined);
   const mkdirOwned = async (dir) => {
     await mkdir(dir).catch((e) => { if (e.code !== 'EEXIST') throw e; });
@@ -198,7 +199,7 @@ async function writeWorkspace(workdir, entries, owner) {
   await mkdir(workdir, { mode: 0o700 });
   await own(workdir);
   await mkdirOwned(path.join(workdir, '.tmp'));
-  for (const [rel, content] of entries) {
+  for (const [rel, content] of [...entries, ...extra.map((f) => [f.path, f.bytes])]) {
     const segs = rel.split('/');
     let dir = workdir;
     for (const seg of segs.slice(0, -1)) {
@@ -228,8 +229,12 @@ async function stageFile(stage, rel, content, owner) {
   await own(file);
 }
 
-function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx) {
+function startRun({ files, steps, limits, image, env, onOutput = () => {}, extraFiles = [], onRunStep = null }, ctx) {
   const entries = checkFiles(files, limits);
+  // Binary files a run reads from a linked folder: same path rules, and their own total.
+  let extraBytes = 0;
+  for (const f of extraFiles) { checkPath(f.path); extraBytes += f.bytes.length; }
+  if (extraBytes > MAX_TOTAL_BYTES) throw new Error(`binary files total ${extraBytes} bytes (max ${MAX_TOTAL_BYTES / MB} MB)`);
   checkSteps(steps);
   const lim = limitsOf(limits);
   const userEnv = checkEnv(env);
@@ -246,7 +251,7 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx
   async function prepare() {
     // Parent must stay traversable (0755) for the unprivileged sandbox uid; only the run dir itself is private.
     await mkdir(path.dirname(workdir), { recursive: true, mode: 0o755 });
-    await writeWorkspace(workdir, entries, owner);
+    await writeWorkspace(workdir, entries, owner, extraFiles);
   }
 
   function runStep(i) {
@@ -354,8 +359,15 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx
     let failedStep = null;
     for (let i = 0; i < steps.length; i++) {
       if (st.killed || st.truncated) break;
+      // The run step's files: what it changed against the work folder just before it. Compile results are not in that set.
+      const before = onRunStep && steps[i].label === 'run' ? await snapshot(workdir) : null;
       const r = await runStep(i);
       ({ code, signal } = r);
+      if (before) {
+        // Kept whatever the outcome: a stopped, timed out or failed program keeps the files it wrote.
+        const lines = await onRunStep(workdir, before).catch((e) => [`Not kept: could not check the work folder: ${e.message}.`]);
+        for (const line of lines) notice(line);
+      }
       timedOut ||= r.timedOut;
       if (r.code !== 0) {
         failedStep = i;

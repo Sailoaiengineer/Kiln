@@ -12,6 +12,7 @@ import { createSandbox, blockedAncestor, missingImages } from './sandbox.js';
 import { initPreview } from './preview.js';
 import { initFormat } from './format.js';
 import { initTerminal } from './terminal.js';
+import { keepRunFiles } from './keep.js';
 
 const MAX_RUNS_PER_USER = 2;
 const MAX_RUNS_PER_PROJECT = 6;
@@ -65,6 +66,9 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
   const shown = (text) => (stagedAt ? text.replace(stagedAt, entry) : text);
   const toolchain = (await languages(ctx, sandbox)).find((l) => l.id === language);
   if (!toolchain?.available) throw new HttpError(400, `${toolchain?.name ?? language} is not installed on this computer (or not on PATH). Install it, restart Kiln, and run again.`);
+  // A linked folder's binary files, read-only copies for the program. Read before the limit checks below, which
+  // run synchronously up to runs.set, so concurrent starts still cannot both pass.
+  const folderBinaries = await ctx.services.folder.binariesFor(projectId, new Set(files.keys()));
   if ([...runs.values()].filter((r) => r.userId === user.id).length >= MAX_RUNS_PER_USER) {
     throw new HttpError(429, `You already have ${MAX_RUNS_PER_USER} runs going. Wait for one to finish or stop it.`);
   }
@@ -82,7 +86,12 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
   let handle;
   try {
     const plan = planRun(language, runEntry, runFiles, args);
-    handle = sandbox.run({ files: runFiles, ...runLimits(ctx.config.localSignIn, plan.steps), image: plan.image, env: { ...hostEnv(ctx), ...plan.env }, onOutput });
+    handle = sandbox.run({
+      files: runFiles, ...runLimits(ctx.config.localSignIn, plan.steps), image: plan.image, env: { ...hostEnv(ctx), ...plan.env }, onOutput,
+      extraFiles: folderBinaries.files,
+      // What the run step leaves behind is kept (see keep.js). Called with the work folder before it is deleted.
+      onRunStep: (workdir, before) => keepRunFiles({ ctx, workdir, before, projectId, userId: user.id, startFiles: files, startBinaries: folderBinaries.shas, stagedName: staged ? runEntry : null }),
+    });
   } catch (e) {
     throw new HttpError(400, e.message); // planRun and the sandbox reject bad input with plain errors
   }

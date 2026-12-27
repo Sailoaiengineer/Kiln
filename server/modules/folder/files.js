@@ -6,12 +6,17 @@ import { legal } from '../../lib/project-files.js';
 
 export const MAX_FILE = 1_000_000; // bytes; bigger files are never loaded (same limit as GitHub import and Run)
 export const MAX_FILES = 2000; // same as the project document limit in sync
+export const MAX_BINARY = 50 * 1024 * 1024; // a binary file a run keeps or reads from the folder
 export const IGNORED_DIRS = new Set(['.git', 'node_modules']);
 const TEMP_RE = /\.kiln-tmp$/;
 const UNTITLED = /(^|\/)Untitled-\d+$/; // the same rule as src/run/unsaved.js: unnamed tabs are never files on disk
 export const isUntitled = (path) => UNTITLED.test(path ?? '');
 
 export const sha = (text) => createHash('sha256').update(text).digest('hex');
+export const shaBytes = (buf) => createHash('sha256').update(buf).digest('hex');
+// Limits on what a run keeps from its work folder, and what a run may read from a linked folder.
+export const RUN_FILE_LIMIT = 100;
+export const RUN_TOTAL_LIMIT = 100 * 1024 * 1024;
 // Kiln holds text with LF line ends. writeText puts back the CRLF of the file it replaces.
 export const canon = (text) => text.replace(/\r\n/g, '\n');
 
@@ -91,21 +96,66 @@ export async function rootState(root) {
 // shortcut: no re-read right before the rename, so another program saving the same file in that instant can lose.
 export async function writeText(root, rel, text, disk) {
   if (Buffer.byteLength(text) > MAX_FILE) throw new Error('The file is over 1 MB, so it was not saved.');
+  await writeAtomic(root, rel, disk?.crlf ? text.replace(/\n/g, '\r\n') : text, disk?.mode ?? null);
+}
+
+// Bytes of a binary file (a run's picture, a small database). Atomic, mode kept when `mode` is given.
+export async function writeBytes(root, rel, bytes, mode = null) {
+  if (bytes.length > MAX_BINARY) throw new Error('The file is over 50 MB, so it was not saved.');
+  await writeAtomic(root, rel, bytes, mode);
+}
+
+// Temp file beside the target, then a rename. The root must exist: it is never made again here.
+async function writeAtomic(root, rel, body, mode) {
   if (!(await lstatOrNull(root))?.isDirectory()) throw new Error('The folder is missing, so it was not saved. Kiln keeps the text.');
   const loc = await locate(root, rel);
   if (loc.skip) throw new Error(loc.skip === 'symlink' ? 'A folder or file on the way is a link, so it was not saved.' : 'The path is not a plain file, so it was not saved.');
-  const body = disk?.crlf ? text.replace(/\n/g, '\r\n') : text;
   const dir = dirname(loc.abs);
   await mkdir(dir, { recursive: true }); // the root is known to exist, so only folders inside it are made
   const tmp = join(dir, `.${basename(loc.abs)}.${randomBytes(4).toString('hex')}.kiln-tmp`);
   try {
     await writeFile(tmp, body, { flag: 'wx', mode: 0o666 });
-    if (disk) await chmod(tmp, disk.mode);
+    if (mode != null) await chmod(tmp, mode);
     await rename(tmp, loc.abs);
   } catch (e) {
     await rm(tmp, { force: true }).catch(() => {});
     throw e;
   }
+}
+
+// What is on disk at rel as bytes: null when nothing is there, { skip } for a link or a non-file, else { buf, mode }.
+export async function readRaw(root, rel) {
+  const loc = await locate(root, rel);
+  if (loc.skip) return { skip: loc.skip };
+  if (!loc.st) return null;
+  if (!loc.st.isFile()) return { skip: 'not-file' };
+  return { buf: await readFile(loc.abs), mode: loc.st.mode & 0o7777 };
+}
+
+// Text of bytes in Kiln's LF form, or null when they are binary (a NUL byte or not UTF-8).
+export function textOf(buf) {
+  if (buf.includes(0)) return null;
+  try { return canon(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf)); } catch { return null; }
+}
+
+// Regular files under root as relative paths, links never followed, top-level dot names, .git and node_modules left out.
+// more: the walk stopped at `limit` entries.
+export async function walkFiles(root, limit = 5000) {
+  const paths = [];
+  let more = false;
+  const walk = async (rel) => {
+    for (const ent of await readdir(rel ? join(root, rel) : root, { withFileTypes: true })) {
+      const p = rel ? `${rel}/${ent.name}` : ent.name;
+      if (!rel && ent.name.startsWith('.')) continue;
+      if (ent.isDirectory()) { if (!IGNORED_DIRS.has(ent.name)) await walk(p); continue; }
+      if (!ent.isFile() || ignoredPath(p)) continue;
+      if (paths.length >= limit) { more = true; return; }
+      paths.push(p);
+      if (more) return;
+    }
+  };
+  await walk('');
+  return { paths, more };
 }
 
 // Deletes a plain file that Kiln had agreed with. Never inside .git or node_modules, never a link.
@@ -118,7 +168,7 @@ export async function removeText(root, rel) {
 }
 
 // A free name beside rel for Kiln's version of a conflicting file: "name (Kiln copy).ext", then "name (Kiln copy 2).ext".
-export async function copyNameFor(root, rel) {
+export async function copyNameFor(root, rel, label = 'Kiln copy') {
   const slash = rel.lastIndexOf('/');
   const dir = rel.slice(0, slash + 1);
   const name = rel.slice(slash + 1);
@@ -126,7 +176,7 @@ export async function copyNameFor(root, rel) {
   const stem = dot > 0 ? name.slice(0, dot) : name;
   const ext = dot > 0 ? name.slice(dot) : '';
   for (let i = 1; i <= 100; i++) {
-    const candidate = `${dir}${stem} (Kiln copy${i > 1 ? ` ${i}` : ''})${ext}`;
+    const candidate = `${dir}${stem} (${label}${i > 1 ? ` ${i}` : ''})${ext}`;
     const loc = await locate(root, candidate);
     if (!loc.skip && !loc.st) return candidate;
   }

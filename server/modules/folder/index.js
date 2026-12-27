@@ -9,7 +9,8 @@ import { HttpError } from '../../lib/http.js';
 import { requireRole, newId } from '../../lib/access.js';
 import { tx } from '../../lib/db.js';
 import { projectFiles } from '../../lib/project-files.js';
-import { canon, copyNameFor, ignoredPath, isUntitled, readDisk, removeText, rootState, scanFolder, sha, writeText } from './files.js';
+import { legal } from '../../lib/project-files.js';
+import { canon, copyNameFor, ignoredPath, isUntitled, MAX_BINARY, readDisk, readRaw, removeText, RUN_FILE_LIMIT, RUN_TOTAL_LIMIT, rootState, scanFolder, sha, shaBytes, textOf, walkFiles, writeBytes, writeText } from './files.js';
 
 const DEBOUNCE_MS = 500;
 const MAX_WAIT_MS = 5000; // under constant typing, at most one write-back per 5 s
@@ -276,6 +277,53 @@ export default {
         return open(user, absPath);
       },
       active: () => [...links.keys()], // project ids whose folder is being watched
+      // For the run module: the folder a project is linked to (null when none), and what the disk holds at a path.
+      linkRoot: (projectId) => linkRow(projectId)?.path ?? null,
+      diskState: async (projectId, path) => {
+        const row = linkRow(projectId);
+        const raw = row ? await readRaw(row.path, path).catch(() => ({ skip: 'unreadable' })) : { skip: 'no folder' };
+        if (raw === null) return { kind: 'missing', sha: null };
+        if (raw.skip) return { kind: 'unsafe', sha: null };
+        const text = textOf(raw.buf);
+        return text === null ? { kind: 'binary', sha: shaBytes(raw.buf) } : { kind: 'text', sha: sha(text) };
+      },
+      // A run's binary file goes to the folder. It replaces the file only when the disk still holds what the run started with
+      // (startSha, null for a file that did not exist); otherwise it is saved as "name (from run).ext". Returns { path, copied }.
+      keepBinary: async (projectId, path, bytes, startSha = null) => {
+        const row = linkRow(projectId);
+        if (!row) throw new Error('This project has no folder linked.');
+        const raw = await readRaw(row.path, path);
+        const same = raw && !raw.skip ? startSha !== null && shaBytes(raw.buf) === startSha : raw === null && startSha === null;
+        const target = same ? path : await copyNameFor(row.path, path, 'from run');
+        await writeBytes(row.path, target, bytes, same && raw ? raw.mode : null);
+        return { path: target, copied: target !== path };
+      },
+      // Writes what is pending to the disk now (a run's text files), and reports what is still not written.
+      saveNow: async (projectId) => {
+        const row = linkRow(projectId);
+        if (!row) throw new HttpError(404, 'Not a linked folder');
+        const link = await ensure(row);
+        return enqueue(link, () => { clearTimeout(link.timer); link.timer = null; link.firstAt = 0; return runSync(link); });
+      },
+      // Binary files of the linked folder, copied into a run's work folder so the program can read them. Text the project
+      // already has is not copied again. Left out, without a line: links, files over 50 MB, and anything past the run's limits.
+      binariesFor: async (projectId, textPaths) => {
+        const out = { files: [], shas: new Map() };
+        const row = linkRow(projectId);
+        if (!row) return out;
+        const { paths } = await walkFiles(row.path);
+        let total = 0;
+        for (const rel of paths) {
+          if (out.files.length >= RUN_FILE_LIMIT) break;
+          if (textPaths.has(rel) || isUntitled(rel) || !legal(rel)) continue;
+          const raw = await readRaw(row.path, rel).catch(() => null);
+          if (!raw || raw.skip || raw.buf.length > MAX_BINARY || total + raw.buf.length > RUN_TOTAL_LIMIT) continue;
+          total += raw.buf.length;
+          out.files.push({ path: rel, bytes: raw.buf });
+          out.shas.set(rel, shaBytes(raw.buf));
+        }
+        return out;
+      },
     };
 
     if (enabled) {
