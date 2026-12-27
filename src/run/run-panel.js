@@ -61,7 +61,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
           <span class="badge run-lang" hidden></span>
           <input class="input run-args" type="text" aria-label="Program arguments" placeholder="Arguments" spellcheck="false" autocomplete="off">
           <button class="btn ghost" data-act="preview" title="Open live preview">${icon('monitor', 14)} Preview</button>
-          <button class="btn primary run-go" data-act="run" aria-keyshortcuts="Control+Enter" title="Run (Ctrl+Enter)"></button>
+          <button class="btn primary run-go" data-act="run" aria-keyshortcuts="F5 Control+Enter" title="Run (F5)"></button>
         </div>
         <div class="run-xterm run-out"></div>
       </div>
@@ -116,7 +116,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   function setRunning(on) {
     running = on;
     runBtn.innerHTML = `${icon(on ? 'square' : 'play', 14)}<span>${on ? 'Stop' : 'Run'}</span>`;
-    runBtn.title = on ? 'Stop' : 'Run (Ctrl+Enter)';
+    runBtn.title = on ? 'Stop' : 'Run (F5)';
     refresh();
   }
 
@@ -132,7 +132,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     const untitled = isUntitled(path); // the host picks its language when it runs
     runBtn.disabled = !running && (!path || (!!langs && !lang && !untitled));
     // Say why Run is off, since a disabled button gives no other hint.
-    if (!running) runBtn.title = !path ? 'Open a file to run it' : lang || untitled ? 'Run (Ctrl+Enter)' : `No runner for ${extOf(path) ? '.' + extOf(path) : 'this file'} files yet`;
+    if (!running) runBtn.title = !path ? 'Open a file to run it' : lang || untitled ? 'Run (F5)' : `No runner for ${extOf(path) ? '.' + extOf(path) : 'this file'} files yet`;
     if (getProjectId() !== listedFor) refreshShared(); // the shared list belongs to one project
   }
 
@@ -159,7 +159,11 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   function onRunMsg(m) {
     if (!runId) { if (starting) heldRun.push(m); return; } // output can overtake the run.start reply
     if (m.runId !== runId) return;
-    if (m.t === 'run.output') out.write(m.stream === 'stderr' ? RED(m.data) : m.stream === 'system' ? DIM(m.data) : m.data);
+    if (m.t === 'run.output') {
+      out.write(m.stream === 'stderr' ? RED(m.data) : m.stream === 'system' ? DIM(m.data) : m.data);
+      // shortcut: a line that ends without a newline is taken as a prompt for input (input() shows its prompt this way), so focus moves to the output. Upgrade: ask the server when stdin is read.
+      if (m.stream !== 'system' && !/[\r\n]$/.test(m.data)) out.focus();
+    }
     else if (m.t === 'run.exit') finish(m);
   }
 
@@ -171,12 +175,12 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     if (m.timedOut) { text = `Timed out after ${secs} s`; tone = 'warn'; }
     else if (userKilled) { text = 'Killed'; tone = 'warn'; }
     else if (m.signal) { text = `Killed by ${m.signal}`; tone = 'warn'; }
-    else { text = `Exited ${m.code} in ${secs} s`; tone = m.code === 0 ? 'ok' : 'err'; }
+    else { text = m.code === 0 ? `Done in ${secs} s` : `Exited with code ${m.code} in ${secs} s`; tone = m.code === 0 ? 'ok' : 'err'; }
     userKilled = false;
     setRunning(false);
     setStatus(text, tone);
     out.write(`\r\n${DIM(`[${text}]`)}\r\n`);
-    if (unsavedRun && m.code === 0 && !m.timedOut && !m.signal) out.write(`${DIM('Not saved yet. Press Ctrl+S to name the file and keep it.')}\r\n`);
+    if (unsavedRun && m.code === 0 && !m.timedOut && !m.signal) out.write(`${DIM('Not saved. Press Ctrl+S to keep this file.')}\r\n`);
     unsavedRun = false;
     diags = m.diagnostics ?? [];
     renderProblems();
@@ -194,8 +198,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     if (langs && !langFor(entry) && !plan.language) return setStatus('No runner for this file type', 'warn');
     unsavedRun = isUntitled(entry);
     select('output');
-    out.clear();
-    out.focus();
+    out.clear(); // focus stays in the editor; the output takes it only when the program waits for input
     typed = '';
     diags = [];
     renderProblems();

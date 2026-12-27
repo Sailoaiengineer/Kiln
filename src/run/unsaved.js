@@ -7,6 +7,7 @@ export const isUntitled = (path) => UNTITLED.test(path ?? '');
 // What Run does with an Untitled tab. remembered: the language picked for this tab. guess: guessLanguage(text).
 // -> { action: 'run', language } | { action: 'save' } (a website needs a file name) | { action: 'ask' } (show the list).
 export function unsavedRunPlan(remembered, guess) {
+  if (remembered === 'html') return { action: 'save' };
   if (remembered) return { action: 'run', language: remembered };
   if (guess?.sure && guess.id === 'html') return { action: 'save' };
   if (guess?.sure && guess.id) return { action: 'run', language: guess.id };

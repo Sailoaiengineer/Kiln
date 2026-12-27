@@ -21,7 +21,7 @@ export function statusBarHtml() {
       <span class="sb-item">Spaces: 2</span>
       <span class="sb-item">UTF-8</span>
       <span class="sb-item">LF</span>
-      <button class="mono sb-item" id="sb-lang" data-act="set-language" title="Language">Plain text</button>
+      <button class="mono sb-item" id="sb-lang" data-act="set-language" title="Language" disabled>Plain text</button>
       <button class="sb-item" data-act="notifs" aria-label="Notifications" title="Notifications">${icon('bell', 14)}</button>
     </div>`;
 }

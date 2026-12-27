@@ -16,6 +16,7 @@ test('unsavedRunPlan: remembered wins, then a sure guess, a website asks to save
   assert.deepEqual(unsavedRunPlan('c', { id: 'python', sure: true }), { action: 'run', language: 'c' });
   assert.deepEqual(unsavedRunPlan(undefined, { id: 'python', sure: true }), { action: 'run', language: 'python' });
   assert.deepEqual(unsavedRunPlan(undefined, { id: 'html', sure: true }), { action: 'save' });
+  assert.deepEqual(unsavedRunPlan('html', { id: 'python', sure: true }), { action: 'save' }); // picked as a website in the list
   assert.deepEqual(unsavedRunPlan(undefined, { id: 'python', sure: false }), { action: 'ask' });
   assert.deepEqual(unsavedRunPlan(undefined, { id: null, sure: false }), { action: 'ask' });
   assert.deepEqual(unsavedRunPlan(undefined, null), { action: 'ask' });

@@ -285,6 +285,7 @@ function updateStatusBar() {
     const untitled = isUntitled(S.active);
     l.textContent = !S.active ? 'No file' : untitled ? languageName(untitledLanguage(S.active)) : languageForPath(S.active).name;
     l.title = untitled ? 'Change the language of this file' : 'Language';
+    l.disabled = !untitled; // only an Untitled file can be given a language
   }
   const c = $('#sb-cursor'); if (c) c.hidden = !S.active;
   bg3d?.setHasFile(!!S.active);
@@ -396,7 +397,7 @@ async function pickUntitledLanguage(path) {
   try { await serverLanguages(); } catch (e) { toast(`Languages unavailable: ${e.message}`, 'triangle-alert'); return null; }
   const id = await new Promise((resolve) => quickPick({
     placeholder: 'Which language is this?',
-    items: langData.map((l) => ({ label: l.name, desc: l.available === false ? 'not installed' : '', run: () => resolve(l.id) })),
+    items: [{ label: 'HTML', desc: 'a website, saved as a file', run: () => resolve('html') }, ...langData.map((l) => ({ label: l.name, desc: l.available === false ? 'not installed' : '', run: () => resolve(l.id) }))],
     onClose: () => resolve(null),
   }));
   if (id) { unsavedLang.set(path, id); applyUntitledLanguage(); }
@@ -407,8 +408,8 @@ async function resolveRun(path) {
   if (!isUntitled(path)) return {};
   const plan = unsavedRunPlan(unsavedLang.get(path), guessOf(path));
   if (plan.action === 'run') return { language: plan.language };
-  if (plan.action === 'save') { saveAs(path, 'A website needs a file name so its other files can find it. Use index.html, or a free name.'); return null; }
-  const id = await pickUntitledLanguage(path);
+  const id = plan.action === 'save' ? 'html' : await pickUntitledLanguage(path);
+  if (id === 'html') { saveAs(path, 'A website needs a file name so its other files can find it. Use index.html, or a free name.'); return null; }
   return id ? { language: id } : null;
 }
 // Imports a copy of picked files or a whole folder from this PC into the open project (text files only, no .git or node_modules).
