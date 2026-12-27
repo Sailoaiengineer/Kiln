@@ -35,7 +35,7 @@ import { mountHistory } from './history/panel.js';
 import { desktopSignIn, startDesktopSignIn, cancelDesktopSignIn, showSignInSetup } from './account/oauth-desktop.js';
 import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink, noteAccount, loadAccount, noticeHtml, clearNotice } from './account/email.js';
 import { takeEmailLink } from './account/email-model.js';
-import { initPalette, openPalette, quickPick, registerPaletteCommands } from './shell/palette.js';
+import { initPalette, closeQuick, openPalette, quickPick, registerPaletteCommands } from './shell/palette.js';
 import { getTheme, setTheme, THEMES } from './theme.js';
 import { PERSONAL_MSG, projectLabel, sortProjects, pickStartProject } from './solo.js';
 
@@ -357,6 +357,7 @@ function cycleEditor(d) {
 // ---------- Untitled files, Save As, Open File / Folder (VS Code behaviour) ----------
 // New File makes "Untitled-N" at once, with no name prompt; Save (Ctrl+S) asks for the name, like VS Code.
 function newUntitled() {
+  closeQuick(); // a list still open belongs to the tab before
   if (!P) return false;
   if (!canEdit()) { toast('Viewers can’t create files', 'info'); return false; }
   const files = filesMap(P.proj.doc);
