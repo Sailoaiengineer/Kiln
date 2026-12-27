@@ -599,7 +599,7 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .45; cu
 @media (max-width: 1279px) { .hub-lower { grid-template-columns: minmax(0, 1fr) 300px; } .explorer { width: 210px; } }
 @media (max-width: 1150px) { .titlebar { grid-template-columns: auto minmax(0, 1fr) auto; } } /* the menu labels keep their width */
 @media (max-width: 700px) {
-  .tb-menu { display: none; } /* its commands are in the command center */
+  .titlebar .tb-menu, #sb-cursor, #sb-cursor ~ * { display: none; } /* menu commands are in the command center */
   .sidebar { position: absolute; left: 48px; top: 30px; bottom: 22px; z-index: 20; box-shadow: 12px 0 32px #0008; } /* opens over the editor */
 }
 @media (max-width: 1023px) {
