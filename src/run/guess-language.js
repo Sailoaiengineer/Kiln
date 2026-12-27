@@ -18,9 +18,9 @@ const SHEBANG = {
 // Rules: [id, pattern, weight, sure]. Patterns run on the code view (comments and strings blanked), with ^ and $ per line.
 const RULES = [
   // Python
-  ['python', /^\s*(async\s+)?def [A-Za-z_]\w*\s*\([^\n]*\)\s*(->[^\n:]*)?:[ \t]*$/m, 6, true],
+  ['python', /^\s*(async\s+)?def [A-Za-z_]\w*\s*\([^\n]*\)\s*(->[^\n:)]*)?:[ \t]*$/m, 6, true],
   ['python', /^\s*from [\w.]+ import [\w*(]/m, 6, true],
-  ['python', /^\s*import (os|sys|re|json|math|random|time|numpy|pandas)\b[ \t]*(as \w+)?[ \t]*$/m, 6, true],
+  ['python', /^\s*import (os|sys|re|json|math|random|time|numpy|pandas)\b(\s+as\s+\w+)?[ \t]*$/m, 6, true],
   ['python', /^\s*if __name__\s*==/m, 6, true],
   ['python', /^\s*(elif\b|else:|try:|except\b[^\n]*:|finally:|with [^\n]*:[ \t]*$|for [\w, ]+ in [^\n]*:[ \t]*$|while [^\n]*:[ \t]*$|class \w+(\([^)\n]*\))?:[ \t]*$)/m, 5, true],
   ['python', /^\s*print\([^\n]*\)[ \t]*$/m, 3, true],
@@ -33,7 +33,7 @@ const RULES = [
   ['ruby', /^\s*attr_(accessor|reader|writer)\b/m, 6, true],
   ['ruby', /^=begin\b/m, 6, true],
   ['ruby', /^\s*require\s+""/m, 4],
-  ['ruby', /^\s*def \w+[?!]?(\s*\([^)\n]*\))?[ \t]*$/m, 3],
+  ['ruby', /^\s*def \w+[?!]?( ?\([^)\n]*\))?[ \t]*$/m, 3],
   ['ruby', /^\s*(unless|elsif)\b/m, 3],
   ['ruby', /^\s*end[ \t]*$/m, 1],
   ['ruby', /@\w+/, 1],
@@ -63,13 +63,13 @@ const RULES = [
   ['php', /===/, 2],
   ['php', /->\w+\s*\(/, 1],
   // Bash
-  ['bash', /^\s*(fi|esac|done)[ \t]*;?[ \t]*$/m, 6, true],
+  ['bash', /^\s*(fi|esac|done)[ \t]*(;[ \t]*)?$/m, 6, true],
   ['bash', /^\s*(if|elif|while|until|for)\b[^\n]*;[ \t]*(then|do)[ \t]*$/m, 6, true],
   ['bash', /^\s*export [A-Za-z_]\w*=/m, 6, true],
-  ['bash', /^\s*(chmod|mkdir|sudo|apt-get|apt|curl|wget|alias|unset|source)\s+[^\n(]*$/m, 6, true],
+  ['bash', /^\s*(chmod|mkdir|sudo|apt-get|apt|curl|wget|alias|unset|source)[ \t][^\n(]*$/m, 6, true],
   ['bash', /^\s*python3?\s+-[cm]\s/m, 6, true],
   ['bash', />\s*\/dev\/null/, 6, true],
-  ['bash', /^\s*echo(\s+[^\n(]*)?[ \t]*$/m, 4],
+  ['bash', /^\s*echo([ \t][^\n(]*)?$/m, 4],
   ['bash', /\$\{\w+/, 3],
   ['bash', /\$\(/, 3],
   ['bash', /^\s*\w+\(\)\s*\{/m, 3],
@@ -86,7 +86,7 @@ const RULES = [
   ['go', /^\s*package [a-z]\w*[ \t]*$/m, 3],
   ['go', /^\s*func\s+(\([^)\n]*\)\s*)?\w+\s*\([^):\n]*\)[^\n{]*\{/m, 3],
   // Rust
-  ['rust', /^\s*fn\s+\w+\s*(<[^>\n]*>)?\s*\(/m, 6, true],
+  ['rust', /^\s*fn\s+\w+ ?(<[^>\n]*>)? ?\(/m, 6, true],
   ['rust', /^\s*pub\s+fn\s+\w+[^\n{]*->/m, 6, true],
   ['rust', /\b(println|print|eprintln|format|vec|assert|assert_eq|panic|write|writeln|matches)!\s*[([{]/, 6, true],
   ['rust', /\blet mut\s+\w/, 6, true],
@@ -137,11 +137,11 @@ const RULES = [
   // Kotlin
   ['kotlin', /^\s*fun\s+(<[^>\n]*>\s*)?\w+\s*\(/m, 6, true],
   ['kotlin', /\bdata class\b|\bcompanion object\b|\blateinit\b/, 6, true],
-  ['kotlin', /^\s*(val|var)\s+\w+\s*(:\s*\w+)?\s*=/m, 2],
+  ['kotlin', /^\s*(val|var)\s+\w+\s*(:\s*\w+\s*)?=/m, 2],
   ['kotlin', /\bprintln\(/, 1],
   // Swift
   ['swift', /^\s*import\s+(Foundation|UIKit|SwiftUI|AppKit|Cocoa)\b/m, 8, true],
-  ['swift', /^\s*func\s+\w+\s*(<[^>\n]*>)?\s*\([^)\n]*\b\w+\s*:\s*\w/m, 6, true],
+  ['swift', /^\s*func\s+\w+ ?(<[^>\n]*>)? ?\([^)\n]*\b\w+\s*:\s*\w/m, 6, true],
   ['swift', /\bguard\s+let\b/, 6, true],
   ['swift', /^\s*(let|var)\s+\w+\s*:\s*(Int|String|Double|Bool|Float|\[)/m, 3],
   ['swift', /\bfunc\s+\w+/, 2],
@@ -150,7 +150,7 @@ const RULES = [
   ['dart', /\bfinal\s+\w+\s*=/, 2],
   ['dart', /\bvoid main\s*\(\s*\)\s*(async\s*)?\{/, 2],
   // TypeScript
-  ['typescript', /^\s*(export\s+)?interface\s+\w+(\s+extends\s+[\w.,\s<>]+)?\s*\{/m, 6, true],
+  ['typescript', /^\s*(export\s+)?interface\s+\w+(\s+extends\s[^{\n]*)?\{/m, 6, true],
   ['typescript', /\b\w+\??\s*:\s*(string|number|boolean|void|any|unknown|never|bigint)\b(\[\])?\s*[,)=;{}\]\n]/, 8, true],
   ['typescript', /\bas\s+(const|string|number|any|unknown)\b/, 6, true],
   ['typescript', /\b(private|public|protected|readonly)\s+\w+\s*\??:\s*\w/, 6, true],
@@ -161,7 +161,7 @@ const RULES = [
   ['javascript', /\bconsole\.(log|error|warn|info)\s*\(/, 6, true],
   ['javascript', /\bmodule\.exports\b|\bdocument\.(getElementById|querySelector|addEventListener|createElement)\b|\bwindow\.\w/, 6, true],
   ['javascript', /\b(const|let|var)\s+\w+\s*=\s*require\s*\(/, 6, true],
-  ['javascript', /^\s*(async\s+)?function\s*\*?\s*\w*\s*\(\s*(\w+\s*(,\s*\w+\s*)*)?\)\s*\{/m, 6, true],
+  ['javascript', /^\s*(async )?function ?\*? ?\w* ?\((\s*\w+\s*(,\s*\w+\s*)*)?\)\s*\{/m, 6, true],
   ['javascript', /\brequire\s*\(/, 3],
   ['javascript', /\b(const|let)\s+\w+\s*=/, 2],
   ['javascript', /\bvar\s+\w+\s*=/, 1],
@@ -178,7 +178,7 @@ const RULES = [
   // Elixir
   ['elixir', /^\s*defmodule\s+[\w.]+\s+do\b/m, 8, true],
   ['elixir', /\bIO\.(puts|inspect)\b/, 8, true],
-  ['elixir', /^\s*defp?\s+\w+[^\n]*\s+do[ \t]*$/m, 4],
+  ['elixir', /^\s*defp?\s+\w+.*\sdo[ \t]*$/m, 4],
   ['elixir', /\|>/, 2],
   // Erlang
   ['erlang', /^\s*-module\(\w+\)\./m, 8, true],
@@ -197,11 +197,11 @@ const RULES = [
   ['zig', /\)\s*!\w/, 8, true],
   ['zig', /^\s*pub\s+fn\b/m, 3],
   // Nim
-  ['nim', /^\s*proc\s+\w+\*?\s*(\[[^\]\n]*\])?\s*\(/m, 10, true],
+  ['nim', /^\s*proc\s+\w+\*? ?(\[[^\]\n]*\])? ?\(/m, 10, true],
   ['nim', /^\s*(let|var|const)\s+\w+\*?\s*:\s*\w+\s*=/m, 2],
   ['nim', /\becho\s/, 1],
   // Crystal
-  ['crystal', /^\s*def\s+\w+[?!]?\s*(\([^)\n]*\))?\s*:\s*[A-Z]\w*[ \t]*$/m, 6, true],
+  ['crystal', /^\s*def\s+\w+[?!]? ?(\([^)\n]*\))? ?:\s*[A-Z]\w*[ \t]*$/m, 6, true],
   ['crystal', /\b(Int32|Int64|UInt8|Float64)\b/, 2],
   // Fortran (case-insensitive rules use the i flag)
   ['fortran', /^\s*program\s+\w+/mi, 8, true],
@@ -230,7 +230,7 @@ const RULES = [
   ['ocaml', /\bPrintf\.printf\b|\bprint_(endline|string|int)\b/, 8, true],
   ['ocaml', /^\s*let\s*\(\)\s*=/m, 6, true],
   ['ocaml', /\blet\s+rec\b/, 2],
-  ['ocaml', /\blet\s+\w+[^\n=]*=[^\n]*\bin[ \t]*$/m, 4],
+  ['ocaml', /^\s*let\s+\w+[^\n=]*=[^\n]*\bin[ \t]*$/m, 4],
   ['ocaml', /\bfun\s+\w+\s*->/, 2],
   ['ocaml', /^\s*let\s+\w+\s*=/m, 1],
   ['fsharp', /\bprintfn\b/, 8, true],
