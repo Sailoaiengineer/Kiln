@@ -10,10 +10,10 @@ import { api, get, post, patch, put, del, getToken, setToken } from './api.js';
 import * as rt from './realtime.js';
 import * as auth from './auth.js';
 import { openDoc, setLocalUser } from './sync/provider.js';
-import { filesMap, listTree, createFile, renameFile, deleteFile, observeFiles, checkPath } from './sync/files.js';
+import { filesMap, listTree, createFile, renameFile, deleteFile, observeFiles } from './sync/files.js';
 import { mountRunPanel } from './run/run-panel.js';
 import { guessLanguage } from './run/guess-language.js';
-import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName } from './run/unsaved.js';
+import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, nameToSave } from './run/unsaved.js';
 import { mountPreview } from './run/preview.js';
 import './shell/shell.css';
 import './shell/dialogs.css';
@@ -177,7 +177,7 @@ const fileIcon = (n) => {
   const l = languageForPath(n);
   return icon(l.icon, 16, `fi ${l.color}`);
 };
-const tree = () => (P ? listTree(P.proj.doc) : []);
+const tree = () => (P ? listTree(P.proj.doc, isUntitled) : []); // Untitled files show under Open Editors only
 // Collapsible explorer sections (Open Editors, project files).
 const expOpen = { editors: true, tree: true };
 // Other members' open files by path, from the project's awareness states.
@@ -319,7 +319,20 @@ async function openFile(path) {
   runPanel?.refresh();
   if (isUntitled(path)) { applyUntitledLanguage(); serverLanguages().then(applyUntitledLanguage, () => {}); }
 }
-function closeTab(p) {
+// Closes a tab, then calls after(). An Untitled file with text asks first, like VS Code: Save, Don't Save or Cancel.
+// Cancel (or Esc) does not call after, so Close All stops there. An empty Untitled file closes with no question.
+function closeTab(p, after) {
+  if (!S.openTabs.includes(p)) return after?.();
+  const text = P && isUntitled(p) ? filesMap(P.proj.doc).get(p) : null;
+  if (!text) { dropTab(p); return after?.(); }
+  if (!canEdit()) { dropTab(p); return after?.(); } // a viewer cannot save or delete it; the text stays in the project
+  if (!text.length) { dropTab(p); deleteFile(P.proj.doc, p); return after?.(); }
+  dialog(`Do you want to save the changes you made to ${p}?`, '<p>Your changes will be lost if you don’t save them.</p>',
+    '<button class="btn primary" id="dlg-save">Save</button><button class="btn" id="dlg-dont">Don’t Save</button><button class="btn ghost" data-act="close">Cancel</button>', false, 'warning');
+  $('#dlg-save').onclick = () => { closeLayer(); saveAs(p, undefined, (to) => closeTab(to, after)); };
+  $('#dlg-dont').onclick = () => { closeLayer(); dropTab(p); deleteFile(P.proj.doc, p); after?.(); };
+}
+function dropTab(p) {
   const i = S.openTabs.indexOf(p);
   if (i < 0) return;
   S.openTabs.splice(i, 1);
@@ -328,10 +341,12 @@ function closeTab(p) {
   renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh();
   if (!S.active) showEmpty();
 }
-function closeAllTabs() {
-  for (const p of S.openTabs) ed?.closeModel(p);
-  S.openTabs = []; S.active = null;
-  renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh(); showEmpty();
+// Close All asks about each Untitled file with text in turn; Cancel on one keeps it and the rest open.
+function closeAllTabs(list = [...S.openTabs]) {
+  const p = list.shift();
+  if (p) return closeTab(p, () => closeAllTabs(list));
+  renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh();
+  if (!S.active) showEmpty();
 }
 function cycleEditor(d) {
   const n = S.openTabs.length; if (!n) return;
@@ -348,22 +363,27 @@ function newUntitled() {
   createFile(P.proj.doc, `Untitled-${n}`, '');
   openFile(`Untitled-${n}`);
 }
-// Asks for a name. An Untitled file is suggested main.<ext> for its language, or index.html for a website.
-async function saveAs(path = S.active, label = 'File name (include the extension, e.g. main.py)') {
+// Asks for a name. An Untitled file is suggested main.<ext> for its language, or index.html for a website, with the
+// name part selected. done(newName) runs after the file is renamed.
+async function saveAs(path = S.active, label = 'File name (include the extension, e.g. main.py)', done) {
   if (!P || !path) return;
   const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : '';
-  let hint = path;
+  let hint = path, ext = '';
   if (isUntitled(path)) {
     await serverLanguages().catch(() => {});
     if (!P) return;
-    hint = dir + suggestedName(untitledLanguage(path), (n) => filesMap(P.proj.doc).has(dir + n), langData);
+    ext = extensionFor(untitledLanguage(path), langData);
+    const suggested = suggestedName(untitledLanguage(path), (n) => filesMap(P.proj.doc).has(dir + n), langData);
+    hint = suggested ? dir + suggested : '';
   }
-  promptDialog('Save As', label, hint, 'Save', (to) => {
-    if (!to || to === path) return;
-    checkPath(to);
-    if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists');
-    renameFile(P.proj.doc, path, to);
-  });
+  const selEnd = hint.lastIndexOf('.') > hint.lastIndexOf('/') ? hint.lastIndexOf('.') : hint.length;
+  promptDialog('Save As', label, hint, 'Save', (typed) => {
+    const to = nameToSave(typed, ext);
+    if (to === path) return done?.(path);
+    if (filesMap(P.proj.doc).has(to)) throw new Error('A file or folder with that name already exists');
+    try { renameFile(P.proj.doc, path, to); } catch (e) { throw new Error(/File exists/.test(e.message) ? 'A file or folder with that name already exists' : e.message); }
+    done?.(to);
+  }, selEnd);
 }
 function saveFile() {
   if (!S.active) return;
@@ -970,8 +990,10 @@ function confirmDialog(title, text, okLabel, onOk, ic = 'info') {
   $('#dlg-ok').onclick = () => { closeLayer(); onOk(); };
 }
 // One-field dialog; onOk(value) may throw to show an inline error.
-function promptDialog(title, label, value, okLabel, onOk) {
+// selectEnd: the text up to this index is selected, so the user can type over the name and keep the extension.
+function promptDialog(title, label, value, okLabel, onOk, selectEnd) {
   dialog(title, `<label class="field"><span>${esc(label)}</span><input class="input mono" id="pd" value="${esc(value)}" aria-label="${esc(label)}"></label><div class="caption" id="pd-err" role="alert" style="color:#F85149"></div>`, `<button class="btn primary" id="pd-ok">${esc(okLabel)}</button><button class="btn ghost" data-act="close">Cancel</button>`);
+  if (selectEnd != null) $('#pd').setSelectionRange(0, selectEnd);
   const go = async () => { try { await onOk($('#pd').value.trim()); closeLayer(); } catch (e) { $('#pd-err').textContent = e.message; } };
   $('#pd-ok').onclick = go;
   $('#pd').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
@@ -1051,6 +1073,7 @@ async function connectProject(id) {
     if (P?.proj !== proj) return;
     const next = moves.get(S.active);
     S.openTabs = S.openTabs.map(path => moves.get(path) ?? path);
+    for (const [from, to] of moves) if (isUntitled(from)) ed?.moveModel(from, to); // saved under a name: keep its model
     if (next) openFile(next);
     const files = filesMap(proj.doc);
     for (const path of [...unsavedLang.keys()]) if (!files.has(path)) unsavedLang.delete(path); // renamed or deleted
@@ -1066,7 +1089,9 @@ async function connectProject(id) {
   if (M) M.reattach();
   if (await proj.whenSynced === false) return;
   if (gen !== connectGen) return;
-  renderTree();
+  // Unnamed files stay in the project, so they reopen as tabs: their text is never out of sight.
+  for (const path of filesMap(proj.doc).keys()) if (isUntitled(path) && !S.openTabs.includes(path)) S.openTabs.push(path);
+  renderTree(); renderTabs();
   openFirstFile();
 }
 function openFirstFile() {
@@ -1207,7 +1232,7 @@ const A = {
   'close-all': () => { closeLayer(); closeAllTabs(); },
   'new-file': () => newUntitled(),
   'file-menu': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="file-history" data-path="${esc(b.dataset.path)}">${icon('history', 15)} File history</button><button role="menuitem" data-act="file-rename" data-path="${esc(b.dataset.path)}">${icon('pencil', 15)} Rename</button><button role="menuitem" data-act="file-delete" data-path="${esc(b.dataset.path)}">${icon('trash-2', 15)} Delete</button></div>`),
-  'file-rename': (b) => { const from = b.dataset.path; closeLayer(); promptDialog('Rename file', 'New path', from, 'Rename', (to) => { if (to === from) return; checkPath(to); if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists'); renameFile(P.proj.doc, from, to); }); },
+  'file-rename': (b) => { const from = b.dataset.path; closeLayer(); promptDialog('Rename file', 'New path', from, 'Rename', (to) => { to = nameToSave(to, ''); if (to === from) return; if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists'); renameFile(P.proj.doc, from, to); }); },
   'history-open': () => { if (P) ensureHistory().open(S.active); },
   'file-history': (b) => { closeLayer(); if (P) ensureHistory().open(b.dataset.path); },
   'file-delete': (b) => { const p = b.dataset.path; closeLayer(); confirmDialog(`Are you sure you want to delete '${p.split('/').pop()}'?`, 'This action is irreversible!', 'Delete', () => { deleteFile(P.proj.doc, p); toast(`${p} deleted`); }, 'warning'); },

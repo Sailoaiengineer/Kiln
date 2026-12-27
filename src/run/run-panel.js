@@ -176,7 +176,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     setRunning(false);
     setStatus(text, tone);
     out.write(`\r\n${DIM(`[${text}]`)}\r\n`);
-    if (unsavedRun && m.code === 0 && !m.timedOut && !m.signal) out.write(`${DIM('Not saved yet. Press Ctrl+S to name the file and keep it.')}\r\n`);
+    if (unsavedRun && m.code === 0 && !m.timedOut && !m.signal) out.write(`${DIM('This file has no name yet. Press Ctrl+S to name it.')}\r\n`);
     unsavedRun = false;
     diags = m.diagnostics ?? [];
     renderProblems();

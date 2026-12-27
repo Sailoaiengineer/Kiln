@@ -31,6 +31,11 @@ test('listTree: empty project is an empty array', () => {
   assert.deepEqual(listTree(new Y.Doc()), []);
 });
 
+test('listTree: hide() leaves files out of the tree', () => {
+  const doc = project('main.py', 'Untitled-1');
+  assert.deepEqual(listTree(doc, (p) => p.startsWith('Untitled-')).map((n) => n.path), ['main.py']);
+});
+
 test('createFile / readFile: content, default empty content, missing file is null', () => {
   const doc = new Y.Doc();
   createFile(doc, 'a/b.txt', 'hello');

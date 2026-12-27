@@ -23,8 +23,8 @@ function clashes(m, path, except) {
   return false;
 }
 
-// Tree in the same shape as src/data.js `tree`: folders first, each group sorted by name.
-export function listTree(doc) {
+// Tree in the same shape as src/data.js `tree`: folders first, each group sorted by name. hide(path) leaves a file out.
+export function listTree(doc, hide = () => false) {
   const root = { type: 'dir', name: '', path: '', children: [] };
   const dirs = new Map([['', root]]);
   const dirAt = (dir) => {
@@ -36,6 +36,7 @@ export function listTree(doc) {
     return node;
   };
   for (const path of filesMap(doc).keys()) {
+    if (hide(path)) continue;
     const i = path.lastIndexOf('/');
     dirAt(i < 0 ? '' : path.slice(0, i)).children.push({ type: 'file', name: path.slice(i + 1), path });
   }
