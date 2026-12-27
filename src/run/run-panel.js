@@ -120,7 +120,9 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   const langFor = (p) => langs?.find((l) => (l.extensions ?? []).some((e) => e.replace(/^\./, '').toLowerCase() === extOf(p)));
 
   // Call when the active file changes; the host decides when that happens.
+  let hint = false; // the status is about the file that was open, so it goes when another opens
   function refresh() {
+    if (hint) { hint = false; setStatus(''); }
     const path = getActivePath();
     const lang = path && langs ? langFor(path) : null;
     langEl.hidden = !langs;
@@ -182,8 +184,8 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     const projectId = getProjectId();
     const entry = getActivePath();
     toggle(true);
-    if (!projectId || !entry) return setStatus('Open a file to run', 'warn');
-    if (langs && !langFor(entry)) return setStatus('No runner for this file type', 'warn');
+    if (!projectId || !entry) { hint = true; return setStatus('Open a file to run', 'warn'); }
+    if (langs && !langFor(entry)) { hint = true; return setStatus('No runner for this file type', 'warn'); }
     select('output');
     out.clear();
     out.focus();

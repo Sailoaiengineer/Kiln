@@ -309,6 +309,7 @@ async function openFile(path) {
   if (P !== owner || S.active !== path) return;
   editor.openInEditor(path);
   runPanel?.refresh();
+  if (innerWidth <= 700 && !S.sideHidden) toggleSideBar(); // on a phone the side bar covers the editor (style.css)
   return true;
 }
 function closeTab(p) {
@@ -1270,7 +1271,7 @@ async function afterProjectGone(id = S.project) {
 }
 function signOutLocal() {
   disconnectProject(); dropAll(); rt.disconnect(); setToken(null);
-  S.project = null; D.projects = [];
+  S.project = null; D.projects = []; signMode = 'in';
   $('#app').innerHTML = ''; location.hash = 'signin'; route();
 }
 
