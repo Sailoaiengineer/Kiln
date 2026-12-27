@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { QUIET_MS, wantsOutputFocus } from './output-focus.js';
+import { QUIET_MS, wantsOutputFocus, isTyping } from './output-focus.js';
 
 const waiting = { endedLine: false, quietMs: QUIET_MS, running: true, typedInEditor: false };
 
@@ -11,4 +11,11 @@ test('output takes focus only for a prompt that has gone quiet while the run goe
   assert.equal(wantsOutputFocus({ ...waiting, running: false }), false, 'the run has ended');
   assert.equal(wantsOutputFocus({ ...waiting, typedInEditor: true }), false, 'the person is typing in the editor');
   assert.equal(wantsOutputFocus({ ...waiting, quietMs: 400 }), false, 'progress dots every 400 ms are not a prompt');
+});
+
+test('isTyping: text keys count, the keys that start a run do not', () => {
+  for (const key of ['a', ' ', 'Enter', 'Backspace']) assert.equal(isTyping({ key }), true, key);
+  assert.equal(isTyping({ key: 'F5' }), false);
+  assert.equal(isTyping({ key: 'Enter', ctrlKey: true }), false);
+  assert.equal(isTyping({ key: 'Control', ctrlKey: true }), false);
 });

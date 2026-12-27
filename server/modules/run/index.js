@@ -2,6 +2,7 @@
 // A run belongs to the socket that started it: output and exit go only there, and closing that socket kills it.
 // Every run is announced to project:<id> (run.started / run.finished) so teammates see who is running what.
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HttpError, str } from '../../lib/http.js';
@@ -15,6 +16,7 @@ import { initTerminal } from './terminal.js';
 import { keepRunFiles } from './keep.js';
 
 const MAX_RUNS_PER_USER = 2;
+const ENTRY_WAIT_MS = 3000;
 const MAX_RUNS_PER_PROJECT = 6;
 const PARSE_CAP = 1024 * 1024; // chars of output kept for diagnostics; the live stream is not capped here
 const LIMITS = { outputBytes: 1024 * 1024, pids: 64, fileMb: 50 };
@@ -44,9 +46,16 @@ function parseArgs(v) {
 
 // listener: { output(runId, stream, data), exit(runId, result) }. Returns { runId, language, handle }.
 // `asLanguage` (optional) runs an unnamed file as that language from a staged copy; the output and diagnostics name `entry`.
-async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, args, asLanguage, listener }) {
+// `entrySha` (optional): SHA-256 of the entry's text (LF line ends) as the person sees it. Their last keystrokes may still be on the way.
+async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, args, asLanguage, entrySha, listener }) {
   requireRole(ctx.db, projectId, user.id, 'Editor');
-  const files = await ctx.services.sync.getProjectFiles(projectId);
+  let files = await ctx.services.sync.getProjectFiles(projectId);
+  const current = () => entrySha === undefined || (files.has(entry) && createHash('sha256').update(files.get(entry).replace(/\r\n/g, '\n')).digest('hex') === entrySha);
+  for (const end = Date.now() + ENTRY_WAIT_MS; !current();) {
+    if (Date.now() > end) throw new HttpError(409, 'Your last changes have not arrived yet, so nothing was run. Press Run again.');
+    await new Promise((r) => setTimeout(r, 25));
+    files = await ctx.services.sync.getProjectFiles(projectId);
+  }
   if (!files.has(entry)) throw new HttpError(400, `No such file: ${entry}`);
   let language = detectLanguage(entry, files);
   let staged = null;
@@ -89,6 +98,7 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
     handle = sandbox.run({
       files: runFiles, ...runLimits(ctx.config.localSignIn, plan.steps), image: plan.image, env: { ...hostEnv(ctx), ...plan.env }, onOutput,
       extraFiles: folderBinaries.files,
+      onInputWait: () => listener.waiting?.(runId),
       // What the run step leaves behind is kept (see keep.js). Called with the work folder before it is deleted.
       onRunStep: (workdir, before) => keepRunFiles({ ctx, workdir, before, projectId, userId: user.id, startFiles: files, startBinaries: folderBinaries.shas, stagedName: staged ? runEntry : null }),
     });
@@ -206,11 +216,13 @@ export default {
           const projectId = str(msg.projectId, 'projectId', { max: 100 });
           const entry = str(msg.entry, 'entry', { max: 500 });
           const asLanguage = str(msg.language, 'language', { max: 50, optional: true });
+          const entrySha = str(msg.sha, 'sha', { max: 64, optional: true });
           const listener = {
             output: (runId, stream, data) => client.send({ t: 'run.output', runId, stream, data }),
+            waiting: (runId) => client.send({ t: 'run.waiting', runId }), // the program reads its input now
             exit: (runId, result) => client.send({ t: 'run.exit', runId, ...result }),
           };
-          const { runId, language } = await startRun(ctx, runs, sandbox, { user, client, projectId, entry, args: parseArgs(msg.args), asLanguage, listener });
+          const { runId, language } = await startRun(ctx, runs, sandbox, { user, client, projectId, entry, args: parseArgs(msg.args), asLanguage, entrySha, listener });
           return { runId, language };
         }
         case 'run.stdin': {

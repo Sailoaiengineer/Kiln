@@ -5,3 +5,5 @@ export const QUIET_MS = 1000;
 export function wantsOutputFocus({ endedLine, quietMs, running, typedInEditor }) {
   return !endedLine && running && !typedInEditor && quietMs >= QUIET_MS;
 }
+// Keys that write or remove text. F5 and Ctrl+Enter also arrive in the editor, and pressing Run is not typing.
+export const isTyping = (e) => !e.ctrlKey && !e.metaKey && (e.key.length === 1 || ['Enter', 'Backspace', 'Delete', 'Tab'].includes(e.key));

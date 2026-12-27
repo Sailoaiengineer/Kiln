@@ -22,6 +22,7 @@ const RULES = [
   ['python', /^\s*from [\w.]+ import [\w*(]/m, 6, true],
   ['python', /^\s*import (os|sys|re|json|math|random|time|numpy|pandas)\b(\s+as\s+\w+)?[ \t]*$/m, 6, true],
   ['python', /^\s*if __name__\s*==/m, 6, true],
+  ['python', /^\s*[A-Za-z_]\w*[ \t]*=[ \t]*(int\(|float\(|str\()?input\([^;\n]*\)[ \t]*$/m, 6, true],
   ['python', /^\s*(for \w[\w, ]* in [^\n]+|while [^\n]+|if [^\n]+|elif [^\n]+):[ \t]*[^\s:{][^\n{}]*$/m, 6, true],
   ['python', /^\s*import [A-Za-z_]\w*(\s*,\s*\w+)*[ \t]*;/m, 6, true],
   ['python', /^\s*(elif\b|else:|try:|except\b[^\n]*:|finally:|with [^\n]*:[ \t]*$|for [\w, ]+ in [^\n]*:[ \t]*$|while [^\n]*:[ \t]*$|class \w+(\([^)\n]*\))?:[ \t]*$)/m, 5, true],

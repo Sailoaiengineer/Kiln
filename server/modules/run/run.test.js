@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runLimits } from './index.js';
@@ -366,6 +367,46 @@ test('a run on This computer takes a bigger folder than a shared server allows',
     const started = await c.request({ t: 'run.start', projectId, entry: 'main.py' });
     await c.next((m) => m.t === 'run.exit' && m.runId === started.runId, 10000);
     assert.match(outputOf(seen, started.runId), /big ok/);
+    c.close();
+  } finally { await t.close(); }
+});
+
+test('Run waits for the text the person sees, and runs nothing when it does not arrive', async () => {
+  const { t, owner, projectId } = await setup({});
+  const sha = (text) => createHash('sha256').update(text).digest('hex');
+  let text = 'print("old")\n';
+  t.ctx.services.sync = { getProjectFiles: async () => new Map([['main.py', text]]) };
+  try {
+    const c = wsClient(t.port, owner.token); await c.opened;
+    const seen = record(c);
+    setTimeout(() => { text = 'print("new")\n'; }, 200); // the last keystrokes arrive after F5
+    const started = await c.request({ t: 'run.start', projectId, entry: 'main.py', sha: sha('print("new")\n') });
+    await c.next((m) => m.t === 'run.exit' && m.runId === started.runId, 10000);
+    assert.equal(outputOf(seen, started.runId, 'stdout').trim(), 'new');
+    c.send({ t: 'run.start', id: 'late', projectId, entry: 'main.py', sha: sha('never comes') });
+    const late = await c.next((m) => m.id === 'late', 8000);
+    assert.equal(late.t, 'run.start.error');
+    assert.match(late.error, /nothing was run/);
+    c.close();
+  } finally { await t.close(); }
+});
+
+test('the page is told when a program waits for input, once per question, and not while it only sleeps', { skip: process.platform !== 'linux' }, async () => {
+  const { t, owner, projectId } = await setup({ 'main.py': 'import time\ntime.sleep(0.5)\nprint("slept", flush=True)\na = input("one? ")\nb = input("two? ")\nprint(a + b)\n' });
+  try {
+    const c = wsClient(t.port, owner.token); await c.opened;
+    const seen = record(c);
+    const { runId } = await c.request({ t: 'run.start', projectId, entry: 'main.py' });
+    const waits = () => seen.filter((m) => m.t === 'run.waiting' && m.runId === runId).length;
+    await until(() => waits() === 1);
+    assert.match(outputOf(seen, runId), /slept[\s\S]*one\? $/, 'not told while it slept');
+    await new Promise((r) => setTimeout(r, 350));
+    assert.equal(waits(), 1);
+    c.send({ t: 'run.stdin', runId, data: 'x\n' });
+    await until(() => waits() === 2);
+    c.send({ t: 'run.stdin', runId, data: 'y\n' });
+    await c.next((m) => m.t === 'run.exit' && m.runId === runId, 10000);
+    assert.match(outputOf(seen, runId), /xy/);
     c.close();
   } finally { await t.close(); }
 });

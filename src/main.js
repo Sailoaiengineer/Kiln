@@ -598,7 +598,12 @@ function ensureRunPanel() {
     onDiagnostics: (diags) => ed?.setDiagnostics(diags),
     onPreview: () => openPreview(),
     me: () => ME(),
-    resolveRun,
+    resolveRun: async (path) => {
+      const plan = await resolveRun(path);
+      const text = P && filesMap(P.proj.doc).get(path)?.toString();
+      // The server waits for this exact text, so F5 right after typing never runs an older copy. crypto.subtle is missing on plain http.
+      return plan && text !== undefined && globalThis.crypto?.subtle ? { ...plan, sha: await sha256Hex(canonText(text)) } : plan;
+    },
     pageFor: websitePageFor,
     canRun: () => canEdit(),
     onNoFile: () => chooseFileToRun('Which file to run?', { newIfNone: true }),

@@ -8,7 +8,7 @@ import { createTerminal } from './terminal.js';
 import { SHARE_MODES, teammateTerminals, peopleLine } from './sharing.js';
 import { openWatch } from './watch.js';
 import { isUntitled, namesPage } from './unsaved.js';
-import { wantsOutputFocus, QUIET_MS } from './output-focus.js';
+import { wantsOutputFocus, isTyping, QUIET_MS } from './output-focus.js';
 import './run.css';
 
 const HEIGHT_KEY = 'kiln.panelH';
@@ -21,7 +21,7 @@ const SEV_ICON = { error: 'circle-alert', warning: 'triangle-alert', info: 'info
 const extOf = (p) => (/\.([^./]+)$/.exec(p)?.[1] ?? '').toLowerCase();
 
 // me() -> { id, role } of the signed-in user in the open project. host is the #panel slot; this module fills it.
-// resolveRun(path) -> { language? } to run, or null to stop. The host decides the language of an Untitled file.
+// resolveRun(path) -> { language?, sha? (of the text to run) } to run, or null to stop. The host decides the language of an Untitled file.
 // pageFor(path) -> the page a website file shows in the preview, or null. Run on such a file opens that page.
 // canRun() says if this user may run code. onNoFile() runs when no tab is open; onNotRunnable(path) when the open file
 // cannot run. The host shows a list of files to pick from in both cases.
@@ -118,7 +118,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   let unsavedRun = false; // the run in progress is of an Untitled file: offer saving when it ends well
   // Focus moves to the output only for a program that waits for input (see output-focus.js).
   let lastEndedLine = true, lastOutputAt = 0, typedInEditor = false, promptTimer = 0;
-  document.addEventListener('keydown', (e) => { if (e.target.closest?.('.monaco-editor')) typedInEditor = true; }, true);
+  document.addEventListener('keydown', (e) => { if (isTyping(e) && e.target.closest?.('.monaco-editor')) typedInEditor = true; }, true);
   let unsavedJs = false; // ...and it is JavaScript: a page-only name (document, window) hints at a website
   let pageHint = false; // the output named document or window as missing
   let busy = false; // a run is being set up: the host may be asking which language or file to use
@@ -197,6 +197,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
         }, QUIET_MS);
       }
     }
+    else if (m.t === 'run.waiting') { if (!typedInEditor) out.focus(); } // the server saw it wait for input; the timer above is for when it cannot
     else if (m.t === 'run.exit') finish(m);
   }
 
@@ -253,7 +254,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     setRunning(true);
     setStatus('Running…', 'busy');
     try {
-      const r = await request({ t: 'run.start', projectId, entry, args, ...(plan.language ? { language: plan.language } : {}) });
+      const r = await request({ t: 'run.start', projectId, entry, args, ...(plan.language ? { language: plan.language } : {}), ...(plan.sha ? { sha: plan.sha } : {}) });
       starting = false;
       runId = r.runId;
       paintRunBtn();
@@ -593,6 +594,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   const offs = [
     on('run.output', onRunMsg),
     on('run.exit', onRunMsg),
+    on('run.waiting', onRunMsg),
     on('term.output', onPtyMsg),
     on('term.exit', onPtyMsg),
     on('term.people', onPtyMsg),

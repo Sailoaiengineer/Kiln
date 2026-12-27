@@ -114,3 +114,8 @@ test('guessLanguage: no input shape makes it throw', () => {
   assert.deepEqual(guessLanguage(undefined), { id: null, sure: false });
   assert.deepEqual(guessLanguage('"'.repeat(5000) + '\n'.repeat(300)), { id: null, sure: false });
 });
+
+test('guessLanguage: asking for input is Python', () => {
+  for (const s of ['n = input("Your name? ")', 'age = int(input("Age: "))', 'x=float(input())']) assert.deepEqual(guessLanguage(s), { id: 'python', sure: true }, s);
+  assert.notDeepEqual(guessLanguage('const n = input("x");'), { id: 'python', sure: true });
+});

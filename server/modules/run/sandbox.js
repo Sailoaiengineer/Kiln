@@ -13,6 +13,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
 import { KEEP, snapshot } from './output.js';
+import { watchInput } from './input-wait.js';
 
 const execFileP = promisify(execFile);
 const MB = 1024 * 1024;
@@ -229,7 +230,7 @@ async function stageFile(stage, rel, content, owner) {
   await own(file);
 }
 
-function startRun({ files, steps, limits, image, env, onOutput = () => {}, extraFiles = [], onRunStep = null }, ctx) {
+function startRun({ files, steps, limits, image, env, onOutput = () => {}, extraFiles = [], onRunStep = null, onInputWait = null }, ctx) {
   const entries = checkFiles(files, limits);
   // Binary files a run reads from a linked folder: same path rules, and their own total.
   let extraBytes = 0;
@@ -290,6 +291,7 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {}, extra
       child.stdin.on('error', () => {}); // EPIPE when the program exits without reading its stdin
       for (const chunk of st.pending.splice(0)) child.stdin.write(chunk);
       if (st.stdinEnded) child.stdin.end();
+      if (onInputWait && !isDocker && step.label === 'run' && child.pid) st.input = watchInput(child.pid, onInputWait);
 
       let exitInfo = null;
       let timedOut = false;
@@ -344,6 +346,7 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {}, extra
       child.on('exit', (code, signal) => {
         exitInfo = { code, signal };
         clearTimeout(timer);
+        st.input?.stop();
         killGroup(child.pid); // background jobs left behind must not outlive the step
         grace = setTimeout(finish, STDIO_GRACE_MS);
       });
@@ -379,6 +382,7 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {}, extra
 
   const write = (data) => {
     if (st.finished || st.stdinEnded) return;
+    st.input?.fed();
     if (st.child) st.child.stdin.write(data);
     else st.pending.push(data); // between steps or before the first spawn: delivered to the next step
   };
