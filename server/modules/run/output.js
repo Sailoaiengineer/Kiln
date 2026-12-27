@@ -6,9 +6,9 @@ import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import { legal } from '../../lib/project-files.js';
 
-import { MAX_BINARY, RUN_FILE_LIMIT, RUN_TOTAL_LIMIT } from '../folder/files.js';
+import { MAX_BINARY, MAX_FILE, RUN_FILE_LIMIT, RUN_TOTAL_LIMIT } from '../folder/files.js';
 
-export const KEEP = { count: RUN_FILE_LIMIT, text: 1024 * 1024, binary: MAX_BINARY, total: RUN_TOTAL_LIMIT, walk: 5000 };
+export const KEEP = { count: RUN_FILE_LIMIT, text: MAX_FILE, binary: MAX_BINARY, total: RUN_TOTAL_LIMIT, walk: 5000 };
 const CACHE_DIRS = new Set(['__pycache__', 'node_modules', '.git']);
 const MAX_PATH = 256;
 
@@ -70,7 +70,7 @@ export async function changedSince(root, before) {
 // Reads a regular file in the work folder, never through a link. { buf } | { tooBig: true } | { reason }.
 // shortcut: the process driver (dev and tests only) has no isolation, so a program that keeps writing after its step ends
 // (a process that left the group) can race this read; the docker driver reads only after its container is gone.
-// The read is capped at limit + 1 bytes, so a file that grows during the read is refused too.
+// The read is capped at the size the file had when opened, plus one byte, so a file that grows during the read is refused.
 export async function readRegular(root, rel, limit) {
   const abs = join(root, ...rel.split('/'));
   const real = await realpath(abs).catch(() => null);
@@ -81,13 +81,14 @@ export async function readRegular(root, rel, limit) {
     const st = await fh.stat();
     if (!st.isFile()) return { reason: 'it is not a regular file' };
     if (st.nlink > 1) return { reason: 'it is a link' };
-    const buf = Buffer.alloc(limit + 1);
+    if (st.size > limit) return { tooBig: true };
+    const buf = Buffer.alloc(st.size + 1);
     let n = 0;
     for (;;) {
       const { bytesRead } = await fh.read(buf, n, buf.length - n, n);
       if (bytesRead === 0) break;
       n += bytesRead;
-      if (n > limit) return { tooBig: true };
+      if (n > st.size) return { reason: 'it was still being written' };
     }
     return { buf: buf.subarray(0, n) };
   } finally {

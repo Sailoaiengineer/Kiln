@@ -10,7 +10,7 @@ import { requireRole, newId } from '../../lib/access.js';
 import { tx } from '../../lib/db.js';
 import { projectFiles } from '../../lib/project-files.js';
 import { legal } from '../../lib/project-files.js';
-import { canon, copyNameFor, ignoredPath, isUntitled, MAX_BINARY, readDisk, readRaw, removeText, RUN_FILE_LIMIT, RUN_TOTAL_LIMIT, rootState, scanFolder, sha, shaBytes, textOf, walkFiles, writeBytes, writeText } from './files.js';
+import { canon, copyNameFor, ignoredPath, isUntitled, readDisk, readRaw, removeText, RUN_FILE_LIMIT, RUN_TOTAL_LIMIT, rootState, scanFolder, sha, shaBytes, textOf, walkFiles, writeBytes, writeText } from './files.js';
 
 const DEBOUNCE_MS = 500;
 const MAX_WAIT_MS = 5000; // under constant typing, at most one write-back per 5 s
@@ -317,7 +317,7 @@ export default {
           if (out.files.length >= RUN_FILE_LIMIT) break;
           if (textPaths.has(rel) || isUntitled(rel) || !legal(rel)) continue;
           const raw = await readRaw(row.path, rel).catch(() => null);
-          if (!raw || raw.skip || raw.buf.length > MAX_BINARY || total + raw.buf.length > RUN_TOTAL_LIMIT) continue;
+          if (!raw || raw.skip || total + raw.buf.length > RUN_TOTAL_LIMIT) continue;
           total += raw.buf.length;
           out.files.push({ path: rel, bytes: raw.buf });
           out.shas.set(rel, shaBytes(raw.buf));

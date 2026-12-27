@@ -12,7 +12,7 @@ import { statSync } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
-import { snapshot } from './output.js';
+import { KEEP, snapshot } from './output.js';
 
 const execFileP = promisify(execFile);
 const MB = 1024 * 1024;
@@ -234,7 +234,7 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {}, extra
   // Binary files a run reads from a linked folder: same path rules, and their own total.
   let extraBytes = 0;
   for (const f of extraFiles) { checkPath(f.path); extraBytes += f.bytes.length; }
-  if (extraBytes > MAX_TOTAL_BYTES) throw new Error(`binary files total ${extraBytes} bytes (max ${MAX_TOTAL_BYTES / MB} MB)`);
+  if (extraBytes > KEEP.total) throw new Error(`binary files total ${extraBytes} bytes (max ${KEEP.total / MB} MB)`);
   checkSteps(steps);
   const lim = limitsOf(limits);
   const userEnv = checkEnv(env);

@@ -62,7 +62,8 @@ export async function keepRunFiles({ ctx, workdir, before, projectId, userId, st
     const r = await readRegular(workdir, rel, KEEP.binary);
     if (r.reason) { lines.push(`Not kept: ${rel}: ${r.reason}.`); continue; }
     if (r.tooBig) { lines.push(`Not kept: ${rel}: over 50 MB.`); continue; }
-    const text = textOrNull(r.buf);
+    let text = textOrNull(r.buf);
+    if (text !== null && r.buf.length > KEEP.text && root) text = null; // too big for the project: straight to the folder, like a binary file
     if (text !== null && r.buf.length > KEEP.text) { lines.push(`Not kept: ${rel}: over 1 MB.`); continue; }
     if (total + r.buf.length > KEEP.total) { lines.push(`Not kept: ${rel}: the files of this run are over 100 MB in all.`); continue; }
     total += r.buf.length;

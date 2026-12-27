@@ -1,7 +1,7 @@
 // Files a run leaves behind are kept. Real runs (python3 and gcc here), the process driver, real sync and folder modules.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { mkdtempSync, truncateSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { boot, makeUser, makeProject, addMember, wsClient } from '../../test/helpers.js';
@@ -193,13 +193,31 @@ test('at most 100 files are kept, and the rest are named as not kept', async () 
   } finally { await s.close(); }
 });
 
-test('a text file over 1 MB is not kept, and the total of a run is capped at 100 MB', async () => {
-  const s = await setup({ folder: { 'keep.txt': 'x' }, files: { 'main.py': py('open("big.txt", "w").write("x" * 1500000)') } });
+test('a text file over 1 MB goes to the linked folder; without a folder it is named as not kept', async () => {
+  const main = { 'main.py': py('open("big.txt", "w").write("x" * 1500000)') };
+  for (const folder of [{ 'keep.txt': 'x' }, null]) {
+    const s = await setup({ folder, files: main });
+    try {
+      const run = await start(s, s.owner.token, 'main.py');
+      await run.exit();
+      assert.equal((await s.files()).has('big.txt'), false, 'too big for the project');
+      if (folder) {
+        assert.equal(readFileSync(s.at('big.txt')).length, 1500000);
+        assert.match(run.system(), /^Kept: big\.txt$/m);
+      } else assert.match(run.system(), /Not kept: big\.txt: over 1 MB\./);
+    } finally { await s.close(); }
+  }
+});
+
+test('a folder with many pictures or a huge video still runs, and the video is not read', async () => {
+  const s = await setup({ folder: { 'a.png': Buffer.alloc(4_000_000), 'b.png': Buffer.alloc(4_000_000) }, files: { 'main.py': py('import os', 'print(os.path.getsize("b.png"), os.path.exists("film.mp4"))') } });
   try {
+    truncateSync(writeFileSync(s.at('film.mp4'), '') ?? s.at('film.mp4'), 1_500_000_000); // sparse: takes no real space
+    const before = process.memoryUsage().rss;
     const run = await start(s, s.owner.token, 'main.py');
-    await run.exit();
-    assert.equal((await s.files()).has('big.txt'), false);
-    assert.match(run.system(), /Not kept: big\.txt: over 1 MB\./);
+    assert.equal((await run.exit()).code, 0);
+    assert.match(run.output(), /4000000 False/);
+    assert.ok(process.memoryUsage().rss - before < 400_000_000, 'the video was not loaded');
   } finally { await s.close(); }
 });
 

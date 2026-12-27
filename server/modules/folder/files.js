@@ -123,12 +123,14 @@ async function writeAtomic(root, rel, body, mode) {
   }
 }
 
-// What is on disk at rel as bytes: null when nothing is there, { skip } for a link or a non-file, else { buf, mode }.
+// What is on disk at rel as bytes: null when nothing is there, { skip } for a link, a non-file or a file over 50 MB (never read into
+// memory), else { buf, mode }.
 export async function readRaw(root, rel) {
   const loc = await locate(root, rel);
   if (loc.skip) return { skip: loc.skip };
   if (!loc.st) return null;
   if (!loc.st.isFile()) return { skip: 'not-file' };
+  if (loc.st.size > MAX_BINARY) return { skip: 'too-large' };
   return { buf: await readFile(loc.abs), mode: loc.st.mode & 0o7777 };
 }
 
