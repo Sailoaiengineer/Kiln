@@ -433,8 +433,8 @@ function main() {
         log('could not read settings, starting fresh:', err.message);
       }
     }
-    // Smoke runs go straight to local mode on a fresh profile instead of stopping at the picker.
-    if (smoke === '1' && !hasChoice) {
+    // A first start works on this computer at once, so a file given to Kiln opens. A team server is chosen later in the picker.
+    if (!hasChoice) {
       settings.mode = 'local';
       hasChoice = true;
     }

@@ -7,7 +7,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, rm, writeFile, chmod } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,11 +23,6 @@ after(async () => {
   for (const dir of created) await rm(dir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
 });
 
-async function presetLocalMode(userData) {
-  await mkdir(userData, { recursive: true });
-  await writeFile(join(userData, 'settings.json'), JSON.stringify({ mode: 'local', servers: [], activeServer: null }));
-}
-
 async function launch() {
   const { _electron: electron } = require('playwright');
   const electronBinary = require('electron');
@@ -37,7 +32,7 @@ async function launch() {
   const root = await mkdtemp(join(tmpdir(), 'kiln-first-run-'));
   created.push(root);
   const userData = join(root, 'userData');
-  await presetLocalMode(userData);
+  await mkdir(userData, { recursive: true }); // empty: a real first start, with no choice of server made
   const env = { ...process.env };
   delete env.KILN_DESKTOP_SMOKE;
   const flags = process.getuid?.() === 0 ? ['--no-sandbox'] : [];
