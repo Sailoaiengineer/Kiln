@@ -52,7 +52,11 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
   // The name the program sees (staged) and the name the user sees (entry) differ only for an unnamed file.
   const runFiles = staged?.files ?? files;
   const runEntry = staged?.entry ?? entry;
-  const shown = (text) => (staged ? text.replace(new RegExp(`(?<![\\w.-])${runEntry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\w)`, 'g'), entry) : text);
+  // Only where the toolchain prints an error location is the staged name changed (`"main.py", line 3`, `main.c:3:5`, `main.cs(3,5)`).
+  // Every other word, including the program's own prints, is passed on as written.
+  // shortcut: a program that prints text shaped like one of those locations is renamed too; a name split across two output chunks is not (diagnostics are parsed from the raw text).
+  const stagedAt = staged && new RegExp(`(?<![\\w.-])${runEntry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?="?(?:,? line \\d| on line \\d|: line \\d| line \\d|:\\d|\\(\\d))`, 'g');
+  const shown = (text) => (stagedAt ? text.replace(stagedAt, entry) : text);
   const toolchain = (await languages(ctx, sandbox)).find((l) => l.id === language);
   if (!toolchain?.available) throw new HttpError(400, `${toolchain?.name ?? language} is not installed on this computer (or not on PATH). Install it, restart Kiln, and run again.`);
   if ([...runs.values()].filter((r) => r.userId === user.id).length >= MAX_RUNS_PER_USER) {
@@ -65,7 +69,6 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
   // From the limit checks to runs.set nothing awaits, so concurrent starts cannot both pass.
   const runId = newId('r_');
   let kept = '';
-  // shortcut: a staged name split across two output chunks is not renamed in the live output (diagnostics are parsed from the raw text).
   const onOutput = (stream, data) => {
     if (kept.length < PARSE_CAP) kept += data.slice(0, PARSE_CAP - kept.length);
     listener.output(runId, stream, shown(data));
@@ -82,7 +85,7 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
 
   const finish = (result) => {
     runs.delete(runId);
-    const diagnostics = parseDiagnostics(language, kept, handle.workdir).map((d) => ({ ...d, file: d.file === runEntry ? entry : d.file, message: shown(d.message) }));
+    const diagnostics = parseDiagnostics(language, kept, handle.workdir).map((d) => ({ ...d, file: d.file === runEntry ? entry : d.file }));
     listener.exit(runId, { ...result, diagnostics });
     ctx.hub.publish(`project:${projectId}`, { t: 'run.finished', projectId, userId: user.id, runId, entry, code: result.code ?? null, signal: result.signal ?? null, timedOut: !!result.timedOut });
   };

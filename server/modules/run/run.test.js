@@ -221,6 +221,23 @@ test('a staged run reports errors as Untitled-N on the right line, never the sta
   } finally { await t.close(); }
 });
 
+test('a staged program that prints its own file name keeps its words; only error locations are renamed', async () => {
+  const src = 'import sys\nprint("main.py")\nprint("see main.py", file=sys.stderr)\nraise ValueError("main.py")\n';
+  const { t, owner, projectId } = await setup({ 'Untitled-1': src });
+  try {
+    const c = wsClient(t.port, owner.token); await c.opened;
+    const seen = record(c);
+    const started = await c.request({ t: 'run.start', projectId, entry: 'Untitled-1', language: 'python' });
+    const exit = await c.next((m) => m.t === 'run.exit' && m.runId === started.runId, 15000);
+    assert.notEqual(exit.code, 0);
+    assert.equal(outputOf(seen, started.runId, 'stdout'), 'main.py\n');
+    const err = outputOf(seen, started.runId, 'stderr');
+    assert.ok(err.includes('see main.py\n'), err);
+    assert.ok(err.includes('Untitled-1", line 4'), err);
+    c.close();
+  } finally { await t.close(); }
+});
+
 test('an unnamed C program runs although another project file has its own main()', async (tc) => {
   const { t, owner, projectId } = await setup({ 'Untitled-1': '#include <stdio.h>\nint main(void) { puts("unnamed"); return 0; }\n', 'other.c': 'int main(void) { return 1; }\n' });
   try {
