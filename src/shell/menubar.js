@@ -84,6 +84,7 @@ export const MENUS = [
   ] },
   { label: 'Run', items: [
     { cmd: 'kiln.run', label: 'Run' },
+    { cmd: 'kiln.run.pick', label: 'Run a File...' },
     { cmd: 'kiln.preview.open', label: 'Open Preview' },
   ] },
   { label: 'Terminal', items: [

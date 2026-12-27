@@ -22,7 +22,9 @@ const extOf = (p) => (/\.([^./]+)$/.exec(p)?.[1] ?? '').toLowerCase();
 // me() -> { id, role } of the signed-in user in the open project. host is the #panel slot; this module fills it.
 // resolveRun(path) -> { language? } to run, or null to stop. The host decides the language of an Untitled file.
 // pageFor(path) -> the page a website file shows in the preview, or null. Run on such a file opens that page.
-export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocation, onDiagnostics, onPreview, me, resolveRun, pageFor }) {
+// canRun() says if this user may run code. onNoFile() runs when no tab is open; onNotRunnable(path) when the open file
+// cannot run. The host shows a list of files to pick from in both cases.
+export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocation, onDiagnostics, onPreview, me, resolveRun, pageFor, canRun, onNoFile, onNotRunnable }) {
   const panel = host;
   const main = host.parentElement; // #main: the height of the panel is a share of it
   panel.classList.add('run-panel');
@@ -113,14 +115,22 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   let unsavedRun = false; // the run in progress is of an Untitled file: offer saving when it ends well
   let unsavedJs = false; // ...and it is JavaScript: a page-only name (document, window) hints at a website
   let pageHint = false; // the output named document or window as missing
+  let busy = false; // a run is being set up: the host may be asking which language or file to use
 
   const setStatus = (text, tone = '') => { statusEl.textContent = text; statusEl.className = `run-status ${tone}`; };
 
   function setRunning(on) {
     running = on;
-    runBtn.innerHTML = `${icon(on ? 'square' : 'play', 14)}<span>${on ? 'Stop' : 'Run'}</span>`;
-    runBtn.title = on ? 'Stop' : 'Run (Ctrl+Enter)';
+    paintRunBtn();
     refresh();
+  }
+
+  // Disabled while the start request is out, so a second press cannot start a run or stop it by accident.
+  function paintRunBtn() {
+    const label = !running ? 'Run' : starting ? 'Starting…' : 'Stop';
+    runBtn.innerHTML = `${icon(running ? 'square' : 'play', 14)}<span>${label}</span>`;
+    runBtn.title = running ? 'Stop' : 'Run (Ctrl+Enter)';
+    runBtn.disabled = starting;
   }
 
   const langFor = (p) => langs?.find((l) => (l.extensions ?? []).some((e) => e.replace(/^\./, '').toLowerCase() === extOf(p)));
@@ -134,9 +144,8 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     langEl.textContent = !path ? 'No file' : !langs ? '' : lang ? (lang.available === false ? `${lang.name} (not installed)` : lang.name) : page ? 'Website' : 'No runner';
     langEl.title = lang?.version ?? '';
     const untitled = isUntitled(path); // the host picks its language when it runs
-    runBtn.disabled = !running && (!path || (!!langs && !lang && !untitled && !page));
-    // Say why Run is off, since a disabled button gives no other hint.
-    if (!running) runBtn.title = !path ? 'Open a file to run it' : page ? 'Show the website preview' : lang || untitled ? 'Run (Ctrl+Enter)' : `No runner for ${extOf(path) ? '.' + extOf(path) : 'this file'} files yet`;
+    // Run stays on: where a file cannot run, it offers the files that can. Only the tooltip says why.
+    if (!running) runBtn.title = canRun && !canRun() ? 'Viewers can’t run code' : page ? 'Show the website preview' : !path || lang || untitled || !langs ? 'Run (Ctrl+Enter)' : `No runner for ${extOf(path) ? '.' + extOf(path) : 'this file'} files. Run lists the files Kiln can run`;
     if (getProjectId() !== listedFor) refreshShared(); // the shared list belongs to one project
   }
 
@@ -192,14 +201,19 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   }
 
   async function run() {
-    if (running) return;
-    const projectId = getProjectId();
-    const entry = getActivePath();
+    if (running) return setStatus('Already running. Press Stop to end it.', 'warn');
     toggle(true);
-    if (!projectId || !entry) return setStatus('Open a file to run', 'warn');
-    const plan = resolveRun ? await resolveRun(entry) : {};
+    const projectId = getProjectId();
+    if (!projectId) return setStatus('Open a project to run files', 'warn');
+    if (canRun && !canRun()) return setStatus('Viewers can’t run code. Ask an Editor to run it.', 'warn');
+    if (busy) return setStatus('Already starting…', 'busy');
+    const entry = getActivePath();
+    if (!entry) return onNoFile?.();
+    busy = true;
+    let plan;
+    try { plan = resolveRun ? await resolveRun(entry) : {}; } finally { busy = false; }
     if (!plan) return;
-    if (langs && !langFor(entry) && !plan.language) return setStatus('No runner for this file type', 'warn');
+    if (langs && !langFor(entry) && !plan.language) return onNotRunnable?.(entry);
     unsavedRun = isUntitled(entry);
     unsavedJs = unsavedRun && plan.language === 'javascript';
     pageHint = false;
@@ -212,13 +226,14 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     onDiagnostics?.([]);
     const args = argsEl.value.trim() ? argsEl.value.trim().split(/\s+/) : [];
     out.write(`${DIM(`$ ${[entry, ...args].join(' ')}`)}\r\n`);
-    setRunning(true);
     starting = true;
+    setRunning(true);
     setStatus('Running…', 'busy');
     try {
       const r = await request({ t: 'run.start', projectId, entry, args, ...(plan.language ? { language: plan.language } : {}) });
       starting = false;
       runId = r.runId;
+      paintRunBtn();
       const held = heldRun;
       heldRun = [];
       for (const m of held) onRunMsg(m);

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, websitePage, namesPage, nameToSave } from './unsaved.js';
+import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, websitePage, namesPage, nameToSave, runnableLanguage, notRunnableText } from './unsaved.js';
 
 const LIST = [{ id: 'python', extensions: ['.py'] }, { id: 'c', extensions: ['.c'] }];
 
@@ -77,4 +77,13 @@ test('nameToSave adds the language extension only when there is none, and refuse
   assert.throws(() => nameToSave('../x', ''), /not allowed/);
   assert.throws(() => nameToSave('Untitled-3', ''), /other than Untitled-N/);
   assert.equal(nameToSave('Untitled-3', '.py'), 'Untitled-3.py');
+});
+
+test('runnableLanguage finds the language by extension, and null for files Kiln cannot run', () => {
+  assert.equal(runnableLanguage('src/app.PY', LIST)?.id, 'python');
+  assert.equal(runnableLanguage('README.md', LIST), null);
+  assert.equal(runnableLanguage('Untitled-1', LIST), null);
+  assert.equal(runnableLanguage('main.py', undefined), null);
+  assert.match(notRunnableText('site/index.html'), /^index\.html is a web page/);
+  assert.equal(notRunnableText('README.md'), 'README.md can’t run. Pick a file to run.');
 });
