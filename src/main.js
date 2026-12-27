@@ -303,6 +303,7 @@ async function loadEditor() {
   ed.setReadOnly(!canEdit());
   ed.onCursorChange?.((p) => setCursor(p.lineNumber, p.column));
   ed.onContentChange?.(untitledTyped);
+  ed.onFormatError((msg) => toast(msg, 'triangle-alert'));
   return ed;
 }
 async function openFile(path) {

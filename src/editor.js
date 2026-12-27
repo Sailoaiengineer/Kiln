@@ -29,7 +29,8 @@ tsd?.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: tru
 tsd?.setCompilerOptions({ jsx: 2 });
 
 let projectId = null; // set by attachProject; Format Document posts to this project
-registerFormatters(monaco, () => projectId);
+let formatFailed = null; // set by onFormatError; a failed Format Document says why in one sentence
+registerFormatters(monaco, () => projectId, (msg) => formatFailed?.(msg));
 
 // VS Code Dark Modern colours on the vs-dark base; token colours follow Dark+.
 const EDITOR_FONT = "Menlo, Monaco, Consolas, 'Droid Sans Mono', 'Courier New', monospace";
@@ -354,4 +355,7 @@ export function onCursorChange(fn) {
 }
 export function onContentChange(fn) {
   return editor?.onDidChangeModelContent(() => fn());
+}
+export function onFormatError(fn) {
+  formatFailed = fn;
 }

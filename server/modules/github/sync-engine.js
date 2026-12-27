@@ -17,6 +17,11 @@ const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const byPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 const NOT_ON_BRANCH = 'GitHub has new commits on this branch. Pull first.';
 
+// An unnamed tab (Untitled-N, see src/run/unsaved.js) is a draft: it is not a change, so Commit cannot pick it up by accident.
+// A file the base already tracks under that name is still a file.
+const UNNAMED = /(^|\/)Untitled-\d+$/;
+const withoutDrafts = (files, base) => new Map([...files].filter(([p]) => !UNNAMED.test(p) || base.has(p)));
+
 // Why a repo path can never be a project file, or null. Same name rules as the sync module's writeFile.
 function skipByPath(path) {
   if (path.split('/')[0] === '.git') return '.git directory';
@@ -123,8 +128,9 @@ export function createEngine({ db, sync, clientFor }) {
       return exclusive(projectId, async () => {
         const link = linkOf(projectId);
         if (!link) return { link: null, changes: [] };
-        const local = await sync.getProjectFiles(projectId);
-        return { link: linkView(link), changes: changes(baseOf(projectId), local, gitBlobSha) };
+        const base = baseOf(projectId);
+        const local = withoutDrafts(await sync.getProjectFiles(projectId), base);
+        return { link: linkView(link), changes: changes(base, local, gitBlobSha) };
       });
     },
 
@@ -137,9 +143,10 @@ export function createEngine({ db, sync, clientFor }) {
       }
       return exclusive(projectId, async () => {
         const link = requireLink(projectId);
-        const local = await sync.getProjectFiles(projectId);
+        const base = baseOf(projectId);
+        const local = withoutDrafts(await sync.getProjectFiles(projectId), base);
         const only = paths && new Set(paths);
-        const picked = changes(baseOf(projectId), local, gitBlobSha).filter((c) => !only || only.has(c.path));
+        const picked = changes(base, local, gitBlobSha).filter((c) => !only || only.has(c.path));
         if (!picked.length) throw new HttpError(400, 'Nothing to commit');
         // Pull cannot merge a file over 1 MB (import skips them too), so a commit of one would break every later pull.
         const big = picked.find((c) => c.status !== 'deleted' && Buffer.byteLength(local.get(c.path)) > MAX_FILE_BYTES);
