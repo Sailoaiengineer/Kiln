@@ -114,7 +114,8 @@ function listen(server, port) {
 // Starts the Kiln server on 127.0.0.1. Resolves { url, port, sandbox, close }.
 // port: the port to try first (the one used last time); when it is busy, a random free port is used instead.
 // serverDir: folder holding the server's app.js (packaged builds pass process.resourcesPath/server).
-export async function startLocalServer({ dataRoot, distDir, log, sandbox, serverDir, port: preferred } = {}) {
+// folderLocal: lets the app open real folders on this computer (off unless the app is in local mode).
+export async function startLocalServer({ dataRoot, distDir, log, sandbox, serverDir, port: preferred, folderLocal = false } = {}) {
   if (!dataRoot || !distDir) throw new Error('startLocalServer needs dataRoot and distDir.');
   if (sandbox !== undefined && sandbox !== 'docker' && sandbox !== 'process') {
     throw new Error(`sandbox must be 'docker' or 'process', got '${sandbox}'.`);
@@ -147,6 +148,7 @@ export async function startLocalServer({ dataRoot, distDir, log, sandbox, server
       ...oauthKeys, // overrides GITHUB_/GOOGLE_CLIENT_* env only for a provider saved in the app
       oauthHandoff: true, // sign-in finishes in the system browser and is claimed by the app (server/modules/auth/oauth.js)
       githubRepoOAuth: false,
+      folderLocal: folderLocal === true, // real folders (server/modules/folder); only this local server ever gets it
     });
     try {
       await listen(app.server, port);
