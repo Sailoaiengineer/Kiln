@@ -316,3 +316,15 @@ test('a file the program deleted stays in the project', async () => {
     assert.equal((await s.files()).get('keep.txt'), 'still here\n');
   } finally { await s.close(); }
 });
+
+test('a program that writes an Untitled-N name is not kept', async () => {
+  const s = await setup({ files: { 'main.py': py('open("Untitled-5", "w").write("x")', 'open("ok.txt", "w").write("y")') } });
+  try {
+    const run = await start(s, s.owner.token, 'main.py');
+    await run.exit();
+    const files = await s.files();
+    assert.equal(files.has('Untitled-5'), false);
+    assert.equal(files.get('ok.txt'), 'y');
+    assert.match(run.system(), /Not kept: Untitled-5: an unnamed file is never saved from a run\./);
+  } finally { await s.close(); }
+});

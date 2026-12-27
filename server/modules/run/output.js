@@ -68,6 +68,8 @@ export async function changedSince(root, before) {
 }
 
 // Reads a regular file in the work folder, never through a link. { buf } | { tooBig: true } | { reason }.
+// shortcut: the process driver (dev and tests only) has no isolation, so a program that keeps writing after its step ends
+// (a process that left the group) can race this read; the docker driver reads only after its container is gone.
 // The read is capped at limit + 1 bytes, so a file that grows during the read is refused too.
 export async function readRegular(root, rel, limit) {
   const abs = join(root, ...rel.split('/'));
