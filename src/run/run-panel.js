@@ -8,6 +8,7 @@ import { createTerminal } from './terminal.js';
 import { SHARE_MODES, teammateTerminals, peopleLine } from './sharing.js';
 import { openWatch } from './watch.js';
 import { isUntitled, namesPage } from './unsaved.js';
+import { wantsOutputFocus, QUIET_MS } from './output-focus.js';
 import './run.css';
 
 const HEIGHT_KEY = 'kiln.panelH';
@@ -113,6 +114,9 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   const collapsedFiles = new Set(); // problem files the user folded
   let maximized = false;
   let unsavedRun = false; // the run in progress is of an Untitled file: offer saving when it ends well
+  // Focus moves to the output only for a program that waits for input (see output-focus.js).
+  let lastEndedLine = true, lastOutputAt = 0, typedInEditor = false, promptTimer = 0;
+  document.addEventListener('keydown', (e) => { if (e.target.closest?.('.monaco-editor')) typedInEditor = true; }, true);
   let unsavedJs = false; // ...and it is JavaScript: a page-only name (document, window) hints at a website
   let pageHint = false; // the output named document or window as missing
   let busy = false; // a run is being set up: the host may be asking which language or file to use
@@ -129,7 +133,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   function paintRunBtn() {
     const label = !running ? 'Run' : starting ? 'Starting…' : 'Stop';
     runBtn.innerHTML = `${icon(running ? 'square' : 'play', 14)}<span>${label}</span>`;
-    runBtn.title = running ? 'Stop' : 'Run (Ctrl+Enter)';
+    runBtn.title = running ? 'Stop' : 'Run (F5)';
     runBtn.disabled = starting;
   }
 
@@ -145,7 +149,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     langEl.title = lang?.version ?? '';
     const untitled = isUntitled(path); // the host picks its language when it runs
     // Run stays on: where a file cannot run, it offers the files that can. Only the tooltip says why.
-    if (!running) runBtn.title = canRun && !canRun() ? 'Viewers can’t run code' : page ? 'Show the website preview' : !path || lang || untitled || !langs ? 'Run (Ctrl+Enter)' : `No runner for ${extOf(path) ? '.' + extOf(path) : 'this file'} files. Run lists the files Kiln can run`;
+    if (!running) runBtn.title = canRun && !canRun() ? 'Viewers can’t run code' : page ? 'Show the website preview' : !path || lang || untitled || !langs ? 'Run (F5)' : `No runner for ${extOf(path) ? '.' + extOf(path) : 'this file'} files. Run lists the files Kiln can run`;
     if (getProjectId() !== listedFor) refreshShared(); // the shared list belongs to one project
   }
 
@@ -175,6 +179,15 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     if (m.t === 'run.output') {
       if (namesPage(m.data)) pageHint = true;
       out.write(m.stream === 'stderr' ? RED(m.data) : m.stream === 'system' ? DIM(m.data) : m.data);
+      if (m.stream !== 'system') {
+        // shortcut: a prompt is any output that ends without a newline and then goes quiet; that is how input() shows it. Upgrade: ask the server when stdin is read.
+        lastEndedLine = /[\r\n]$/.test(m.data);
+        lastOutputAt = Date.now();
+        clearTimeout(promptTimer);
+        if (!lastEndedLine) promptTimer = setTimeout(() => {
+          if (wantsOutputFocus({ endedLine: lastEndedLine, quietMs: Date.now() - lastOutputAt, running: !!runId, typedInEditor })) out.focus();
+        }, QUIET_MS);
+      }
     }
     else if (m.t === 'run.exit') finish(m);
   }
@@ -218,7 +231,8 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     unsavedJs = unsavedRun && plan.language === 'javascript';
     pageHint = false;
     select('output');
-    out.clear(); // focus stays in the editor; the output takes it only when the program waits for input
+    out.clear(); // focus stays where it is; the output takes it only when the program waits for input
+    typedInEditor = false; lastEndedLine = true; clearTimeout(promptTimer);
     typed = '';
     diags = [];
     renderProblems();

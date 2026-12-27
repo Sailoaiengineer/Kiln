@@ -51,25 +51,15 @@ async function launch() {
 }
 
 test('a new tab runs without a dialog, an unknown text asks for its language, and HTML asks to save', { skip, timeout: TIMEOUT }, async () => {
-  const { app, userData } = await launch();
+  const { app, root, userData } = await launch();
   try {
     const page = await app.firstWindow({ timeout: TIMEOUT });
-    await page.waitForSelector('form[data-form="signin"]', { timeout: TIMEOUT });
-
-    // Sign up with a fresh local account and make a project.
-    await page.click('button[data-act="sign-mode"]');
-    await page.waitForSelector('form[data-form="signup"]');
-    await page.fill('form[data-form="signup"] input[name="name"]', 'First Run');
-    await page.fill('form[data-form="signup"] input[name="email"]', `first-run-${Date.now()}@kiln.test`);
-    await page.fill('form[data-form="signup"] input[name="password"]', 'first-run-password-123');
-    await page.click('form[data-form="signup"] button[type="submit"]');
-    await page.waitForSelector('button[data-act="new-project"]', { timeout: TIMEOUT });
+    // Local mode opens with no sign-in, on the last file. The start page is one click away at #hub.
+    await page.waitForSelector('.monaco-editor', { timeout: TIMEOUT });
+    await page.evaluate(() => { location.hash = 'hub'; });
+    await page.waitForSelector('button[data-cmd="workbench.action.files.newFile"]', { timeout: TIMEOUT });
     // Run as root (containers), Kiln runs programs as "nobody", which must enter the profile folders (as desktop smoke does in try.cjs).
-    if (process.getuid?.() === 0) for (const d of ['', '/kiln', '/kiln/data', '/kiln/data/runs']) await chmod(userData + d, 0o755).catch(() => {});
-    await page.click('button[data-act="new-project"]');
-    await page.fill('#pd', `first-run-${Date.now()}`);
-    await page.click('#pd-ok');
-    await page.waitForFunction(() => location.hash === '#code', null, { timeout: TIMEOUT });
+    if (process.getuid?.() === 0) for (const d of [root, userData, join(userData, 'kiln'), join(userData, 'kiln', 'data'), join(userData, 'kiln', 'data', 'runs')]) await chmod(d, 0o755).catch(() => {});
 
     const output = () => page.evaluate(() => [...document.querySelectorAll('.run-out .xterm-rows')].map((r) => r.innerText).join('\n'));
     const waitForOutput = (text) => page.waitForFunction(
@@ -78,31 +68,39 @@ test('a new tab runs without a dialog, an unknown text asks for its language, an
       { timeout: TIMEOUT },
     );
     const dialogText = () => page.evaluate(() => document.querySelector('#layer .dialog')?.innerText ?? null);
-    const newTab = async (code) => {
-      await page.keyboard.press('Control+Alt+n');
+    const typeIntoNewTab = async (code) => {
       await page.waitForSelector('.monaco-editor', { timeout: TIMEOUT });
       await page.click('.monaco-editor .view-lines');
       await page.keyboard.type(code);
     };
 
-    // 1. New tab, code, F5: the output shows and no dialog opens in between.
-    await newTab('print("hello from kiln")');
+    // 1. Start page: Write and run code opens a new tab; code, F5: the output shows and no dialog opens in between.
+    await page.click('button[data-cmd="workbench.action.files.newFile"]');
+    await typeIntoNewTab('print("hello from kiln")');
+    await page.waitForTimeout(500); // the editor sends its text to the server a moment after typing
     await page.keyboard.press('F5');
-    await waitForOutput('hello from kiln');
+    await page.waitForTimeout(1500);
     assert.equal(await dialogText(), null, 'running a new tab opens no dialog');
+    await waitForOutput('hello from kiln');
     assert.match(await output(), /Done in|Exited/, 'the run ends with a status line');
+    assert.equal(await page.evaluate(() => !!document.activeElement?.closest('.monaco-editor')), true, 'focus stays in the editor after a run');
 
-    // 2. Unknown text opens the language list; choosing Python runs the text as Python.
-    await newTab('xyz qwe');
+    // 2. Unknown text opens the language list; typing python and Enter runs the text as Python.
+    await page.keyboard.press('Control+Alt+n');
+    await typeIntoNewTab('xyz');
+    await page.waitForTimeout(500); // the editor sends its text to the server a moment after typing
     await page.keyboard.press('F5');
     await page.waitForSelector('#qi-input', { timeout: TIMEOUT });
-    assert.match(await page.textContent('#layer'), /Which language is this\?/, 'the list asks which language');
-    await page.locator('#qi-list .qi-row', { hasText: /^Python/ }).click();
+    assert.equal(await page.getAttribute('#qi-input', 'placeholder'), 'Which language is this?', 'the list asks which language');
+    await page.keyboard.type('python'); // typing filters the list; Enter picks the first row
+    await page.keyboard.press('Enter');
     await waitForOutput('NameError');
     assert.match(await output(), /name 'xyz' is not defined/, 'the text ran as Python');
 
     // 3. Escape closes the language list without running anything, and focus goes back to the editor.
-    await newTab('xyz qwe');
+    await page.keyboard.press('Control+Alt+n');
+    await typeIntoNewTab('xyz');
+    await page.waitForTimeout(500); // the editor sends its text to the server a moment after typing
     await page.keyboard.press('F5');
     await page.waitForSelector('#qi-input', { timeout: TIMEOUT });
     await page.keyboard.press('Escape');
@@ -110,10 +108,12 @@ test('a new tab runs without a dialog, an unknown text asks for its language, an
     assert.equal(await page.evaluate(() => !!document.activeElement?.closest('.monaco-editor')), true, 'focus is back in the editor');
 
     // 4. An HTML tab asks to save, with the reason in plain words.
-    await newTab('<!doctype html>');
+    await page.keyboard.press('Control+Alt+n');
+    await typeIntoNewTab('<!doctype html>');
+    await page.waitForTimeout(500); // the editor sends its text to the server a moment after typing
     await page.keyboard.press('F5');
     await page.waitForSelector('#layer .dialog', { timeout: TIMEOUT });
-    assert.match(await dialogText(), /A website needs a file name/, 'the HTML tab asks for a file name');
+    assert.match(await dialogText(), /Name this website so the preview can open it/, 'the HTML tab asks for a file name');
     await page.keyboard.press('Escape');
   } finally {
     await app.close();
