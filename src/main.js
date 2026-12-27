@@ -28,6 +28,7 @@ import { renderScmPage } from './scm/scm-page.js';
 import { searchFiles, previewOf, replaceInText, changeSpan } from './search-model.js';
 import './search-view.css';
 import { openImportDialog } from './scm/import-dialog.js';
+import { folderSaveToast, folderStatusToasts } from './folder/folder-messages.js';
 import { mountHistory } from './history/panel.js';
 import { desktopSignIn, startDesktopSignIn, cancelDesktopSignIn, showSignInSetup } from './account/oauth-desktop.js';
 import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink, noteAccount, loadAccount, noticeHtml, clearNotice } from './account/email.js';
@@ -354,8 +355,33 @@ function saveAs(path = S.active) {
 function saveFile() {
   if (!S.active) return;
   if (UNTITLED.test(S.active)) return saveAs();
+  if (P && localStorage.getItem('kiln.folder.' + P.id)) return saveToFolder(P.id);
   toast('Saved. Kiln saves as you type.', 'info');
 }
+// A project linked to a folder on This computer: write it to the real files now, and say so only when they are written.
+async function saveToFolder(projectId) {
+  const r = await post(`/api/folder/${projectId}/save`).catch((err) => (err.status === 404
+    ? { errors: [{ message: 'This project is no longer linked to a folder.' }] }
+    : { errors: [{ message: err.message }] }));
+  if (r.errors?.length && r.errors[0].message.startsWith('This project is no longer')) localStorage.removeItem('kiln.folder.' + projectId);
+  const m = folderSaveToast(r);
+  toast(m.text, m.icon);
+}
+// Open Folder on This computer (the desktop app in local mode) opens the real folder. Elsewhere it copies files, as before.
+async function openFolder() {
+  if (!window.kilnDesktop?.chooseFolder) return pickFromPc(true);
+  let choice;
+  try { choice = await window.kilnDesktop.chooseFolder(); } catch (err) { return toast(err.message, 'triangle-alert'); }
+  if (choice === null) return pickFromPc(true); // the desktop app on a team server: copy the files, as before
+  if (!choice.path) return; // cancelled
+  const r = await post('/api/folder/open', { path: choice.path }).catch((err) => { toast(err.message, 'triangle-alert'); return null; });
+  if (!r) return;
+  localStorage.setItem('kiln.folder.' + r.projectId, r.path);
+  toast(`Opened ${r.path}`, 'folder-open');
+  openFolderProject(r.projectId);
+}
+// Opens a folder project by id (the same route as #open=<id>, which connects it and loads its files).
+function openFolderProject(projectId) { location.hash = '#open=' + projectId; }
 // Imports a copy of picked files or a whole folder from this PC into the open project (text files only, no .git or node_modules).
 function pickFromPc(folder) {
   if (!P) return;
@@ -1254,7 +1280,7 @@ function signOutLocal() {
 registerCommands([
   { id: 'workbench.action.files.newFile', title: 'New Untitled File', category: 'File', keys: 'Ctrl+Alt+N', when: () => !!P, run: newUntitled },
   { id: 'workbench.action.files.openFile', title: 'Open File...', category: 'File', when: () => !!P, run: () => pickFromPc(false) },
-  { id: 'workbench.action.files.openFolder', title: 'Open Folder...', category: 'File', when: () => !!P, run: () => pickFromPc(true) },
+  { id: 'workbench.action.files.openFolder', title: 'Open Folder...', category: 'File', when: () => !!P || !!window.kilnDesktop, run: openFolder },
   { id: 'workbench.action.files.save', title: 'Save', category: 'File', keys: 'Ctrl+S', when: () => !!P, run: saveFile },
   { id: 'workbench.action.files.saveAs', title: 'Save As...', category: 'File', keys: 'Ctrl+Shift+S', when: () => !!P && !!S.active, run: () => saveAs() },
   { id: 'workbench.action.closeActiveEditor', title: 'Close Editor', category: 'View', keys: 'Ctrl+W', when: () => !!S.active, run: () => closeTab(S.active) },
@@ -1374,6 +1400,7 @@ document.addEventListener('drop', (e) => { const v = e.dataTransfer.getData('tex
 // ---------- Realtime pushes ----------
 rt.on('presence.update', (m) => { if (m.projectId !== S.project) return; S.online = m.online; for (const u of Object.values(U)) u.online = m.online.includes(u.id); renderOnline(); });
 rt.on('notification', (n) => { S.notifs.unshift(n); renderNotifs(); toast(n.text, n.icon || 'bell'); });
+rt.on('folder.status', (m) => { if (m.projectId === P?.id) for (const t of folderStatusToasts(m)) toast(t.text, t.icon); });
 rt.on('project.member', async (m) => {
   if (m.projectId !== S.project) return;
   if (m.userId === D.me && !m.role) { if (S.leaving !== m.projectId) toast('You were removed from this project', 'triangle-alert'); return afterProjectGone(); }
