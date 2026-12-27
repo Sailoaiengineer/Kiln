@@ -52,7 +52,7 @@ test('a new tab runs without a dialog, an unknown text asks for its language, an
     // Local mode opens with no sign-in, on the last file. The start page is one click away at #hub.
     await page.waitForSelector('.monaco-editor', { timeout: TIMEOUT });
     await page.evaluate(() => { location.hash = 'hub'; });
-    await page.waitForSelector('button[data-cmd="workbench.action.files.newFile"]', { timeout: TIMEOUT });
+    await page.waitForSelector('button[data-cmd="kiln.writeAndRun"]', { timeout: TIMEOUT });
     // Run as root (containers), Kiln runs programs as "nobody", which must enter the profile folders (as desktop smoke does in try.cjs).
     if (process.getuid?.() === 0) for (const d of [root, userData, join(userData, 'kiln'), join(userData, 'kiln', 'data'), join(userData, 'kiln', 'data', 'runs')]) await chmod(d, 0o755).catch(() => {});
 
@@ -70,7 +70,7 @@ test('a new tab runs without a dialog, an unknown text asks for its language, an
     };
 
     // 1. Start page: Write and run code opens a new tab; code, F5: the output shows and no dialog opens in between.
-    await page.click('button[data-cmd="workbench.action.files.newFile"]');
+    await page.click('button[data-cmd="kiln.writeAndRun"]');
     await typeIntoNewTab('print("hello from kiln")');
     await page.waitForTimeout(500); // the editor sends its text to the server a moment after typing
     await page.keyboard.press('F5');
@@ -80,8 +80,22 @@ test('a new tab runs without a dialog, an unknown text asks for its language, an
     assert.match(await output(), /Done in|Exited/, 'the run ends with a status line');
     assert.equal(await page.evaluate(() => !!document.activeElement?.closest('.monaco-editor')), true, 'focus stays in the editor after a run');
 
+    // File > New Text File opens the list of languages at once, and the pick shows in the status bar.
+    await page.click('.tb-menu-btn:text-is("File")');
+    await page.click('.menu-item:has-text("New Text File")');
+    await page.waitForSelector('#qi-input', { timeout: TIMEOUT });
+    assert.equal(await page.getAttribute('#qi-input', 'placeholder'), 'Pick a language, or type to search');
+    if (process.env.KILN_SHOT) await page.screenshot({ path: process.env.KILN_SHOT });
+    await page.keyboard.type('javascr');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => /JavaScript/.test(document.querySelector('#sb-lang')?.textContent ?? ''), null, { timeout: TIMEOUT });
+    assert.equal(await page.evaluate(() => !!document.activeElement?.closest('.monaco-editor')), true, 'ready to type after the pick');
+
     // 2. Unknown text opens the language list; typing python and Enter runs the text as Python.
     await page.keyboard.press('Control+Alt+n');
+    await page.waitForSelector('#qi-input', { timeout: TIMEOUT });
+    await page.keyboard.press('Escape'); // plain text
+    await page.waitForSelector('#qi-input', { state: 'detached', timeout: TIMEOUT });
     await typeIntoNewTab('xyz');
     await page.waitForTimeout(500); // the editor sends its text to the server a moment after typing
     await page.keyboard.press('F5');
@@ -94,6 +108,9 @@ test('a new tab runs without a dialog, an unknown text asks for its language, an
 
     // 3. Escape closes the language list without running anything, and focus goes back to the editor.
     await page.keyboard.press('Control+Alt+n');
+    await page.waitForSelector('#qi-input', { timeout: TIMEOUT });
+    await page.keyboard.press('Escape'); // plain text
+    await page.waitForSelector('#qi-input', { state: 'detached', timeout: TIMEOUT });
     await typeIntoNewTab('xyz');
     await page.waitForTimeout(500); // the editor sends its text to the server a moment after typing
     await page.keyboard.press('F5');
@@ -104,6 +121,9 @@ test('a new tab runs without a dialog, an unknown text asks for its language, an
 
     // 4. An HTML tab asks to save, with the reason in plain words.
     await page.keyboard.press('Control+Alt+n');
+    await page.waitForSelector('#qi-input', { timeout: TIMEOUT });
+    await page.keyboard.press('Escape'); // plain text
+    await page.waitForSelector('#qi-input', { state: 'detached', timeout: TIMEOUT });
     await typeIntoNewTab('<!doctype html>');
     await page.waitForTimeout(500); // the editor sends its text to the server a moment after typing
     await page.keyboard.press('F5');

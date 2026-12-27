@@ -411,6 +411,10 @@ function newUntitled() {
   openFile(`Untitled-${n}`);
   return true;
 }
+// File > New Text File: the file opens at once, with the list of languages over it. Esc or Plain Text leaves it as plain text.
+function newTextFile() {
+  if (newUntitled()) pickUntitledLanguage(S.active, 'Pick a language, or type to search', true);
+}
 // Asks for a name. An Untitled file is suggested main.<ext> for its language, or index.html for a website, with the
 // name part selected. done(newName) runs after the file is renamed.
 async function saveAs(path = S.active, label = 'File name (include the extension, e.g. main.py)', done) {
@@ -463,11 +467,11 @@ function untitledTyped() {
   untitledTimer = setTimeout(applyUntitledLanguage, 300);
 }
 // "Which language is this?" list: the languages the server runs. Resolves to the id picked for the tab, or null.
-async function pickUntitledLanguage(path) {
+async function pickUntitledLanguage(path, placeholder = 'Which language is this?', plain = false) {
   try { await serverLanguages(); } catch (e) { toast(`Languages unavailable: ${e.message}`, 'triangle-alert'); return null; }
   const id = await new Promise((resolve) => quickPick({
-    placeholder: 'Which language is this?',
-    items: pickOrder([{ id: 'html', name: 'HTML (website)' }, ...langData], guessOf(path)?.id).map((l) => ({ label: l.name, desc: l.available === false ? 'not installed' : '', run: () => resolve(l.id) })),
+    placeholder,
+    items: [...(plain ? [{ label: 'Plain Text', desc: '', run: () => resolve(null) }] : []), ...pickOrder([{ id: 'html', name: 'HTML (website)' }, ...langData], guessOf(path)?.id).map((l) => ({ label: l.name, desc: l.available === false ? 'not installed' : '', run: () => resolve(l.id) }))],
     onClose: () => resolve(null),
   }));
   if (id) { unsavedLang.set(path, id); applyUntitledLanguage(); }
@@ -1476,7 +1480,7 @@ const A = {
   'explorer-more': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="new-file">${icon('file-plus', 15)} New File</button><button role="menuitem" data-act="collapse">${icon('copy-minus', 15)} Collapse Folders in Explorer</button></div>`, 'right'),
   'editor-more': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="close-all">${icon('x', 15)} Close All Editors</button></div>`, 'right'),
   'close-all': () => { closeLayer(); closeAllTabs(); },
-  'new-file': () => newUntitled(),
+  'new-file': () => newTextFile(),
   'file-menu': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="file-history" data-path="${esc(b.dataset.path)}">${icon('history', 15)} File history</button><button role="menuitem" data-act="file-rename" data-path="${esc(b.dataset.path)}">${icon('pencil', 15)} Rename</button><button role="menuitem" data-act="file-delete" data-path="${esc(b.dataset.path)}">${icon('trash-2', 15)} Delete</button></div>`),
   'file-rename': (b) => { const from = b.dataset.path; closeLayer(); promptDialog('Rename file', 'New path', from, 'Rename', (to) => { to = nameToSave(to, ''); if (to === from) return; if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists'); renameFile(P.proj.doc, from, to); }); },
   'history-open': () => { if (P) ensureHistory().open(S.active); },
@@ -1585,7 +1589,8 @@ function signOutLocal() {
 
 // Explorer and editor commands for the shared registry (menus, keys, palette). VS Code ids and default keys.
 registerCommands([
-  { id: 'workbench.action.files.newFile', title: 'New Untitled File', category: 'File', keys: 'Ctrl+Alt+N', when: () => !!P, run: newUntitled },
+  { id: 'workbench.action.files.newFile', title: 'New Text File', category: 'File', keys: 'Ctrl+Alt+N', when: () => !!P, run: newTextFile },
+  { id: 'kiln.writeAndRun', title: 'Write and Run Code', category: 'File', when: () => !!P, run: newUntitled },
   { id: 'workbench.action.files.openFile', title: 'Open File...', category: 'File', when: () => !!P, run: () => pickFromPc(false) },
   { id: 'workbench.action.files.openFolder', title: 'Open Folder...', category: 'File', when: () => !!P || !!window.kilnDesktop, run: openFolder },
   { id: 'workbench.action.files.save', title: 'Save', category: 'File', keys: 'Ctrl+S', when: () => !!P, run: saveFile },
