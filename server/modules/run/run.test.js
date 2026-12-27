@@ -360,8 +360,8 @@ test('a run on This computer takes a bigger folder than a shared server allows',
     const c = wsClient(t.port, owner.token); await c.opened;
     const seen = record(c);
     const refused = await c.request({ t: 'run.start', projectId, entry: 'main.py' });
-    await c.next((m) => m.t === 'run.exit' && m.runId === refused.runId, 10000);
-    assert.doesNotMatch(outputOf(seen, refused.runId), /big ok/);
+    assert.equal(refused.t, 'run.start.error');
+    assert.match(refused.error, /max 5 MB/);
     t.ctx.config.localSignIn = true;
     const started = await c.request({ t: 'run.start', projectId, entry: 'main.py' });
     await c.next((m) => m.t === 'run.exit' && m.runId === started.runId, 10000);
