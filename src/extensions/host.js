@@ -5,6 +5,7 @@ import { checkFrameMessage, isPrivatePath, PERMISSIONS } from './manifest.js';
 import { mountFrame } from './sandbox.js';
 
 const APPROVED_KEY = 'kiln.ext.approved.v2';
+const THEME_KEY = 'kiln.ext.theme.v1'; // the last theme applied: { id, vars }, put back when its extension starts
 // Colour tokens of the app that an extension theme may change (style.css). Nothing else can be set.
 export const THEME_VARS = ['--bg-app', '--bg-panel', '--bg-elev', '--bg-sel', '--bg-input', '--bg-widget', '--border', '--border-strong',
   '--text', '--text-2', '--text-3', '--accent', '--accent-h', '--accent-soft', '--focus', '--link', '--list-active', '--list-hover',
@@ -83,6 +84,10 @@ export function createExtensionHost({ api, env, frameHost = () => null, onChange
     deactivate(id);
     const handle = mount({ extId: id, parent, onMessage: (data, meta) => onFrame(id, data, meta) });
     frames.set(id, { handle, hash: it.hash, booted: false, ready: false, applied: null });
+    try { // what is stored goes through the same checks as a fresh theme
+      const saved = JSON.parse(globalThis.localStorage?.getItem(THEME_KEY) || 'null');
+      if (saved?.id === id && it.permissions.includes('ui:theme')) applyTheme(id, saved.vars);
+    } catch { /* unreadable or no longer valid: the normal colours stay */ }
   }
 
   function deactivate(id) {
@@ -181,6 +186,7 @@ export function createExtensionHost({ api, env, frameHost = () => null, onChange
     if (fr?.applied) clearTheme(fr.applied);
     for (const [k, v] of Object.entries(clean)) document.documentElement.style.setProperty(k, v);
     if (fr) fr.applied = clean;
+    try { globalThis.localStorage?.setItem(THEME_KEY, JSON.stringify({ id, vars: clean })); } catch { /* storage blocked: the theme lasts until a reload */ }
     return true;
   }
   function clearTheme(vars) {

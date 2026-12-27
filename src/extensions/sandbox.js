@@ -3,9 +3,11 @@
 // - The code runs in a Worker, not in the frame window: a window could navigate itself and leak files; a Worker cannot.
 // - CSP: connect-src 'none' (no fetch, XHR, WebSocket), no form submits, no base URL, images only data:.
 // - Every message is checked by the host (manifest.js checkFrameMessage) before it acts. The frame's own UI is
-//   rendered here, and clicks in it never navigate the frame.
+//   rendered here: it holds the person's code, so it is rebuilt from a list of safe elements and attributes. Without that,
+//   a link, a <meta refresh> or an onerror in it could open an outside address with that code in it, which no CSP blocks.
 
-export const SANDBOX_CSP = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; worker-src blob:; style-src 'unsafe-inline'; connect-src 'none'; img-src data:; form-action 'none'; base-uri 'none';";
+// {nonce}: only the frame's own script runs, never one inside the HTML an extension draws (onerror, onload and so on).
+export const SANDBOX_CSP = "default-src 'none'; script-src 'nonce-{nonce}' 'unsafe-eval'; worker-src blob:; style-src 'unsafe-inline'; connect-src 'none'; img-src data:; form-action 'none'; base-uri 'none';";
 
 // Runs inside the Worker. `kiln` is the API extension code sees (see docs/EXTENSIONS.md).
 const WORKER_SRC = `(function () {
@@ -66,9 +68,10 @@ const WORKER_SRC = `(function () {
 })();`;
 
 export function buildSrcdoc() {
+  const nonce = crypto.randomUUID();
   // JSON, with "<" escaped, so the worker source can never close the <script> element.
   const src = JSON.stringify(WORKER_SRC).replace(/</g, '\\u003c');
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP}"><style>
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP.replace('{nonce}', nonce)}"><style>
 html,body{margin:0;background:#181818;color:#CCCCCC;font:12px/1.45 system-ui,"Segoe WPC","Segoe UI",sans-serif}
 body{padding:6px 0}
 button{font:inherit}
@@ -95,7 +98,7 @@ button:focus-visible{outline:1px solid #0078D4;outline-offset:1px}
 .ext-md{padding:8px 10px;line-height:1.6}
 .ext-md h1,.ext-md h2,.ext-md h3{margin:.6em 0 .3em;color:#E0E0E0}
 .ext-md code{padding:1px 4px;border-radius:2px;background:#2B2B2B;font-family:Menlo,Consolas,monospace}
-</style></head><body><div id="kiln-ui"></div><script>
+</style></head><body><div id="kiln-ui"></div><script nonce="${nonce}">
 (function () {
   let w;
   try {
@@ -107,9 +110,25 @@ button:focus-visible{outline:1px solid #0078D4;outline-offset:1px}
   w.onmessage = (ev) => parent.postMessage(ev.data, '*');
   w.onerror = (ev) => { ev.preventDefault(); parent.postMessage({ __kilnExt: true, type: 'error', payload: { message: String(ev.message || 'Worker error') } }, '*'); };
   const ui = document.getElementById('kiln-ui');
+  const TAGS = new Set('DIV SPAN P H1 H2 H3 H4 H5 H6 UL OL LI DL DT DD TABLE THEAD TBODY TFOOT TR TH TD CAPTION B I U S STRONG EM SMALL SUB SUP MARK CODE PRE KBD BLOCKQUOTE BR HR BUTTON INPUT TEXTAREA SELECT OPTION OPTGROUP LABEL FIELDSET LEGEND PROGRESS METER IMG A DETAILS SUMMARY SECTION ARTICLE HEADER FOOTER NAV STYLE'.split(' '));
+  const ATTRS = new Set('class id style title role type value placeholder checked disabled selected readonly multiple name for min max step rows cols colspan rowspan alt width height open tabindex'.split(' '));
+  // Parsed in a <template>, where nothing loads or runs, and moved over as nodes, never as text again.
+  function clean(html) {
+    const t = document.createElement('template');
+    t.innerHTML = html;
+    for (const el of [...t.content.querySelectorAll('*')]) {
+      if (!TAGS.has(el.nodeName)) { el.remove(); continue; }
+      for (const a of [...el.attributes]) {
+        const n = a.name;
+        if (ATTRS.has(n) || n.startsWith('data-') || n.startsWith('aria-') || (n === 'src' && el.nodeName === 'IMG' && a.value.startsWith('data:image/'))) continue;
+        el.removeAttribute(n);
+      }
+    }
+    return t.content;
+  }
   window.addEventListener('message', (ev) => {
     if (ev.source !== parent || !ev.data || !ev.data.__kilnHost) return;
-    if (ev.data.type === 'ui') { ui.innerHTML = String(ev.data.html || ''); return; }
+    if (ev.data.type === 'ui') { ui.replaceChildren(clean(String(ev.data.html || ''))); return; }
     w.postMessage(ev.data);
   });
   // Buttons with data-cmd run the extension's command; rows with data-open ask Kiln to open the file. Links never navigate.

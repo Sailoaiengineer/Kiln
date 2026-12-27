@@ -70,4 +70,4 @@ A call without its permission is refused. A file install asks for each permissio
 - Only an Owner or Admin can install from a file. Editors can turn on built-in ones. Viewers can only read.
 - Extension code runs in its own sandboxed frame. Any HTML it draws stays in that frame, and links in it never navigate Kiln.
 - A file-installed extension runs only in a browser where its exact code was allowed. Changed code asks again.
-- A theme lasts until the page is reloaded.
+- The theme you pick comes back after a restart. Turn the extension off to get Kiln's own colours back.

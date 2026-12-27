@@ -176,3 +176,32 @@ test('a call that started in one project is refused if the person has moved to a
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(api.calls.some((c) => c[0] === 'POST' && c[1].endsWith('/write')), false);
 });
+
+test('a picked theme comes back after a restart, and only for its own extension', async () => {
+  const style = new Map(), store = new Map();
+  globalThis.document = { documentElement: { style: { setProperty: (k, v) => style.set(k, v), removeProperty: (k) => style.delete(k) } } };
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) } });
+  const start = async () => {
+    const s = setup({ list: [{ ...TODO, id: 'kiln.themes-pack', permissions: ['ui:theme'] }, TODO], code: { 'kiln.themes-pack': 'x', 'kiln.todo-tree': 'y' }, files: new Map(), active: { path: null } });
+    await s.host.load('p1');
+    return s;
+  };
+  try {
+    const { host, log } = await start();
+    log.frames[0].deliver({ __kilnExt: true, type: 'bootReady' });
+    log.frames[0].deliver({ __kilnExt: true, type: 'rpc', payload: { reqId: 1, method: 'theme.apply', args: [{ '--accent': '#38BDF8' }] } });
+    await new Promise((r) => setTimeout(r, 0));
+    host.teardown();
+    assert.equal(style.size, 0);
+    await start();
+    assert.equal(style.get('--accent'), '#38BDF8');
+    style.clear();
+    store.set('kiln.ext.theme.v1', JSON.stringify({ id: 'kiln.themes-pack', vars: { '--accent': 'url(x)' } }));
+    await start();
+    assert.equal(style.size, 0, 'a stored value is checked like a new one');
+  } finally {
+    delete globalThis.document;
+    if (before) Object.defineProperty(globalThis, 'localStorage', before); else delete globalThis.localStorage;
+  }
+});
