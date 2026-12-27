@@ -24,7 +24,8 @@ function clashes(m, path, except) {
 }
 
 // Tree in the same shape as src/data.js `tree`: folders first, each group sorted by name. hide(path) leaves a file out.
-export function listTree(doc, hide = () => false) {
+// extra: paths that are not in the document (pictures and other files of a linked folder); they get other: true.
+export function listTree(doc, hide = () => false, extra = []) {
   const root = { type: 'dir', name: '', path: '', children: [] };
   const dirs = new Map([['', root]]);
   const dirAt = (dir) => {
@@ -35,10 +36,13 @@ export function listTree(doc, hide = () => false) {
     dirs.set(dir, node);
     return node;
   };
-  for (const path of filesMap(doc).keys()) {
+  const m = filesMap(doc);
+  for (const path of [...m.keys(), ...extra.filter((p) => !m.has(p))]) {
     if (hide(path)) continue;
     const i = path.lastIndexOf('/');
-    dirAt(i < 0 ? '' : path.slice(0, i)).children.push({ type: 'file', name: path.slice(i + 1), path });
+    const node = { type: 'file', name: path.slice(i + 1), path };
+    if (!m.has(path)) node.other = true;
+    dirAt(i < 0 ? '' : path.slice(0, i)).children.push(node);
   }
   const sort = (node) => {
     node.children.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));

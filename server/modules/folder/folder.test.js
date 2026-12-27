@@ -11,7 +11,7 @@ import { makeUser as makeUserIn } from '../../test/fixtures.js';
 import { createApp } from '../../app.js';
 import * as Y from 'yjs';
 import { projectFiles } from '../../lib/project-files.js';
-import { canon, copyNameFor, locate, sha } from './files.js';
+import { canon, copyNameFor, locate, pictureType, readDisk, sha } from './files.js';
 
 const until = async (fn, ms = 4000) => {
   const t0 = Date.now();
@@ -432,3 +432,77 @@ test('a file in the home folder opens alone: no other file is loaded, copied, ch
     assert.equal(read(h.at('secret.txt')), 'changed by another program\n');
   } finally { process.env.HOME = realHome; await h.stop(); }
 });
+
+test('pictureType: picture names only, by extension, any case', () => {
+  assert.equal(pictureType('a/b.PNG'), 'image/png');
+  assert.equal(pictureType('x.jpeg'), 'image/jpeg');
+  assert.equal(pictureType('x.svg'), null, 'SVG is edited as text');
+  assert.equal(pictureType('x.txt'), null);
+  assert.equal(pictureType('png'), null);
+  assert.equal(pictureType('constructor'), null);
+});
+
+test('pictures and other non-text files are listed, never loaded as text', async () => {
+  const h = await setup();
+  try {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]); // has NUL bytes: binary, but a picture by name
+    writeFileSync(h.at('chart.png'), png);
+    writeFileSync(h.at('logo.svg'), '<svg xmlns="http://www.w3.org/2000/svg"><script>x</script></svg>\n');
+    writeFileSync(h.at('data.zip'), Buffer.from([0x50, 0x4b, 0, 3]));
+    writeFileSync(h.at('big.bin'), Buffer.alloc(2_000_000, 1).fill(0, 0, 1)); // over 1 MB and binary (a NUL byte): listed after a sniff, not read whole
+    writeFileSync(h.at('big.txt'), 'a'.repeat(1_000_001)); // over 1 MB and text: still left out
+    writeFileSync(h.at('latin.txt'), Buffer.from([0x63, 0x61, 0x66, 0xe9])); // not UTF-8: listed as other
+    const { projectId } = await h.ctx.services.folder.open(h.user, h.dir);
+    assert.deepEqual([...(await docFiles(h, projectId)).keys()], ['logo.svg'], 'SVG stays a text file');
+    const res = await h.api('GET', `/api/folder/${projectId}`, undefined, h.token);
+    const kinds = Object.fromEntries(res.data.files.map((f) => [f.path, f.kind]));
+    assert.deepEqual(kinds, { 'chart.png': 'picture', 'data.zip': 'file', 'big.bin': 'file', 'latin.txt': 'file' });
+    assert.equal(res.data.files.find((f) => f.path === 'big.bin').size, 2_000_000);
+    assert.deepEqual(readFileSync(h.at('chart.png')), png, 'a picture is never changed');
+  } finally { await h.stop(); }
+});
+
+test('a picture is served only when the folder lists it as one; the response is an image with nosniff', async () => {
+  const h = await setup();
+  try {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2]);
+    writeFileSync(h.at('chart.png'), png);
+    writeFileSync(h.at('data.zip'), Buffer.from([0, 1]));
+    const { projectId } = await h.ctx.services.folder.open(h.user, h.dir);
+    const get = (rel) => fetch(`${h.base}/api/folder/${projectId}/picture?path=${encodeURIComponent(rel)}`, { headers: { authorization: `Bearer ${h.token}` } });
+    const ok = await get('chart.png');
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get('content-type'), 'image/png');
+    assert.equal(ok.headers.get('x-content-type-options'), 'nosniff');
+    assert.deepEqual(Buffer.from(await ok.arrayBuffer()), png);
+    assert.equal((await get('data.zip')).status, 404, 'other files never leave the server');
+    assert.equal((await get('../chart.png')).status, 404, 'no path outside the list');
+    assert.equal((await get('missing.png')).status, 404);
+    assert.equal((await fetch(`${h.base}/api/folder/${projectId}/picture?path=chart.png`)).status, 401, 'needs the session');
+  } finally { await h.stop(); }
+});
+
+test('a picture made by another program appears in the list, and goes when it is deleted', async () => {
+  const h = await setup();
+  try {
+    const { projectId } = await h.ctx.services.folder.open(h.user, h.dir);
+    const listed = async (name) => (await h.api('GET', `/api/folder/${projectId}`, undefined, h.token)).data.files.some((f) => f.path === name);
+    writeFileSync(h.at('plot.png'), Buffer.from([0x89, 0x50, 0, 0]));
+    await until(() => listed('plot.png'));
+    assert.deepEqual([...(await docFiles(h, projectId)).keys()], [], 'never in the text document');
+    rmSync(h.at('plot.png'));
+    await until(async () => !(await listed('plot.png')));
+  } finally { await h.stop(); }
+});
+
+test('readDisk: a picture is never read as text, even when its bytes are text', async () => {
+  const h = await setup();
+  try {
+    writeFileSync(h.at('note.png'), 'hello!');
+    const d = await readDisk(h.dir, 'note.png');
+    assert.equal(d.other, 'picture');
+    assert.equal(d.size, 6);
+    assert.equal(d.text, undefined);
+  } finally { await h.stop(); }
+});
+

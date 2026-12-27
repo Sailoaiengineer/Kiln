@@ -1,6 +1,6 @@
 // Disk side of a folder link: which files load, safe paths, atomic writes, deletes. No Yjs and no database here.
 import { createHash, randomBytes } from 'node:crypto';
-import { chmod, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, sep } from 'node:path';
 import { legal } from '../../lib/project-files.js';
 
@@ -47,19 +47,36 @@ export async function locate(root, rel) {
   return { abs, st };
 }
 
+// Picture types Kiln shows in a viewer tab. SVG is not one: people edit it as text.
+const PICTURE_TYPES = new Map([['png', 'image/png'], ['jpg', 'image/jpeg'], ['jpeg', 'image/jpeg'], ['gif', 'image/gif'], ['webp', 'image/webp']]);
+export const pictureType = (rel) => PICTURE_TYPES.get(/\.([^./]+)$/.exec(rel)?.[1].toLowerCase()) ?? null;
+
+// A big file is sniffed from its first 8 KB (a NUL byte means binary), so it is never read whole just to be listed.
+async function headIsBinary(abs) {
+  const fh = await open(abs, 'r');
+  try {
+    const head = Buffer.alloc(8192);
+    const { bytesRead } = await fh.read(head, 0, head.length, 0);
+    return head.subarray(0, bytesRead).includes(0);
+  } finally { await fh.close(); }
+}
+
 // What is on disk at a project path: null when nothing is there, { skip } when Kiln must not load it
-// (linked, not a plain file, over 1 MB, binary), else { text, crlf, mode } with text in Kiln's LF form.
+// (linked, not a plain file, over 1 MB), { other, size, mtime } for a picture or any other non-text file (listed,
+// never loaded as text), else { text, crlf, mode } with text in Kiln's LF form.
 export async function readDisk(root, rel) {
   const loc = await locate(root, rel);
   if (loc.skip) return { skip: loc.skip };
   if (!loc.st) return null;
   if (!loc.st.isFile()) return { skip: 'not-file' };
-  if (loc.st.size > MAX_FILE) return { skip: 'too-large' };
+  const other = { other: pictureType(rel) ? 'picture' : 'file', size: loc.st.size, mtime: Math.floor(loc.st.mtimeMs) };
+  if (other.other === 'picture') return other;
+  if (loc.st.size > MAX_FILE) return (await headIsBinary(loc.abs)) ? other : { skip: 'too-large' };
   const buf = await readFile(loc.abs);
   if (buf.length > MAX_FILE) return { skip: 'too-large' };
-  if (buf.includes(0)) return { skip: 'binary' };
+  if (buf.includes(0)) return other;
   let raw;
-  try { raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf); } catch { return { skip: 'binary' }; }
+  try { raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf); } catch { return other; }
   return { text: canon(raw), crlf: raw.includes('\r\n'), mode: loc.st.mode & 0o7777 };
 }
 

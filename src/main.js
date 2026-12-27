@@ -37,6 +37,7 @@ import { searchFiles, previewOf, replaceInText, changeSpan } from './search-mode
 import './search-view.css';
 import { openImportDialog } from './scm/import-dialog.js';
 import { canonText, folderSaveToast, folderStatusToasts, sha256Hex } from './folder/folder-messages.js';
+import { hideFile, showFile } from './folder/file-viewer.js';
 import { mountHistory } from './history/panel.js';
 import { desktopSignIn, startDesktopSignIn, cancelDesktopSignIn, showSignInSetup } from './account/oauth-desktop.js';
 import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink, noteAccount, loadAccount, noticeHtml, clearNotice } from './account/email.js';
@@ -175,6 +176,7 @@ function workspaceHtml() {
         <div class="bg3d-stage" id="bg3d"></div>
         <div class="crumbs" id="crumbs"></div>
         <div class="monaco-host" id="monaco">${emptyHtml()}</div>
+        <div class="file-viewer" id="viewer" hidden></div>
       </div>
     </div>
     <div class="divider" id="divider" role="separator" aria-orientation="vertical" aria-label="Resize side pane" tabindex="0"></div>
@@ -186,7 +188,7 @@ const fileIcon = (n) => {
   const l = languageForPath(n);
   return icon(l.icon, 16, `fi ${l.color}`);
 };
-const tree = () => (P ? listTree(P.proj.doc, isUntitled) : []); // Untitled files show under Open Editors only
+const tree = () => (P ? listTree(P.proj.doc, isUntitled, [...P.others.keys()]) : []); // Untitled files show under Open Editors only; pictures and other files of a linked folder are listed too
 // Collapsible explorer sections (Open Editors, project files).
 const expOpen = { editors: true, tree: true };
 // Other members' open files by path, from the project's awareness states.
@@ -220,7 +222,7 @@ function renderTree() {
       rows.push(`<button class="row ${open ? 'open' : ''}" style="padding-left:${8 + depth * 8}px" data-act="dir" data-path="${esc(n.path)}" role="treeitem" aria-expanded="${open}">${guides(depth)}${icon(open ? 'chevron-down' : 'chevron-right', 16, 'chev')}${icon(open ? 'folder-open' : 'folder', 16, 'fi dir')}<span class="nm">${esc(n.name)}</span></button>`);
       if (open) walk(n.children, depth + 1);
     } else {
-      rows.push(`<div class="row-wrap"><button class="row ${S.active === n.path ? 'sel' : ''}" style="padding-left:${24 + depth * 8}px" data-act="file" data-path="${esc(n.path)}" role="treeitem">${guides(depth)}${fileIcon(n.name)}<span class="nm">${esc(n.name)}</span>${presenceDots(viewers.get(n.path))}</button>${canEdit() ? `<button class="icon-btn row-menu" data-act="file-menu" data-path="${esc(n.path)}" aria-label="Actions for ${esc(n.name)}" title="Rename or delete">${icon('ellipsis', 14)}</button>` : ''}</div>`);
+      rows.push(`<div class="row-wrap"><button class="row ${S.active === n.path ? 'sel' : ''}" style="padding-left:${24 + depth * 8}px" data-act="file" data-path="${esc(n.path)}" role="treeitem">${guides(depth)}${fileIcon(n.name)}<span class="nm">${esc(n.name)}</span>${presenceDots(viewers.get(n.path))}</button>${canEdit() && !n.other ? `<button class="icon-btn row-menu" data-act="file-menu" data-path="${esc(n.path)}" aria-label="Actions for ${esc(n.name)}" title="Rename or delete">${icon('ellipsis', 14)}</button>` : ''}</div>`);
     }
   });
   walk(tree(), 0);
@@ -239,7 +241,7 @@ const emptyHtml = () => `<div class="ed-empty" id="ed-empty">
   <dl class="ed-keys">${EMPTY_KEYS.map(([t, k]) => `<div><dt>${esc(t)}</dt><dd>${keyCaps(k)}</dd></div>`).join('')}</dl>
   <div class="ed-links"><button data-act="new-file">New file</button></div>
 </div>`;
-function showEmpty() { const host = $('#monaco'); if (host && !$('#ed-empty')) host.insertAdjacentHTML('afterbegin', emptyHtml()); }
+function showEmpty() { hideOther(); const host = $('#monaco'); if (host && !$('#ed-empty')) host.insertAdjacentHTML('afterbegin', emptyHtml()); }
 
 function renderTabs() {
   const el = $('#tabs'); if (!el) return;
@@ -316,8 +318,37 @@ async function loadEditor() {
   ed.onFormatError((msg) => toast(msg, 'triangle-alert'));
   return ed;
 }
+// Pictures and other non-text files of a linked folder (src/folder). They are listed by the server, never in the document.
+const isOther = (path) => !!P?.others.has(path) && !filesMap(P.proj.doc).has(path);
+function showOther(path) {
+  const owner = P;
+  const viewer = $('#viewer'), monaco = $('#monaco');
+  if (!viewer || !monaco) return;
+  monaco.hidden = true;
+  showFile(viewer, owner.id, owner.others.get(path), () => P === owner && S.active === path);
+}
+function hideOther() {
+  const viewer = $('#viewer'), monaco = $('#monaco');
+  if (viewer) hideFile(viewer);
+  if (monaco) monaco.hidden = false;
+}
+// The folder's pictures and other files, pushed when they change and read when a folder project opens.
+function setFolderFiles(list) {
+  if (!P) return;
+  const prev = P.others.get(S.active), before = P.others;
+  P.others = new Map(list.map((f) => [f.path, f]));
+  const files = filesMap(P.proj.doc); // only a picture that is gone closes; a text tab waits for the document
+  for (const path of [...S.openTabs]) if (before.has(path) && !P.others.has(path) && !files.has(path)) closeTab(path);
+  const now = P.others.get(S.active);
+  if (now && (now.size !== prev?.size || now.mtime !== prev?.mtime)) showOther(S.active); // the picture changed on disk
+  renderTree(); renderTabs();
+}
+async function loadFolderFiles(projectId) {
+  const r = await get(`/api/folder/${projectId}`).catch(() => null);
+  if (r && P?.id === projectId) setFolderFiles(r.files);
+}
 async function openFile(path) {
-  if (!P || !filesMap(P.proj.doc).has(path)) { toast('That file no longer exists', 'info'); return; }
+  if (!P || !(filesMap(P.proj.doc).has(path) || isOther(path))) { toast('That file no longer exists', 'info'); return; }
   if (!S.openTabs.includes(path)) S.openTabs.push(path);
   S.active = path;
   for (let i = path.indexOf('/'); i > 0; i = path.indexOf('/', i + 1)) S.openDirs.add(path.slice(0, i));
@@ -325,6 +356,8 @@ async function openFile(path) {
   if (location.hash !== '#code' && location.hash !== '#modeler') location.hash = 'code';
   renderTabs(); renderTree(); updateStatusBar();
   $('#ed-empty')?.remove();
+  if (isOther(path)) { showOther(path); runPanel?.refresh(); return; }
+  hideOther();
   const owner = P, editor = await ensureEditor();
   if (P !== owner || S.active !== path) return;
   editor.openInEditor(path);
@@ -382,6 +415,7 @@ function newUntitled() {
 // name part selected. done(newName) runs after the file is renamed.
 async function saveAs(path = S.active, label = 'File name (include the extension, e.g. main.py)', done) {
   if (!P || !path) return;
+  if (isOther(path)) return toast('Pictures and other files are not edited in Kiln.', 'info');
   const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : '';
   let hint = path, ext = '';
   if (isUntitled(path)) {
@@ -402,6 +436,7 @@ async function saveAs(path = S.active, label = 'File name (include the extension
 }
 function saveFile() {
   if (!S.active) return;
+  if (isOther(S.active)) return toast('Pictures and other files are not edited in Kiln.', 'info');
   if (isUntitled(S.active)) return saveAs();
   if (P && localStorage.getItem('kiln.folder.' + P.id)) return saveToFolder(P.id);
   toast('Saved. Kiln saves as you type.', 'info');
@@ -444,6 +479,7 @@ const projectPages = () => [...filesMap(P.proj.doc).keys()].filter((p) => /\.htm
 const websitePageFor = (path) => (P && path ? websitePage(path, /\.(css|js)$/i.test(path) ? projectPages() : []) : null);
 // Every run goes through here (run panel). A website opens its preview. Named files run as they are; an Untitled tab gets its language, or stops.
 async function resolveRun(path) {
+  if (isOther(path)) { toast('Kiln does not run pictures or other files.', 'info'); return null; }
   const page = websitePageFor(path);
   if (page) { openPreview(page); return null; }
   if (!isUntitled(path)) return {};
@@ -531,7 +567,9 @@ async function openFromCommandLine({ folder, file, line }) {
   const proj = P.proj;
   await proj.whenSynced;
   if (P?.proj !== proj) return; // another project was opened meanwhile
-  if (!filesMap(proj.doc).has(file)) return toast(`${file} is not in this project (binary, over 1 MB, past the file limit, or in node_modules). The folder is open.`, 'info');
+  await loadFolderFiles(r.projectId);
+  if (P?.proj !== proj) return;
+  if (!filesMap(proj.doc).has(file) && !isOther(file)) return toast(`${file} is not in this project (over 1 MB, past the file limit, or in node_modules). The folder is open.`, 'info');
   if (line) await openLocation(file, line, 1);
   else await openFile(file);
 }
@@ -1268,7 +1306,7 @@ async function connectProject(id) {
   S.members = []; S.invites = []; S.lastInvite = null; // per-project settings; the old project's invite link must not show here
   if (!await loadBootstrap(id)) return; // a newer switch started while this one was loading
   const proj = openDoc('project:' + id);
-  P = { id, proj, scene: null, chat: createChatStore({ api: { get, post, patch, del }, rt, meId: D.me }), offs: [] };
+  P = { id, proj, scene: null, chat: createChatStore({ api: { get, post, patch, del }, rt, meId: D.me }), offs: [], others: new Map() };
   P.offs.push(attachChat(P.chat, { meId: D.me, sideShowingChat: () => S.leftPane === 'chat' && isWork() && !S.sideHidden, onNotice: notifyChat }));
   if (chatMode({ localOnly: auth.isLocalOnly(), personal: isPersonal() }) === 'team') P.chat.loadProject(id).catch((e) => toast(e.message, 'triangle-alert'));
   P.offs.push(observeFiles(proj.doc, moves => {
@@ -1279,7 +1317,7 @@ async function connectProject(id) {
     if (next) openFile(next);
     const files = filesMap(proj.doc);
     for (const path of [...unsavedLang.keys()]) if (!files.has(path)) unsavedLang.delete(path); // renamed or deleted
-    for (const path of [...S.openTabs]) if (!files.has(path)) closeTab(path);
+    for (const path of [...S.openTabs]) if (!files.has(path) && !P.others.has(path)) closeTab(path);
     renderTree(); renderTabs();
     extHost.notify('files:changed');
   }));
@@ -1292,6 +1330,7 @@ async function connectProject(id) {
   if (M) M.reattach();
   if (await proj.whenSynced === false) return;
   if (gen !== connectGen) return;
+  if (localStorage.getItem('kiln.folder.' + id)) loadFolderFiles(id);
   // Unnamed files stay in the project, so they reopen as tabs: their text is never out of sight.
   for (const path of filesMap(proj.doc).keys()) if (isUntitled(path) && !S.openTabs.includes(path)) S.openTabs.push(path);
   renderTree(); renderTabs();
@@ -1669,7 +1708,7 @@ document.addEventListener('drop', (e) => { const v = e.dataTransfer.getData('tex
 // ---------- Realtime pushes ----------
 rt.on('presence.update', (m) => { if (m.projectId !== S.project) return; S.online = m.online; for (const u of Object.values(U)) u.online = m.online.includes(u.id); renderOnline(); });
 rt.on('notification', (n) => { S.notifs.unshift(n); renderNotifs(); toast(n.text, n.icon || 'bell'); });
-rt.on('folder.status', (m) => { if (m.projectId === P?.id) for (const t of folderStatusToasts(m)) toast(t.text, t.icon); });
+rt.on('folder.status', (m) => { if (m.projectId !== P?.id) return; if (m.files) setFolderFiles(m.files); for (const t of folderStatusToasts(m)) toast(t.text, t.icon); });
 rt.on('project.member', async (m) => {
   if (m.projectId !== S.project) return;
   if (m.userId === D.me && !m.role) { if (S.leaving !== m.projectId) toast('You were removed from this project', 'triangle-alert'); return afterProjectGone(); }

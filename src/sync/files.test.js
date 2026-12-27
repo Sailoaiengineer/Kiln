@@ -137,3 +137,12 @@ test('rename preserves concurrent typing, even when the previous name is reused'
     assert.equal(readFile(doc, 'a.js'), 'new');
   }
 });
+
+test('listTree: extra paths outside the document show as files marked other, never a duplicate', () => {
+  const doc = project('a.txt');
+  const tree = listTree(doc, () => false, ['a.txt', 'img/chart.png']);
+  assert.deepEqual(tree, [
+    { type: 'dir', name: 'img', path: 'img', children: [{ type: 'file', name: 'chart.png', path: 'img/chart.png', other: true }] },
+    { type: 'file', name: 'a.txt', path: 'a.txt' },
+  ]);
+});

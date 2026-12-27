@@ -10,7 +10,7 @@ import { requireRole, newId } from '../../lib/access.js';
 import { tx } from '../../lib/db.js';
 import { projectFiles } from '../../lib/project-files.js';
 import { legal } from '../../lib/project-files.js';
-import { canon, copyNameFor, ignoredPath, isUntitled, readDisk, readRaw, removeText, RUN_FILE_LIMIT, RUN_TOTAL_LIMIT, rootState, scanFolder, sha, shaBytes, textOf, walkFiles, writeBytes, writeText } from './files.js';
+import { canon, copyNameFor, ignoredPath, isUntitled, pictureType, readDisk, readRaw, removeText, RUN_FILE_LIMIT, RUN_TOTAL_LIMIT, rootState, scanFolder, sha, shaBytes, textOf, walkFiles, writeBytes, writeText } from './files.js';
 
 const DEBOUNCE_MS = 500;
 const MAX_WAIT_MS = 5000; // under constant typing, at most one write-back per 5 s
@@ -99,7 +99,16 @@ export default {
       const B = baseOf(link, path);
       const seenRemoved = link.removed.has(path);
       const disk = await readDisk(root, path);
-      if (disk?.skip) { // binary, huge or linked: Kiln never loads it, never overwrites it, never deletes it
+      if (!disk?.other) link.others.delete(path);
+      if (disk?.other) { // a picture or other non-text file: listed for the page, never loaded as text, written or deleted
+        if (K !== undefined && sha(K) !== B) await keepCopy(link, path, K); // Kiln's text is kept as a copy
+        if (K !== undefined) await dropDoc(link, path);
+        setBase(link, path, null);
+        link.removed.delete(path);
+        link.others.set(path, { path, kind: disk.other, size: disk.size, mtime: disk.mtime });
+        return;
+      }
+      if (disk?.skip) { // huge or linked: Kiln never loads it, never overwrites it, never deletes it
         const kilnChanged = K !== undefined && sha(K) !== B;
         if (kilnChanged && disk.skip === 'symlink') throw new Error('A folder or file on the way is a link, so it was not saved.');
         if (kilnChanged) await keepCopy(link, path, K);
@@ -178,11 +187,12 @@ export default {
 
     // The page hears about new copies and about errors that changed, so a failed write is never silent.
     function finish(link, errors) {
-      const key = errors.map((e) => `${e.path}\n${e.message}`).join('\n');
+      const files = [...link.others.values()];
+      const key = errors.map((e) => `${e.path}\n${e.message}`).join('\n') + '\n' + JSON.stringify(files);
       const notices = link.fresh.splice(0);
       if (notices.length || key !== link.errKey) {
         link.errKey = key;
-        ctx.hub.toUser(link.ownerId, { t: 'folder.status', projectId: link.projectId, errors, notices });
+        ctx.hub.toUser(link.ownerId, { t: 'folder.status', projectId: link.projectId, errors, notices, files });
       }
       return { ok: errors.length === 0, errors };
     }
@@ -230,7 +240,7 @@ export default {
     // Starts watching a linked folder. The first pass is the caller's job (open or the startup pass).
     function start(row) {
       if (links.has(row.projectId)) return links.get(row.projectId);
-      const link = { projectId: row.projectId, ownerId: row.ownerId, root: row.path, single: !!row.single, last: new Map(), removed: new Set(), agreed: new Map(), errors: new Map(), rootError: null, notices: [], fresh: [], errKey: '', dirty: new Set(), full: false, timer: null, firstAt: 0, queue: Promise.resolve(), closed: false, watcher: null, unsubscribe: null };
+      const link = { projectId: row.projectId, ownerId: row.ownerId, root: row.path, single: !!row.single, last: new Map(), removed: new Set(), agreed: new Map(), others: new Map(), errors: new Map(), rootError: null, notices: [], fresh: [], errKey: '', dirty: new Set(), full: false, timer: null, firstAt: 0, queue: Promise.resolve(), closed: false, watcher: null, unsubscribe: null };
       links.set(row.projectId, link);
       try {
         link.watcher = watch(row.path, { recursive: !row.single }, (_event, name) => onDisk(link, name));
@@ -342,7 +352,19 @@ export default {
       router.get('/api/folder/:projectId', async ({ params, user }) => {
         const row = ownLink(params.projectId, user);
         const link = await ensure(row); // the page asks when a linked project opens, so its folder is watched from then on
-        return { projectId: params.projectId, path: row.path, notices: [...link.notices], errors: errorsOf(link) };
+        return { projectId: params.projectId, path: row.path, notices: [...link.notices], errors: errorsOf(link), files: [...link.others.values()] };
+      });
+      // The bytes of one picture listed for this folder. Other files never leave the server.
+      router.get('/api/folder/:projectId/picture', async ({ params, query, user, res }) => {
+        const row = ownLink(params.projectId, user);
+        const link = await ensure(row);
+        const path = query.path;
+        if (link.others.get(path)?.kind !== 'picture') throw new HttpError(404, 'Not a picture in this folder');
+        const raw = await readRaw(row.path, path);
+        if (raw?.skip === 'too-large') throw new HttpError(413, 'The picture is over 50 MB, so Kiln does not show it.');
+        if (!raw || raw.skip) throw new HttpError(404, 'The picture is not there now');
+        res.writeHead(200, { 'content-type': pictureType(path), 'content-length': raw.buf.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+        res.end(raw.buf);
       });
       router.post('/api/folder/:projectId/save', async ({ params, body, user }) => {
         requireRole(db, params.projectId, user.id, 'Editor');
