@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld('kilnDesktop', {
   // Local mode only: a fresh one-time secret for this window to trade for its session. null otherwise.
   localSecret: () => ipcRenderer.invoke('kiln:local:secret'),
   saveSignIn: (provider, clientId, clientSecret) => ipcRenderer.invoke('kiln:signin:save', String(provider), String(clientId), String(clientSecret)),
+  // { path } for the folder the person picked (path null when cancelled); null when this is not Kiln on This computer.
+  chooseFolder: () => ipcRenderer.invoke('kiln:folder:choose'),
   openSignIn: (provider, handoff) => ipcRenderer.invoke('kiln:signin:open', String(provider), String(handoff)),
   openServerPicker: () => {
     ipcRenderer.send('kiln:open-picker');

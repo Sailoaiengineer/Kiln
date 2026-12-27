@@ -116,6 +116,12 @@ function main() {
   ipcMain.handle('kiln:local:secret', (e) => localFor(e)?.issueLocalSecret() ?? null);
   const PROVIDER_RE = /^(github|google)$/;
   ipcMain.handle('kiln:signin:status', (e) => localFor(e)?.oauthStatus() ?? null);
+  // Open Folder on This computer: the system folder dialog. Null when this is not the local server; { path: null } when cancelled.
+  ipcMain.handle('kiln:folder:choose', async (e) => {
+    if (!localFor(e)) return null;
+    const picked = await dialog.showOpenDialog(appWin, { properties: ['openDirectory'] });
+    return { path: picked.canceled ? null : picked.filePaths[0] ?? null };
+  });
   ipcMain.handle('kiln:signin:save', async (e, provider, clientId, clientSecret) => {
     const server = localFor(e);
     if (!server) return { ok: false, error: 'Sign-in setup works only for Kiln on this computer.' };
@@ -201,7 +207,7 @@ function main() {
   }
 
   function ensureLocal() {
-    localStarting ??= startLocalServer({ dataRoot: join(app.getPath('userData'), 'kiln'), distDir, serverDir, log, port: settings.localPort }).then(
+    localStarting ??= startLocalServer({ dataRoot: join(app.getPath('userData'), 'kiln'), distDir, serverDir, log, port: settings.localPort, folderLocal: true }).then(
       (server) => {
         localServer = server;
         if (settings.localPort !== server.port) {

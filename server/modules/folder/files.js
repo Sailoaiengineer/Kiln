@@ -1,0 +1,119 @@
+// Disk side of a folder link: which files load, safe paths, atomic writes, deletes. No Yjs and no database here.
+import { createHash, randomBytes } from 'node:crypto';
+import { chmod, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, sep } from 'node:path';
+import { legal } from '../../lib/project-files.js';
+
+export const MAX_FILE = 1_000_000; // bytes; bigger files are never loaded (same limit as GitHub import and Run)
+export const MAX_FILES = 2000; // same as the project document limit in sync
+export const IGNORED_DIRS = new Set(['.git', 'node_modules']);
+const TEMP_RE = /\.kiln-tmp$/;
+
+export const sha = (text) => createHash('sha256').update(text).digest('hex');
+// Kiln holds text with LF line ends. writeText puts back the CRLF of the file it replaces.
+export const canon = (text) => text.replace(/\r\n/g, '\n');
+
+// True for paths Kiln never loads, deletes or treats as project files: inside .git or node_modules, or a temp file of ours.
+export function ignoredPath(rel) {
+  return rel.split('/').some((p) => IGNORED_DIRS.has(p)) || TEMP_RE.test(rel);
+}
+
+const lstatOrNull = (p) => lstat(p).catch((e) => { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null; throw e; });
+
+// Where a project path lives under root. { skip } when a folder or the file on the way is a link (or a file where a folder
+// should be), so nothing outside root is ever reached. Otherwise { abs, st } with st null when nothing is there yet.
+export async function locate(root, rel) {
+  if (!legal(rel)) throw new Error(`Not a valid file name: ${rel}`);
+  const parts = rel.split('/');
+  let dir = root;
+  for (const part of parts.slice(0, -1)) {
+    dir = join(dir, part);
+    const st = await lstatOrNull(dir);
+    if (!st) break; // below a missing folder nothing exists yet
+    if (st.isSymbolicLink()) return { skip: 'symlink' };
+    if (!st.isDirectory()) return { skip: 'not-file' };
+  }
+  const abs = join(root, ...parts);
+  if (!abs.startsWith(root + sep)) throw new Error(`Not a valid file name: ${rel}`);
+  const st = await lstatOrNull(abs);
+  if (st?.isSymbolicLink()) return { skip: 'symlink' };
+  return { abs, st };
+}
+
+// What is on disk at a project path: null when nothing is there, { skip } when Kiln must not load it
+// (linked, not a plain file, over 1 MB, binary), else { text, crlf, mode } with text in Kiln's LF form.
+export async function readDisk(root, rel) {
+  const loc = await locate(root, rel);
+  if (loc.skip) return { skip: loc.skip };
+  if (!loc.st) return null;
+  if (!loc.st.isFile()) return { skip: 'not-file' };
+  if (loc.st.size > MAX_FILE) return { skip: 'too-large' };
+  const buf = await readFile(loc.abs);
+  if (buf.length > MAX_FILE) return { skip: 'too-large' };
+  if (buf.includes(0)) return { skip: 'binary' };
+  let raw;
+  try { raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf); } catch { return { skip: 'binary' }; }
+  return { text: canon(raw), crlf: raw.includes('\r\n'), mode: loc.st.mode & 0o7777 };
+}
+
+// Relative paths of the files that may load: regular files outside .git and node_modules, at most MAX_FILES.
+// Links are never followed. A failure to read a folder throws, so the caller never mistakes it for "all files gone".
+export async function scanFolder(root) {
+  const paths = [];
+  let overflow = 0;
+  const walk = async (rel) => {
+    for (const ent of await readdir(rel ? join(root, rel) : root, { withFileTypes: true })) {
+      const p = rel ? `${rel}/${ent.name}` : ent.name;
+      if (ent.isDirectory()) { if (!IGNORED_DIRS.has(ent.name)) await walk(p); }
+      else if (ent.isFile() && !TEMP_RE.test(ent.name)) { if (paths.length < MAX_FILES) paths.push(p); else overflow++; }
+    }
+  };
+  await walk('');
+  return { paths, overflow };
+}
+
+// Writes text as the file at rel: a temp file beside it, then a rename, so a crash never leaves half a file.
+// `disk` is what readDisk returned for the file being replaced (null for a new file): its mode and CRLF are kept.
+// shortcut: no re-read right before the rename, so another program saving the same file in that instant can lose.
+export async function writeText(root, rel, text, disk) {
+  if (text.length > MAX_FILE) throw new Error('The file is over 1 MB, so it was not saved.');
+  const loc = await locate(root, rel);
+  if (loc.skip) throw new Error(loc.skip === 'symlink' ? 'A folder or file on the way is a link, so it was not saved.' : 'The path is not a plain file, so it was not saved.');
+  const body = disk?.crlf ? text.replace(/\n/g, '\r\n') : text;
+  const dir = dirname(loc.abs);
+  await mkdir(dir, { recursive: true });
+  const tmp = join(dir, `.${basename(loc.abs)}.${randomBytes(4).toString('hex')}.kiln-tmp`);
+  try {
+    await writeFile(tmp, body, { flag: 'wx', mode: 0o666 });
+    if (disk) await chmod(tmp, disk.mode);
+    await rename(tmp, loc.abs);
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw e;
+  }
+}
+
+// Deletes a plain file that Kiln had agreed with. Never inside .git or node_modules, never a link.
+export async function removeText(root, rel) {
+  if (ignoredPath(rel)) return false;
+  const loc = await locate(root, rel);
+  if (loc.skip || !loc.st?.isFile()) return false;
+  await rm(loc.abs);
+  return true;
+}
+
+// A free name beside rel for Kiln's version of a conflicting file: "name (Kiln copy).ext", then "name (Kiln copy 2).ext".
+export async function copyNameFor(root, rel) {
+  const slash = rel.lastIndexOf('/');
+  const dir = rel.slice(0, slash + 1);
+  const name = rel.slice(slash + 1);
+  const dot = name.lastIndexOf('.');
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : '';
+  for (let i = 1; i <= 100; i++) {
+    const candidate = `${dir}${stem} (Kiln copy${i > 1 ? ` ${i}` : ''})${ext}`;
+    const loc = await locate(root, candidate);
+    if (!loc.skip && !loc.st) return candidate;
+  }
+  throw new Error('Could not find a free name for the Kiln copy.');
+}

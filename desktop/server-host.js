@@ -114,7 +114,8 @@ function listen(server, port) {
 // Starts the Kiln server on 127.0.0.1. Resolves { url, port, sandbox, close }.
 // port: the port to try first (the one used last time); when it is busy, a random free port is used instead.
 // serverDir: folder holding the server's app.js (packaged builds pass process.resourcesPath/server).
-export async function startLocalServer({ dataRoot, distDir, log, sandbox, serverDir, port: preferred } = {}) {
+// folderLocal: lets the app open real folders on this computer (off unless the app is in local mode).
+export async function startLocalServer({ dataRoot, distDir, log, sandbox, serverDir, port: preferred, folderLocal = false } = {}) {
   if (!dataRoot || !distDir) throw new Error('startLocalServer needs dataRoot and distDir.');
   if (sandbox !== undefined && sandbox !== 'docker' && sandbox !== 'process') {
     throw new Error(`sandbox must be 'docker' or 'process', got '${sandbox}'.`);
@@ -149,6 +150,7 @@ export async function startLocalServer({ dataRoot, distDir, log, sandbox, server
       localSignIn: true, // the app window trades issueLocalSecret() for its session (server/modules/auth/index.js)
       githubRepoOAuth: false,
       aiKeys: process.env.KILN_AI_KEYS !== 'off', // KILN_AI_KEYS=off: keep no AI keys; config.js rejects other values
+      folderLocal: folderLocal === true, // real folders (server/modules/folder); only this local server ever gets it
     });
     try {
       await listen(app.server, port);

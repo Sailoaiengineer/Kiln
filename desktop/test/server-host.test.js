@@ -212,3 +212,18 @@ test('local sign-in: the issued secret opens the local account once, and the sec
     await server.close();
   }
 }));
+
+test('the folder endpoint exists only when the local server is started with folderLocal', () => withTemp(async (root) => {
+  const distDir = await fakeDist(root);
+  const off = await startLocalServer({ dataRoot: join(root, 'off'), distDir, sandbox: 'process', log: () => {} });
+  const on = await startLocalServer({ dataRoot: join(root, 'on'), distDir, sandbox: 'process', folderLocal: true, log: () => {} });
+  try {
+    // No account: the route itself answers 401 when present and 404 when absent.
+    const post = (s) => fetch(`${s.url}/api/folder/open`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    assert.equal((await post(off)).status, 404);
+    assert.equal((await post(on)).status, 401);
+  } finally {
+    await off.close();
+    await on.close();
+  }
+}));
