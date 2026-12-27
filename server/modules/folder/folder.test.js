@@ -401,3 +401,34 @@ test('after a save, Kiln\'s own copy is stored before the agreed hash, so a cras
     assert.equal(h.ctx.db.prepare('SELECT sha FROM folder_files WHERE project_id = ? AND path = ?').get(projectId, 'a.txt').sha, sha('new\n'));
   } finally { await h.stop(); }
 });
+
+test('a file in the home folder opens alone: no other file is loaded, copied, changed or removed', async () => {
+  const h = await setup();
+  const realHome = process.env.HOME;
+  try {
+    process.env.HOME = h.dir;
+    writeFileSync(h.at('notes.txt'), 'mine\n');
+    writeFileSync(h.at('secret.txt'), 'private\n');
+    writeFileSync(h.at('photo.bin'), Buffer.from([0, 1, 2]));
+    mkdirSync(h.at('Documents'));
+    writeFileSync(h.at('Documents/x.txt'), 'x\n');
+    const folder = h.ctx.services.folder;
+    await assert.rejects(folder.open(h.user, h.dir), /inside your home folder/);
+    for (const bad of ['../x', '.git/config', 7]) await assert.rejects(folder.open(h.user, h.dir, bad), /inside your home folder/);
+    const { projectId, name } = await folder.open(h.user, h.dir, 'notes.txt');
+    assert.equal(name, 'Home');
+    assert.deepEqual([...(await docFiles(h, projectId)).keys()], ['notes.txt']);
+    assert.deepEqual((await folder.binariesFor(projectId, new Set())).files, []);
+    await h.ctx.services.sync.writeFile(projectId, 'notes.txt', 'mine, edited\n');
+    assert.equal((await saveNow(h, projectId, 'notes.txt')).data.ok, true);
+    assert.equal(read(h.at('notes.txt')), 'mine, edited\n');
+    writeFileSync(h.at('secret.txt'), 'changed by another program\n');
+    writeFileSync(h.at('notes.txt'), 'changed outside\n');
+    await until(async () => (await docFiles(h, projectId)).get('notes.txt') === 'changed outside\n');
+    assert.deepEqual([...(await docFiles(h, projectId)).keys()], ['notes.txt'], 'the other file stays out');
+    const again = await folder.open(h.user, h.dir, 'Documents/x.txt');
+    assert.equal(again.projectId, projectId);
+    assert.deepEqual([...(await docFiles(h, projectId)).keys()].sort(), ['Documents/x.txt', 'notes.txt']);
+    assert.equal(read(h.at('secret.txt')), 'changed by another program\n');
+  } finally { process.env.HOME = realHome; await h.stop(); }
+});

@@ -522,7 +522,7 @@ window.kilnDesktop?.onOpenPath((req) => { openPathQueue = openPathQueue.then(() 
 // Opens the folder as a project, then the file at its line once the project's files have arrived.
 async function openFromCommandLine({ folder, file, line }) {
   if (!await waitUntil(() => getToken() && $('.shell'), 30000)) return toast('Kiln is not ready yet. Run the command again.', 'triangle-alert');
-  const r = await post('/api/folder/open', { path: folder }).catch((err) => { toast(err.message, 'triangle-alert'); return null; });
+  const r = await post('/api/folder/open', { path: folder, ...(file ? { file } : {}) }).catch((err) => { toast(err.message, 'triangle-alert'); return null; });
   if (!r) return;
   localStorage.setItem('kiln.folder.' + r.projectId, r.path);
   openFolderProject(r.projectId);

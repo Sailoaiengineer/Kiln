@@ -36,6 +36,10 @@ export default {
       sha TEXT NOT NULL,          -- hash of the text Kiln and the disk last agreed on; the base for telling who changed what
       PRIMARY KEY (project_id, path)
     );`,
+  }, {
+    // 1: only files opened by name belong to the project, never everything in the folder (the home folder, a drive's root).
+    id: 'folder-002',
+    sql: 'ALTER TABLE folder_links ADD COLUMN single INTEGER NOT NULL DEFAULT 0;',
   }],
 
   init(ctx) {
@@ -58,7 +62,7 @@ export default {
       link.agreed.clear();
     }
     const trackedPaths = (projectId) => db.prepare('SELECT path FROM folder_files WHERE project_id = ?').all(projectId).map((r) => r.path);
-    const linkRow = (projectId) => db.prepare('SELECT project_id AS projectId, owner_id AS ownerId, path FROM folder_links WHERE project_id = ?').get(projectId);
+    const linkRow = (projectId) => db.prepare('SELECT project_id AS projectId, owner_id AS ownerId, path, single FROM folder_links WHERE project_id = ?').get(projectId);
 
     const note = (link, text) => { link.notices.push(text); link.fresh.push(text); if (link.notices.length > MAX_NOTICES) link.notices.shift(); };
     // Kiln's text for a path right now (Yjs), so each decision sees the latest edit.
@@ -153,9 +157,10 @@ export default {
       const paths = new Set(link.errors.keys());
       if (full || link.full) {
         link.full = false;
-        const { paths: scanned, more } = await scanFolder(link.root);
+        const { paths: scanned, more } = link.single ? { paths: [], more: false } : await scanFolder(link.root);
         if (more) note(link, 'Kiln loads up to 2000 files. The rest of this folder was not loaded.');
         for (const p of [...scanned, ...files.keys(), ...trackedPaths(link.projectId)]) paths.add(p);
+        if (link.single) for (const p of link.dirty) paths.add(p); // the file just opened by name
       } else {
         for (const p of link.dirty) paths.add(p);
         for (const [p, text] of files) if (link.last.get(p) !== text) paths.add(p);
@@ -208,6 +213,7 @@ export default {
       if (link.closed) return;
       if (!name) { link.full = true; schedule(link); return; }
       if (ignoredPath(name)) return;
+      if (link.single && !trackedPaths(link.projectId).includes(name)) return; // somebody else's file
       link.dirty.add(name);
       for (const p of trackedPaths(link.projectId)) if (p.startsWith(`${name}/`)) link.dirty.add(p); // a folder was removed
       schedule(link);
@@ -224,10 +230,10 @@ export default {
     // Starts watching a linked folder. The first pass is the caller's job (open or the startup pass).
     function start(row) {
       if (links.has(row.projectId)) return links.get(row.projectId);
-      const link = { projectId: row.projectId, ownerId: row.ownerId, root: row.path, last: new Map(), removed: new Set(), agreed: new Map(), errors: new Map(), rootError: null, notices: [], fresh: [], errKey: '', dirty: new Set(), full: false, timer: null, firstAt: 0, queue: Promise.resolve(), closed: false, watcher: null, unsubscribe: null };
+      const link = { projectId: row.projectId, ownerId: row.ownerId, root: row.path, single: !!row.single, last: new Map(), removed: new Set(), agreed: new Map(), errors: new Map(), rootError: null, notices: [], fresh: [], errKey: '', dirty: new Set(), full: false, timer: null, firstAt: 0, queue: Promise.resolve(), closed: false, watcher: null, unsubscribe: null };
       links.set(row.projectId, link);
       try {
-        link.watcher = watch(row.path, { recursive: true }, (_event, name) => onDisk(link, name));
+        link.watcher = watch(row.path, { recursive: !row.single }, (_event, name) => onDisk(link, name));
         link.watcher.on('error', (e) => log('warn', 'folder watch', e.message));
       } catch (e) { log('warn', 'folder watch did not start', e.message); } // a missing folder is reported by the pass, not here
       link.unsubscribe = sync().onDocUpdate(`project:${row.projectId}`, () => schedule(link));
@@ -241,25 +247,30 @@ export default {
       return link;
     }
 
-    async function open(user, absPath) {
+    // file (optional, relative to absPath): the file the person opened. In the home folder or a drive's root only that file is loaded.
+    async function open(user, absPath, file) {
       if (typeof absPath !== 'string' || !isAbsolute(absPath) || absPath.length > 4096) throw new HttpError(400, 'Choose a folder on this computer.');
       const info = await stat(absPath).catch(() => null);
       if (!info?.isDirectory()) throw new HttpError(400, 'That folder does not exist.');
       const root = await realpath(absPath);
-      if (root === parsePath(root).root) throw new HttpError(400, 'Choose a folder inside your home folder. Kiln does not open a whole drive.');
-      if (root === await realpath(homedir()).catch(() => homedir())) throw new HttpError(400, 'Choose a folder inside your home folder, not the home folder itself.');
-      let row = db.prepare('SELECT project_id AS projectId, owner_id AS ownerId, path FROM folder_links WHERE owner_id = ? AND path = ?').get(user.id, root);
+      const isHome = root === await realpath(homedir()).catch(() => homedir());
+      const single = isHome || root === parsePath(root).root;
+      if (single && (typeof file !== 'string' || !legal(file) || ignoredPath(file))) {
+        throw new HttpError(400, isHome ? 'Choose a folder inside your home folder, not the home folder itself.' : 'Choose a folder inside your home folder. Kiln does not open a whole drive.');
+      }
+      let row = db.prepare('SELECT project_id AS projectId, owner_id AS ownerId, path, single FROM folder_links WHERE owner_id = ? AND path = ?').get(user.id, root);
       if (!row) {
         const projectId = newId('p_');
         const at = Date.now();
         tx(db, () => {
-          db.prepare('INSERT INTO projects (id, name, description, icon, owner_id, created_at) VALUES (?,?,?,?,?,?)').run(projectId, folderName(root), '', 'code-xml', user.id, at);
+          db.prepare('INSERT INTO projects (id, name, description, icon, owner_id, created_at) VALUES (?,?,?,?,?,?)').run(projectId, isHome ? 'Home' : folderName(root), '', 'code-xml', user.id, at);
           db.prepare('INSERT INTO members (project_id, user_id, role, added_at) VALUES (?,?,?,?)').run(projectId, user.id, 'Owner', at);
-          db.prepare('INSERT INTO folder_links (project_id, owner_id, path, created_at) VALUES (?,?,?,?)').run(projectId, user.id, root, at);
+          db.prepare('INSERT INTO folder_links (project_id, owner_id, path, created_at, single) VALUES (?,?,?,?,?)').run(projectId, user.id, root, at, single ? 1 : 0);
         });
-        row = { projectId, ownerId: user.id, path: root };
+        row = { projectId, ownerId: user.id, path: root, single };
       }
       const link = links.get(row.projectId) ?? start(row);
+      if (single) link.dirty.add(file);
       await enqueue(link, () => runSync(link, true));
       return { projectId: row.projectId, name: db.prepare('SELECT name FROM projects WHERE id = ?').get(row.projectId).name, path: root };
     }
@@ -272,9 +283,9 @@ export default {
     };
 
     ctx.services.folder = {
-      open: async (user, absPath) => {
+      open: async (user, absPath, file) => {
         if (!enabled) throw new HttpError(403, 'Folders are only available in the desktop app on this computer.');
-        return open(user, absPath);
+        return open(user, absPath, file);
       },
       active: () => [...links.keys()], // project ids whose folder is being watched
       // For the run module: the folder a project is linked to (null when none), and what the disk holds at a path.
@@ -310,7 +321,7 @@ export default {
       binariesFor: async (projectId, textPaths) => {
         const out = { files: [], shas: new Map() };
         const row = linkRow(projectId);
-        if (!row) return out;
+        if (!row || row.single) return out;
         const { paths } = await walkFiles(row.path);
         let total = 0;
         for (const rel of paths) {
@@ -327,7 +338,7 @@ export default {
     };
 
     if (enabled) {
-      router.post('/api/folder/open', ({ body, user }) => open(user, body?.path));
+      router.post('/api/folder/open', ({ body, user }) => open(user, body?.path, body?.file));
       router.get('/api/folder/:projectId', async ({ params, user }) => {
         const row = ownLink(params.projectId, user);
         const link = await ensure(row); // the page asks when a linked project opens, so its folder is watched from then on
