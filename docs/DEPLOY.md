@@ -189,6 +189,8 @@ Kiln ships no down-migrations. To roll back, restore the backup taken before the
 
 The entry file is the file the user runs (Run button). Each language's image is in `server/modules/run/languages.js`.
 
+An unnamed file (`Untitled-N`) runs as the language picked for it, or the one guessed from its text. Kiln runs a copy named `main` with that language's extension (Java: the public class name), so the project file is not renamed. The terminal's `run` cannot tell an unnamed file's language, so it asks for a name.
+
 | Language | Image | Entry file |
 |---|---|---|
 | Python | `python:3.12-slim` | `.py`, run with `python3 -u` |
