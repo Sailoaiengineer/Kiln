@@ -92,18 +92,25 @@ describe('stageUnnamed', () => {
     assert.equal(files.has('main2.py'), false, 'the project map is not changed');
   });
 
-  test('Java takes the public class name, and other Java sources are left out', () => {
-    const files = new Map([['Untitled-1', 'public class Hello { public static void main(String[] a) {} }'], ['Other.java', 'class Other {}']]);
+  test('Java takes the public class name, and a project file with that name is left out', () => {
+    const files = new Map([['Untitled-1', 'public class Hello { public static void main(String[] a) {} }'], ['Hello.java', 'class Old {}'], ['Other.java', 'class Other {}']]);
     const s = stageUnnamed('java', 'Untitled-1', files);
     assert.equal(s.entry, 'Hello.java');
-    assert.deepEqual([...s.files.keys()], ['Hello.java']);
+    assert.deepEqual([...s.files.keys()].sort(), ['Hello.java', 'Other.java']);
+    assert.equal(s.files.get('Hello.java'), files.get('Untitled-1'));
   });
 
-  test('C leaves out other .c files, but keeps headers and other kinds', () => {
-    const files = new Map([['Untitled-1', 'int main(void){return 0;}'], ['helper.c', 'int x;'], ['util.h', ''], ['notes.txt', '']]);
+  test('C keeps a helper .c file, but leaves out a .c file with its own main, and keeps headers and other kinds', () => {
+    const files = new Map([['Untitled-1', 'int main(void){return twice(2);}'], ['helper.c', 'int twice(int x){return 2*x;}'], ['other.c', 'int main(void){return 0;}'], ['util.h', ''], ['notes.txt', '']]);
     const s = stageUnnamed('c', 'Untitled-1', files);
     assert.equal(s.entry, 'main.c');
-    assert.deepEqual([...s.files.keys()].sort(), ['main.c', 'notes.txt', 'util.h']);
+    assert.deepEqual([...s.files.keys()].sort(), ['helper.c', 'main.c', 'notes.txt', 'util.h']);
+  });
+
+  test('Go leaves out a same-folder file with its own main, and keeps a helper with no main', () => {
+    const files = new Map([['Untitled-1', 'package main\nfunc main() { greet() }'], ['helper.go', 'package main\nfunc greet() {}'], ['old.go', 'package main\nfunc main() {}']]);
+    const s = stageUnnamed('go', 'Untitled-1', files);
+    assert.deepEqual([...s.files.keys()].sort(), ['helper.go', 'main.go']);
   });
 });
 

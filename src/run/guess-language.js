@@ -22,6 +22,8 @@ const RULES = [
   ['python', /^\s*from [\w.]+ import [\w*(]/m, 6, true],
   ['python', /^\s*import (os|sys|re|json|math|random|time|numpy|pandas)\b(\s+as\s+\w+)?[ \t]*$/m, 6, true],
   ['python', /^\s*if __name__\s*==/m, 6, true],
+  ['python', /^\s*(for \w[\w, ]* in [^\n]+|while [^\n]+|if [^\n]+|elif [^\n]+):[ \t]*[^\s:{][^\n{}]*$/m, 6, true],
+  ['python', /^\s*import [A-Za-z_]\w*(\s*,\s*\w+)*[ \t]*;/m, 6, true],
   ['python', /^\s*(elif\b|else:|try:|except\b[^\n]*:|finally:|with [^\n]*:[ \t]*$|for [\w, ]+ in [^\n]*:[ \t]*$|while [^\n]*:[ \t]*$|class \w+(\([^)\n]*\))?:[ \t]*$)/m, 5, true],
   ['python', /^\s*print\([^\n]*\)[ \t]*$/m, 3, true],
   ['python', /^\s*print\([^\n]*\);[ \t]*$/m, 3],
@@ -138,7 +140,7 @@ const RULES = [
   // Java
   ['java', /\bpublic\s+static\s+void\s+main\s*\(\s*String/, 8, true],
   ['java', /^\s*package\s+[\w.]+\s*;/m, 6, true],
-  ['java', /^\s*import\s+[\w.*]+\s*;/m, 6, true],
+  ['java', /^\s*import\s+\w+(\.[\w*]+)+\s*;/m, 6, true],
   ['java', /\bSystem\.(out|err)\.print/, 6, true],
   ['java', /^\s*import java\./m, 3],
   ['java', /\bString\[\]\s+\w+/, 3],
