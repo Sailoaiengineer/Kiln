@@ -17,7 +17,7 @@ Kiln is a code editor that looks and works like VS Code. On its own it is plain:
 - **Projects and roles:** Owner, Admin, Editor and Viewer. Invite links carry a role. Viewers can read but not edit.
 - **Live co-editing:** files sync through Yjs, so everyone sees each other's cursors and edits as they type.
 - **Editor:** syntax highlighting, file types and icons for 95 languages (every language Monaco ships, plus Haskell, Zig, Nim, OCaml, Erlang, Fortran, Crystal, Groovy, Prolog, TOML and Makefile).
-- **Run code:** Python, JavaScript, TypeScript, Rust, C, C++, Go, Java, Ruby, PHP, Bash, C#, F#, Kotlin, Swift, Dart, Lua, Perl, R, Haskell, Elixir, Erlang, Julia, Zig, SQL, Clojure, Groovy, OCaml, Nim, Crystal, Fortran, PowerShell, Racket and Prolog. Press Ctrl+Enter (Cmd+Enter on Mac) or click Run. Compiler errors show up as red squiggles and in the Problems tab for every language except SQL (SQLite reports no file position). Format Document (Shift+Alt+F) works for JavaScript, TypeScript, JSON, CSS, HTML, Go, Dart, Swift, Elixir, Zig, Crystal and Nim. The language list and each entry-file rule are in [docs/DEPLOY.md](docs/DEPLOY.md#languages-and-entry-files).
+- **Run code:** Python, JavaScript, TypeScript, Rust, C, C++, Go, Java, Ruby, PHP, Bash, C#, F#, Kotlin, Swift, Dart, Lua, Perl, R, Haskell, Elixir, Erlang, Julia, Zig, SQL, Clojure, Groovy, OCaml, Nim, Crystal, Fortran, PowerShell, Racket and Prolog. Press Ctrl+Enter (Cmd+Enter on Mac) or click Run. A new file runs without a name: Kiln guesses its language or asks, and Save names it later (a website is the one case that asks for a file name). Compiler errors show up as red squiggles and in the Problems tab for every language except SQL (SQLite reports no file position). Format Document (Shift+Alt+F) works for JavaScript, TypeScript, JSON, CSS, HTML, Go, Dart, Swift, Elixir, Zig, Crystal and Nim. The language list and each entry-file rule are in [docs/DEPLOY.md](docs/DEPLOY.md#languages-and-entry-files).
 - **Terminal:** a restricted Kiln shell in dev mode, or a real shell inside the container in docker mode, with optional two-way sharing (view-only or editors can type).
 - **Live preview:** `index.html` and everything it loads, served from a sandboxed origin with interactive console input, clickable `file:line` error links, filters, device presets and Preserve log.
 - **Chat:** public and private channels (browse, join, leave, topics, member management), threads, DMs, @mentions, edits and unread badges.
@@ -100,6 +100,7 @@ Desktop app in dev: `npm run build && (cd desktop && npm install) && npm run des
 | `KILN_MAIL_FROM` | | Verified Resend sender address, required when `KILN_MAIL_TRANSPORT=resend` |
 | `KILN_OLLAMA_URL` | | Optional base URL of a local Ollama server |
 | `KILN_OLLAMA_MODELS` | | Optional comma-separated list of Ollama model names to offer |
+| `KILN_AI_KEYS` | `on` | Set `off` to keep no provider API keys: saving one is refused and saved ones are not used. Ollama still works |
 
 ## How code runs (read before deploying)
 

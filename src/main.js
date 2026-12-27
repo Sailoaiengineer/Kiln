@@ -10,10 +10,10 @@ import { api, get, post, patch, put, del, getToken, setToken } from './api.js';
 import * as rt from './realtime.js';
 import * as auth from './auth.js';
 import { openDoc, setLocalUser } from './sync/provider.js';
-import { filesMap, listTree, createFile, renameFile, deleteFile, observeFiles, checkPath } from './sync/files.js';
+import { filesMap, listTree, createFile, renameFile, deleteFile, observeFiles } from './sync/files.js';
 import { mountRunPanel } from './run/run-panel.js';
 import { guessLanguage } from './run/guess-language.js';
-import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName } from './run/unsaved.js';
+import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, nameToSave, websitePage, runnableLanguage, notRunnableText } from './run/unsaved.js';
 import { mountPreview } from './run/preview.js';
 import './shell/shell.css';
 import './shell/dialogs.css';
@@ -30,11 +30,12 @@ import { renderScmPage } from './scm/scm-page.js';
 import { searchFiles, previewOf, replaceInText, changeSpan } from './search-model.js';
 import './search-view.css';
 import { openImportDialog } from './scm/import-dialog.js';
+import { canonText, folderSaveToast, folderStatusToasts, sha256Hex } from './folder/folder-messages.js';
 import { mountHistory } from './history/panel.js';
 import { desktopSignIn, startDesktopSignIn, cancelDesktopSignIn, showSignInSetup } from './account/oauth-desktop.js';
 import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink, noteAccount, loadAccount, noticeHtml, clearNotice } from './account/email.js';
 import { takeEmailLink } from './account/email-model.js';
-import { initPalette, openPalette, quickPick, registerPaletteCommands } from './shell/palette.js';
+import { initPalette, closeQuick, openPalette, quickPick, registerPaletteCommands } from './shell/palette.js';
 import { getTheme, setTheme, THEMES } from './theme.js';
 import { PERSONAL_MSG, projectLabel, sortProjects, pickStartProject } from './solo.js';
 
@@ -177,7 +178,7 @@ const fileIcon = (n) => {
   const l = languageForPath(n);
   return icon(l.icon, 16, `fi ${l.color}`);
 };
-const tree = () => (P ? listTree(P.proj.doc) : []);
+const tree = () => (P ? listTree(P.proj.doc, isUntitled) : []); // Untitled files show under Open Editors only
 // Collapsible explorer sections (Open Editors, project files).
 const expOpen = { editors: true, tree: true };
 // Other members' open files by path, from the project's awareness states.
@@ -303,6 +304,7 @@ async function loadEditor() {
   ed.setReadOnly(!canEdit());
   ed.onCursorChange?.((p) => setCursor(p.lineNumber, p.column));
   ed.onContentChange?.(untitledTyped);
+  ed.onFormatError((msg) => toast(msg, 'triangle-alert'));
   return ed;
 }
 async function openFile(path) {
@@ -320,7 +322,20 @@ async function openFile(path) {
   runPanel?.refresh();
   if (isUntitled(path)) { applyUntitledLanguage(); serverLanguages().then(applyUntitledLanguage, () => {}); }
 }
-function closeTab(p) {
+// Closes a tab, then calls after(). An Untitled file with text asks first, like VS Code: Save, Don't Save or Cancel.
+// Cancel (or Esc) does not call after, so Close All stops there. An empty Untitled file closes with no question.
+function closeTab(p, after) {
+  if (!S.openTabs.includes(p)) return after?.();
+  const text = P && isUntitled(p) ? filesMap(P.proj.doc).get(p) : null;
+  if (!text) { dropTab(p); return after?.(); }
+  if (!canEdit()) { dropTab(p); return after?.(); } // a viewer cannot save or delete it; the text stays in the project
+  if (!text.length) { dropTab(p); deleteFile(P.proj.doc, p); return after?.(); }
+  dialog(`Do you want to save the changes you made to ${p}?`, '<p>Your changes will be lost if you don’t save them.</p>',
+    '<button class="btn primary" id="dlg-save">Save</button><button class="btn" id="dlg-dont">Don’t Save</button><button class="btn ghost" data-act="close">Cancel</button>', false, 'warning');
+  $('#dlg-save').onclick = () => { closeLayer(); saveAs(p, undefined, (to) => closeTab(to, after)); };
+  $('#dlg-dont').onclick = () => { closeLayer(); dropTab(p); deleteFile(P.proj.doc, p); after?.(); };
+}
+function dropTab(p) {
   const i = S.openTabs.indexOf(p);
   if (i < 0) return;
   S.openTabs.splice(i, 1);
@@ -329,10 +344,12 @@ function closeTab(p) {
   renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh();
   if (!S.active) showEmpty();
 }
-function closeAllTabs() {
-  for (const p of S.openTabs) ed?.closeModel(p);
-  S.openTabs = []; S.active = null;
-  renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh(); showEmpty();
+// Close All asks about each Untitled file with text in turn; Cancel on one keeps it and the rest open.
+function closeAllTabs(list = [...S.openTabs]) {
+  const p = list.shift();
+  if (p) return closeTab(p, () => closeAllTabs(list));
+  renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh();
+  if (!S.active) showEmpty();
 }
 function cycleEditor(d) {
   const n = S.openTabs.length; if (!n) return;
@@ -342,33 +359,41 @@ function cycleEditor(d) {
 // ---------- Untitled files, Save As, Open File / Folder (VS Code behaviour) ----------
 // New File makes "Untitled-N" at once, with no name prompt; Save (Ctrl+S) asks for the name, like VS Code.
 function newUntitled() {
-  if (!P) return;
-  if (!canEdit()) return toast('Viewers can’t create files', 'info');
+  closeQuick(); // a list still open belongs to the tab before
+  if (!P) return false;
+  if (!canEdit()) { toast('Viewers can’t create files', 'info'); return false; }
   const files = filesMap(P.proj.doc);
   let n = 1; while (files.has(`Untitled-${n}`)) n++;
   createFile(P.proj.doc, `Untitled-${n}`, '');
   openFile(`Untitled-${n}`);
+  return true;
 }
-// Asks for a name. An Untitled file is suggested main.<ext> for its language, or index.html for a website.
-async function saveAs(path = S.active, label = 'File name (include the extension, e.g. main.py)') {
+// Asks for a name. An Untitled file is suggested main.<ext> for its language, or index.html for a website, with the
+// name part selected. done(newName) runs after the file is renamed.
+async function saveAs(path = S.active, label = 'File name (include the extension, e.g. main.py)', done) {
   if (!P || !path) return;
   const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : '';
-  let hint = path;
+  let hint = path, ext = '';
   if (isUntitled(path)) {
     await serverLanguages().catch(() => {});
     if (!P) return;
-    hint = dir + suggestedName(untitledLanguage(path), (n) => filesMap(P.proj.doc).has(dir + n), langData);
+    ext = extensionFor(untitledLanguage(path), langData);
+    const suggested = suggestedName(untitledLanguage(path), (n) => filesMap(P.proj.doc).has(dir + n), langData);
+    hint = suggested ? dir + suggested : '';
   }
-  promptDialog('Save As', label, hint, 'Save', (to) => {
-    if (!to || to === path) return;
-    checkPath(to);
-    if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists');
-    renameFile(P.proj.doc, path, to);
-  });
+  const selEnd = hint.lastIndexOf('.') > hint.lastIndexOf('/') ? hint.lastIndexOf('.') : hint.length;
+  promptDialog('Save As', label, hint, 'Save', (typed) => {
+    const to = nameToSave(typed, ext);
+    if (to === path) return done?.(path);
+    if (filesMap(P.proj.doc).has(to)) throw new Error('A file or folder with that name already exists');
+    try { renameFile(P.proj.doc, path, to); } catch (e) { throw new Error(/File exists/.test(e.message) ? 'A file or folder with that name already exists' : e.message); }
+    done?.(to);
+  }, selEnd);
 }
 function saveFile() {
   if (!S.active) return;
   if (isUntitled(S.active)) return saveAs();
+  if (P && localStorage.getItem('kiln.folder.' + P.id)) return saveToFolder(P.id);
   toast('Saved. Kiln saves as you type.', 'info');
 }
 // ---------- Untitled tabs: the language a run uses, picked per tab (src/run/unsaved.js) ----------
@@ -397,23 +422,120 @@ async function pickUntitledLanguage(path) {
   try { await serverLanguages(); } catch (e) { toast(`Languages unavailable: ${e.message}`, 'triangle-alert'); return null; }
   const id = await new Promise((resolve) => quickPick({
     placeholder: 'Which language is this?',
-    items: [{ label: 'HTML', desc: 'a website, saved as a file', run: () => resolve('html') }, ...langData.map((l) => ({ label: l.name, desc: l.available === false ? 'not installed' : '', run: () => resolve(l.id) }))],
+    items: [{ id: 'html', name: 'HTML (website)' }, ...langData].map((l) => ({ label: l.name, desc: l.available === false ? 'not installed' : '', run: () => resolve(l.id) })),
     onClose: () => resolve(null),
   }));
   if (id) { unsavedLang.set(path, id); applyUntitledLanguage(); }
   return id;
 }
-// Every run goes through here (run panel). Named files run as they are; an Untitled tab gets its language, or stops.
+// The project's pages (.html) as [{ path, text }].
+const projectPages = () => [...filesMap(P.proj.doc).keys()].filter((p) => /\.html?$/i.test(p)).map((path) => ({ path, text: filesMap(P.proj.doc).get(path).toString() }));
+// The page Run shows for a website file (an .html, or the page that uses a .css or .js file), else null.
+const websitePageFor = (path) => (P && path ? websitePage(path, /\.(css|js)$/i.test(path) ? projectPages() : []) : null);
+// Every run goes through here (run panel). A website opens its preview. Named files run as they are; an Untitled tab gets its language, or stops.
 async function resolveRun(path) {
+  const page = websitePageFor(path);
+  if (page) { openPreview(page); return null; }
   if (!isUntitled(path)) return {};
-  const plan = unsavedRunPlan(unsavedLang.get(path), guessOf(path));
-  if (plan.action === 'run') return { language: plan.language };
-  const id = plan.action === 'save' ? 'html' : await pickUntitledLanguage(path);
-  if (id === 'html') { saveAs(path, 'A website needs a file name so its other files can find it. Use index.html, or a free name.'); return null; }
-  return id ? { language: id } : null;
+  let plan = unsavedRunPlan(unsavedLang.get(path), guessOf(path));
+  if (plan.action === 'ask') {
+    const id = await pickUntitledLanguage(path);
+    if (!id) return null;
+    plan = unsavedRunPlan(id, null);
+  }
+  if (plan.action === 'save') { saveAs(path, 'Name this website so the preview can open it. Use index.html or any free name.', (to) => { if (/\.html?$/i.test(to)) openPreview(to); }); return null; }
+  return { language: plan.language };
+}
+// A project linked to a folder on This computer: write it to the real files now, and say so only when they are written.
+async function saveToFolder(projectId) {
+  if (P?.id !== projectId || !S.active) return;
+  // The server waits for its copy of this text, so the last keystrokes are on disk before it says ok.
+  const path = S.active;
+  const sha = await sha256Hex(canonText(filesMap(P.proj.doc).get(path)?.toString() ?? ''));
+  const r = await post(`/api/folder/${projectId}/save`, { path, sha }).catch((err) => (err.status === 404
+    ? { errors: [{ message: 'This project is no longer linked to a folder.' }] }
+    : { errors: [{ message: err.message }] }));
+  if (r.errors?.length && r.errors[0].message.startsWith('This project is no longer')) localStorage.removeItem('kiln.folder.' + projectId);
+  const m = folderSaveToast(r);
+  toast(m.text, m.icon);
+}
+// Open Folder on This computer (the desktop app in local mode) opens the real folder. Elsewhere it copies files, as before.
+async function openFolder() {
+  if (!window.kilnDesktop?.chooseFolder) return pickFromPc(true);
+  let choice;
+  try { choice = await window.kilnDesktop.chooseFolder(); } catch (err) { return toast(err.message, 'triangle-alert'); }
+  if (choice === null) return pickFromPc(true); // the desktop app on a team server: copy the files, as before
+  if (!choice.path) return; // cancelled
+  const r = await post('/api/folder/open', { path: choice.path }).catch((err) => { toast(err.message, 'triangle-alert'); return null; });
+  if (!r) return;
+  localStorage.setItem('kiln.folder.' + r.projectId, r.path);
+  toast(`Opened ${r.path}`, 'folder-open');
+  openFolderProject(r.projectId);
+}
+// Opens a folder project by id (the same route as #open=<id>, which connects it and loads its files).
+function openFolderProject(projectId) { location.hash = '#open=' + projectId; }
+// ---------- Nothing to run yet: the files to pick from, or a new unnamed file (run panel onNoFile / onNotRunnable) ----------
+// Shows the code view first: a list opened on the start page would be closed when the route draws it.
+const showCode = () => new Promise((done) => {
+  if (isWork()) return done();
+  addEventListener('hashchange', () => done(), { once: true });
+  location.hash = 'code';
+});
+// The files to pick from: New file first, then (Run a File... only) a pick from this computer, then the runnable files.
+// Picking a file opens it and runs it. newIfNone: with no runnable file, make a new unnamed file instead of an empty list.
+async function chooseFileToRun(placeholder, { computer = false, newIfNone = false } = {}) {
+  if (!P || document.querySelector('#qi-input')) return; // the list is already open
+  try { await serverLanguages(); } catch (e) { return toast(`Languages unavailable: ${e.message}`, 'triangle-alert'); }
+  if (!P) return;
+  const files = [...filesMap(P.proj.doc).keys()].filter((p) => runnableLanguage(p, langData) || /\.html?$/i.test(p)).sort();
+  if (newIfNone && !files.length) return newFileReady();
+  const items = [
+    ...(canEdit() ? [{ label: 'New file', desc: 'Untitled file', run: newFileReady }] : []),
+    ...(computer && canEdit() ? [{ label: 'From this computer...', desc: 'Copy a file into this project', run: () => pickFromPc(false, () => ensureRunPanel().run()) }] : []),
+    ...files.map((p) => ({ label: p, desc: /\.html?$/i.test(p) ? 'website' : runnableLanguage(p, langData).available === false ? 'not installed' : '', run: () => { openFile(p); ensureRunPanel().run(); } })),
+  ];
+  quickPick({ placeholder, items });
+}
+// An unnamed tab, ready for typing. Nothing runs yet: there is no code.
+function newFileReady() {
+  if (newUntitled()) toast('New file ready. Type your code, then press Run.', 'info');
+}
+// Run a File...: the runnable files, or a pick from this computer.
+async function runAFile() {
+  if (!P) return;
+  await showCode();
+  if (!canEdit()) return ensureRunPanel().run(); // the run panel says that viewers cannot run code
+  chooseFileToRun('Which file to run?', { computer: true });
+}
+// Desktop: `kiln <folder|file[:line]>` (see desktop/open-path.js). Requests run one after another, so two paths at once both open.
+let openPathQueue = Promise.resolve();
+window.kilnDesktop?.onOpenPath((req) => { openPathQueue = openPathQueue.then(() => openFromCommandLine(req)).catch((err) => toast(err.message, 'triangle-alert')); });
+// Opens the folder as a project, then the file at its line once the project's files have arrived.
+async function openFromCommandLine({ folder, file, line }) {
+  if (!await waitUntil(() => getToken() && $('.shell'), 30000)) return toast('Kiln is not ready yet. Run the command again.', 'triangle-alert');
+  const r = await post('/api/folder/open', { path: folder }).catch((err) => { toast(err.message, 'triangle-alert'); return null; });
+  if (!r) return;
+  localStorage.setItem('kiln.folder.' + r.projectId, r.path);
+  openFolderProject(r.projectId);
+  if (!file) return toast(`Opened ${r.path}`, 'folder-open');
+  if (!await waitUntil(() => P?.id === r.projectId, 30000)) return toast(`Opened ${r.path}`, 'folder-open');
+  const proj = P.proj;
+  await proj.whenSynced;
+  if (P?.proj !== proj) return; // another project was opened meanwhile
+  if (!filesMap(proj.doc).has(file)) return toast(`${file} is not in this project (binary, over 1 MB, past the file limit, or in node_modules). The folder is open.`, 'info');
+  if (line) await openLocation(file, line, 1);
+  else await openFile(file);
+}
+// Polls test() every 100 ms until it is true or ms have passed. Resolves to the last result.
+async function waitUntil(test, ms) {
+  for (const end = Date.now() + ms; Date.now() < end;) {
+    if (test()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return !!test();
 }
 // Imports a copy of picked files or a whole folder from this PC into the open project (text files only, no .git or node_modules).
-function pickFromPc(folder) {
+function pickFromPc(folder, then) {
   if (!P) return;
   if (!canEdit()) return toast('Viewers can’t add files', 'info');
   const inp = document.createElement('input');
@@ -432,7 +554,7 @@ function pickFromPc(folder) {
       } catch { skipped++; }
     }
     renderTree();
-    if (firstPath) openFile(firstPath);
+    if (firstPath) { openFile(firstPath); then?.(); }
     toast(`Added ${added} file${added === 1 ? '' : 's'}${skipped ? `, skipped ${skipped} (binary, too big or already there)` : ''}`, added ? 'circle-check' : 'info');
   };
   inp.click();
@@ -467,11 +589,16 @@ function ensureRunPanel() {
     onPreview: () => openPreview(),
     me: () => ME(),
     resolveRun,
+    pageFor: websitePageFor,
+    canRun: () => canEdit(),
+    onNoFile: () => chooseFileToRun('Which file to run?', { newIfNone: true }),
+    onNotRunnable: (path) => chooseFileToRun(notRunnableText(path)),
   });
   return runPanel;
 }
 let preview = null;
-function openPreview() {
+// page: a project path to show (a website file, see websitePageFor); reloads it even when it is already shown.
+function openPreview(page = '') {
   if (!P) return;
   S.pane = 'preview';
   const run = ensureRunPanel();
@@ -479,6 +606,7 @@ function openPreview() {
   run.show('debug'); // the preview's console lives in the Debug Console tab
   if (S.model === 'off') setModel('split'); else showPane();
   if (location.hash !== '#code') location.hash = 'code';
+  if (page) preview.setPath(page);
 }
 function showPane() {
   $('#m-3d').hidden = S.pane !== '3d';
@@ -492,6 +620,7 @@ registerCommands([
   { id: 'workbench.action.terminal.new', title: 'Terminal: Create New Terminal', category: 'Terminal', keys: 'Ctrl+Shift+`', when: () => !!P, run: () => ensureRunPanel().newTerminal() },
   { id: 'workbench.actions.view.problems', title: 'View: Show Problems', category: 'View', keys: 'Ctrl+Shift+M', when: () => !!P, run: () => ensureRunPanel().show('problems') },
   { id: 'kiln.run', title: 'Run: Start Running', category: 'Run', keys: 'F5', when: () => !!P, run: () => A['run-file']() },
+  { id: 'kiln.run.pick', title: 'Run a File...', category: 'Run', when: () => !!P, run: runAFile },
   { id: 'kiln.preview.open', title: 'Kiln: Open Preview', category: 'Kiln', when: () => !!P, run: () => openPreview() },
 ]);
 
@@ -844,10 +973,11 @@ const TABS = [['profile', 'user', 'Profile'], ['members', 'users', 'Members'], [
 // Settings editor: a search box, a table of contents on the left and one row per setting.
 function renderSettings() {
   if (isPersonal() && S.settingsTab === 'members') S.settingsTab = 'profile';
+  if (auth.isLocalOnly() && S.settingsTab === 'privacy') S.settingsTab = 'profile';
   $('#v-page').innerHTML = `<div class="page-editor">
     <div class="tab-head">${icon('settings', 14)}<span>Settings</span></div>
     <div class="set-search">${icon('search', 14)}<input class="input" id="set-q" placeholder="Search settings" aria-label="Search settings"></div>
-    <div class="settings"><nav class="set-nav" aria-label="Settings sections">${TABS.filter(([k]) => !isPersonal() || k !== 'members').map(([k, , t]) => `<button class="${S.settingsTab === k ? 'on' : ''}" data-act="set-tab" data-v="${k}"${S.settingsTab === k ? ' aria-current="true"' : ''}>${t}</button>`).join('')}</nav>
+    <div class="settings"><nav class="set-nav" aria-label="Settings sections">${TABS.filter(([k]) => (!isPersonal() || k !== 'members') && (!auth.isLocalOnly() || k !== 'privacy')).map(([k, , t]) => `<button class="${S.settingsTab === k ? 'on' : ''}" data-act="set-tab" data-v="${k}"${S.settingsTab === k ? ' aria-current="true"' : ''}>${t}</button>`).join('')}</nav>
     <div class="set-main"><div class="set-in" id="set-in">${settingsBody()}</div></div></div></div>`;
   $('#set-q').addEventListener('input', applySettingsFilter);
 }
@@ -861,10 +991,10 @@ function applySettingsFilter() {
 }
 function settingsBody() {
   const t = S.settingsTab, me = ME();
-  if (t === 'profile') return `<div class="set-sec"><h2 class="title">Profile</h2><div class="profile">${av(D.me, 'xl', false)}<div><div class="title">${esc(me.name)}</div><div class="muted">${esc(me.email)}</div><div class="faint">${esc(me.title || '')}${me.role ? ` · ${esc(me.role)} in ${esc(project()?.name ?? '')}` : ''}</div></div></div></div>
+  if (t === 'profile') return `<div class="set-sec"><h2 class="title">Profile</h2><div class="profile">${av(D.me, 'xl', false)}<div><div class="title">${esc(me.name)}</div>${auth.isLocalOnly() ? '' : `<div class="muted">${esc(me.email)}</div>`}<div class="faint">${esc(me.title || '')}${me.role ? ` · ${esc(me.role)} in ${esc(project()?.name ?? '')}` : ''}</div></div></div></div>
     <form class="set-sec" data-form="profile"><h2 class="title">Account details</h2>
       ${setRow('Profile', 'Display Name', 'Shown to teammates in chat, on cursors and in the member list.', `<input class="input" name="name" value="${esc(me.name)}" maxlength="80" required>`)}
-      <div class="set-row" data-set-row><span class="set-meta"><span class="set-name" id="em-label"><b>Profile:</b> Email Address</span><span class="set-desc">Used to sign in and for account messages.</span></span><span class="set-ctl"><input class="input" value="${esc(me.email)}" readonly aria-readonly="true" aria-labelledby="em-label"><span class="email-status" id="email-status">${emailStatusHtml()}</span></span></div>
+      ${auth.isLocalOnly() ? '' : `<div class="set-row" data-set-row><span class="set-meta"><span class="set-name" id="em-label"><b>Profile:</b> Email Address</span><span class="set-desc">Used to sign in and for account messages.</span></span><span class="set-ctl"><input class="input" value="${esc(me.email)}" readonly aria-readonly="true" aria-labelledby="em-label"><span class="email-status" id="email-status">${emailStatusHtml()}</span></span></div>`}
       ${setRow('Profile', 'Title', 'Your role or job, shown under your name.', `<input class="input" name="title" value="${esc(me.title || '')}" maxlength="80">`)}
       ${setRow('Profile', 'Colour', 'Your colour for cursors and avatars.', `<input type="color" name="color" value="${esc(me.color)}" aria-label="Your colour for cursors and avatars">`)}
       <div class="save-bar"><button class="btn primary lg" type="submit">Save changes</button></div></form>`;
@@ -971,8 +1101,10 @@ function confirmDialog(title, text, okLabel, onOk, ic = 'info') {
   $('#dlg-ok').onclick = () => { closeLayer(); onOk(); };
 }
 // One-field dialog; onOk(value) may throw to show an inline error.
-function promptDialog(title, label, value, okLabel, onOk) {
+// selectEnd: the text up to this index is selected, so the user can type over the name and keep the extension.
+function promptDialog(title, label, value, okLabel, onOk, selectEnd) {
   dialog(title, `<label class="field"><span>${esc(label)}</span><input class="input mono" id="pd" value="${esc(value)}" aria-label="${esc(label)}"></label><div class="caption" id="pd-err" role="alert" style="color:#F85149"></div>`, `<button class="btn primary" id="pd-ok">${esc(okLabel)}</button><button class="btn ghost" data-act="close">Cancel</button>`);
+  if (selectEnd != null) $('#pd').setSelectionRange(0, selectEnd);
   const go = async () => { try { await onOk($('#pd').value.trim()); closeLayer(); } catch (e) { $('#pd-err').textContent = e.message; } };
   $('#pd-ok').onclick = go;
   $('#pd').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
@@ -1052,6 +1184,7 @@ async function connectProject(id) {
     if (P?.proj !== proj) return;
     const next = moves.get(S.active);
     S.openTabs = S.openTabs.map(path => moves.get(path) ?? path);
+    for (const [from, to] of moves) if (isUntitled(from)) ed?.moveModel(from, to); // saved under a name: keep its model
     if (next) openFile(next);
     const files = filesMap(proj.doc);
     for (const path of [...unsavedLang.keys()]) if (!files.has(path)) unsavedLang.delete(path); // renamed or deleted
@@ -1067,7 +1200,9 @@ async function connectProject(id) {
   if (M) M.reattach();
   if (await proj.whenSynced === false) return;
   if (gen !== connectGen) return;
-  renderTree();
+  // Unnamed files stay in the project, so they reopen as tabs: their text is never out of sight.
+  for (const path of filesMap(proj.doc).keys()) if (isUntitled(path) && !S.openTabs.includes(path)) S.openTabs.push(path);
+  renderTree(); renderTabs();
   openFirstFile();
 }
 function openFirstFile() {
@@ -1208,14 +1343,14 @@ const A = {
   'close-all': () => { closeLayer(); closeAllTabs(); },
   'new-file': () => newUntitled(),
   'file-menu': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="file-history" data-path="${esc(b.dataset.path)}">${icon('history', 15)} File history</button><button role="menuitem" data-act="file-rename" data-path="${esc(b.dataset.path)}">${icon('pencil', 15)} Rename</button><button role="menuitem" data-act="file-delete" data-path="${esc(b.dataset.path)}">${icon('trash-2', 15)} Delete</button></div>`),
-  'file-rename': (b) => { const from = b.dataset.path; closeLayer(); promptDialog('Rename file', 'New path', from, 'Rename', (to) => { if (to === from) return; checkPath(to); if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists'); renameFile(P.proj.doc, from, to); }); },
+  'file-rename': (b) => { const from = b.dataset.path; closeLayer(); promptDialog('Rename file', 'New path', from, 'Rename', (to) => { to = nameToSave(to, ''); if (to === from) return; if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists'); renameFile(P.proj.doc, from, to); }); },
   'history-open': () => { if (P) ensureHistory().open(S.active); },
   'file-history': (b) => { closeLayer(); if (P) ensureHistory().open(b.dataset.path); },
   'file-delete': (b) => { const p = b.dataset.path; closeLayer(); confirmDialog(`Are you sure you want to delete '${p.split('/').pop()}'?`, 'This action is irreversible!', 'Delete', () => { deleteFile(P.proj.doc, p); toast(`${p} deleted`); }, 'warning'); },
   file: (b) => openFile(b.dataset.path),
   goto: async (b) => { await openFile(b.dataset.path); ed?.reveal(+b.dataset.line, +b.dataset.col || 1); },
   'close-tab': (b) => closeTab(b.dataset.path),
-  'run-file': () => ensureRunPanel().run(),
+  'run-file': async () => { if (!P) return; await showCode(); ensureRunPanel().run(); },
   'set-language': () => { if (P && isUntitled(S.active)) pickUntitledLanguage(S.active); },
   'preview-open': () => openPreview(),
   'add-menu': (b) => popover(b, `<div class="menu" role="menu">${PRIMS.map(([p, ic]) => `<button data-act="prim" data-v="${p}" role="menuitem">${icon(ic, 15)} ${p[0].toUpperCase() + p.slice(1)}</button>`).join('')}</div>`),
@@ -1290,7 +1425,7 @@ const A = {
     if (!token) throw new Error('That isn’t a Kiln invite link');
     location.hash = 'invite=' + token;
   }),
-  'ws-menu': (b) => popover(b, `<div class="menu" role="menu">${sortProjects(D.projects).map((p) => `<button role="menuitem" data-act="open-project" data-id="${esc(p.id)}">${icon(p.personal ? 'user' : p.icon || 'code-xml', 15)} ${esc(projectLabel(p))}${p.id === S.project ? `<span style="margin-left:auto">${icon('check', 14)}</span>` : ''}</button>`).join('')}<hr><button role="menuitem" data-act="new-project">${icon('plus', 15)} New Project...</button><button role="menuitem" data-act="go" data-v="hub">${icon('layout-grid', 15)} All projects</button><button role="menuitem" data-act="sign-out">${icon('log-out', 15)} Sign out</button></div>`),
+  'ws-menu': (b) => popover(b, `<div class="menu" role="menu">${sortProjects(D.projects).map((p) => `<button role="menuitem" data-act="open-project" data-id="${esc(p.id)}">${icon(p.personal ? 'user' : p.icon || 'code-xml', 15)} ${esc(projectLabel(p))}${p.id === S.project ? `<span style="margin-left:auto">${icon('check', 14)}</span>` : ''}</button>`).join('')}<hr><button role="menuitem" data-act="new-project">${icon('plus', 15)} New Project...</button><button role="menuitem" data-act="go" data-v="hub">${icon('layout-grid', 15)} All projects</button>${auth.isLocalOnly() ? '' : `<button role="menuitem" data-act="sign-out">${icon('log-out', 15)} Sign out</button>`}</div>`),
   go: (b) => { closeLayer(); location.hash = b.dataset.v; },
   toast: (b) => toast(b.dataset.msg, 'info'),
   close: () => closeLayer(),
@@ -1313,7 +1448,7 @@ function signOutLocal() {
 registerCommands([
   { id: 'workbench.action.files.newFile', title: 'New Untitled File', category: 'File', keys: 'Ctrl+Alt+N', when: () => !!P, run: newUntitled },
   { id: 'workbench.action.files.openFile', title: 'Open File...', category: 'File', when: () => !!P, run: () => pickFromPc(false) },
-  { id: 'workbench.action.files.openFolder', title: 'Open Folder...', category: 'File', when: () => !!P, run: () => pickFromPc(true) },
+  { id: 'workbench.action.files.openFolder', title: 'Open Folder...', category: 'File', when: () => !!P || !!window.kilnDesktop, run: openFolder },
   { id: 'workbench.action.files.save', title: 'Save', category: 'File', keys: 'Ctrl+S', when: () => !!P, run: saveFile },
   { id: 'workbench.action.files.saveAs', title: 'Save As...', category: 'File', keys: 'Ctrl+Shift+S', when: () => !!P && !!S.active, run: () => saveAs() },
   { id: 'workbench.action.closeActiveEditor', title: 'Close Editor', category: 'View', keys: 'Ctrl+W', when: () => !!S.active, run: () => closeTab(S.active) },
@@ -1340,8 +1475,9 @@ document.addEventListener('click', (e) => {
 });
 // Capture phase: Monaco handles Ctrl+Enter itself (insert line below) and stops propagation.
 document.addEventListener('keydown', (e) => {
-  // Chat (.ch-cmp) and AI (.composer) composers send on Enter, so Ctrl+Enter stays theirs.
-  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && isWork() && P && !e.target.closest?.('.composer, .ch-cmp')) { e.preventDefault(); e.stopPropagation(); ensureRunPanel().run(); }
+  // Chat (.ch-cmp) and AI (.composer) composers send on Enter, so Ctrl+Enter stays theirs. Off the code view it runs
+  // only when no field has focus, so typing elsewhere is not hijacked.
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && P && !e.target.closest?.('.composer, .ch-cmp') && (isWork() || !e.target.closest?.('input, textarea, select, [contenteditable]'))) { e.preventDefault(); e.stopPropagation(); A['run-file'](); }
 }, true);
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('#layer')?.innerHTML) { closeLayer(); return; }
@@ -1433,6 +1569,7 @@ document.addEventListener('drop', (e) => { const v = e.dataTransfer.getData('tex
 // ---------- Realtime pushes ----------
 rt.on('presence.update', (m) => { if (m.projectId !== S.project) return; S.online = m.online; for (const u of Object.values(U)) u.online = m.online.includes(u.id); renderOnline(); });
 rt.on('notification', (n) => { S.notifs.unshift(n); renderNotifs(); toast(n.text, n.icon || 'bell'); });
+rt.on('folder.status', (m) => { if (m.projectId === P?.id) for (const t of folderStatusToasts(m)) toast(t.text, t.icon); });
 rt.on('project.member', async (m) => {
   if (m.projectId !== S.project) return;
   if (m.userId === D.me && !m.role) { if (S.leaving !== m.projectId) toast('You were removed from this project', 'triangle-alert'); return afterProjectGone(); }
@@ -1452,7 +1589,7 @@ registerCommands([
   { id: 'notifications.toggleList', title: 'Toggle Notifications', category: 'Notifications', run: () => toggleNotifs() },
   { id: 'notifications.toggleDoNotDisturbMode', title: 'Toggle Do Not Disturb Mode', category: 'Notifications', run: () => A['notif-dnd']() },
   { id: 'notifications.clearAll', title: 'Clear All Notifications', category: 'Notifications', run: () => A['notif-clear']() },
-  { id: 'kiln.signOut', title: 'Sign Out', category: 'Kiln', run: () => A['sign-out']() },
+  { id: 'kiln.signOut', title: 'Sign Out', category: 'Kiln', when: () => !auth.isLocalOnly(), run: () => A['sign-out']() },
   { id: 'kiln.github.import', title: 'Import from GitHub...', category: 'Kiln', run: () => A['gh-import']() },
 ]);
 setTheme(getTheme());
@@ -1470,6 +1607,7 @@ async function ensurePersonal() {
 async function boot() {
   const frag = auth.consumeAuthFragment?.();
   if (frag?.error) toast(frag.error === 'email_in_use' ? 'An account with this email already exists. Sign in with your password.' : `Sign-in failed (${frag.error})`, 'triangle-alert');
+  await auth.ensureLocalSession(); // desktop app on This computer: opens as its one local account, no sign-in
   if (!getToken()) return route();
   try {
     rt.connect();
@@ -1480,6 +1618,7 @@ async function boot() {
       try { const r = await post(`/api/invites/${encodeURIComponent(invite)}/accept`); target = r.projectId ?? target; toast('You joined the project'); }
       catch (e) { toast(`Invite: ${e.message}`, 'triangle-alert'); }
     }
+    await auth.me(); // sets local mode before the shell is built
     await loadBootstrap(null);
     const personal = await ensurePersonal(); // every user has one, so the switcher always lists it
     target = pickStartProject(D.projects, target) ?? personal;
@@ -1487,7 +1626,7 @@ async function boot() {
     if (target) await connectProject(target);
     renderNotifs(); renderOnline();
     // Welcome opens at start while "Show welcome page on startup" is on (the default, as in VS Code); otherwise straight to the editor.
-    if (location.hash === '#signin' || !location.hash) location.hash = target && !showOnStartup() ? 'code' : 'hub';
+    if (location.hash === '#signin' || !location.hash) location.hash = target && (auth.isLocalOnly() || !showOnStartup()) ? 'code' : 'hub';
     route();
     openFirstFile(); // connectProject skipped it while the start page was still showing
     loadAccount(); // fills the verification banner once the shell exists
@@ -1516,7 +1655,7 @@ function registerShellCommands() {
     { id: 'workbench.view.explorer', title: 'Show Explorer', category: 'View', keys: 'Ctrl+Shift+E', when: () => !!P, run: () => showView('code') },
     { id: 'workbench.view.search', title: 'Show Search', category: 'View', keys: 'Ctrl+Shift+F', when: () => !!P, run: () => showView('search') },
     { id: 'workbench.view.scm', title: 'Show Source Control', category: 'View', keys: 'Ctrl+Shift+G', when: () => !!P, run: () => showView('scm') },
-    { id: 'kiln.signOut', title: 'Sign Out', category: 'File', run: () => A['sign-out']() },
+    { id: 'kiln.signOut', title: 'Sign Out', category: 'File', when: () => !auth.isLocalOnly(), run: () => A['sign-out']() },
     { id: 'kiln.help.shortcuts', title: 'Keyboard Shortcuts', category: 'Help', run: showShortcuts },
     { id: 'kiln.help.about', title: 'About Kiln', category: 'Help', run: showAbout },
   ]);

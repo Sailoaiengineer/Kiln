@@ -242,3 +242,22 @@ test('config: member cap, trustProxy and rate limits read from env with safe def
     for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
   }
 });
+
+test('config: KILN_AI_KEYS is on by default, off turns provider keys off, any other value stops the boot', () => {
+  const saved = process.env.KILN_AI_KEYS;
+  const load = () => loadConfig({ dataDir: mkdtempSync(join(tmpdir(), 'kiln-cfg-')) });
+  try {
+    delete process.env.KILN_AI_KEYS;
+    assert.equal(load().aiKeys, true);
+    process.env.KILN_AI_KEYS = 'on';
+    assert.equal(load().aiKeys, true);
+    process.env.KILN_AI_KEYS = 'off';
+    assert.equal(load().aiKeys, false);
+    for (const bad of ['OFF', 'no', '0']) {
+      process.env.KILN_AI_KEYS = bad;
+      assert.throws(() => load(), /KILN_AI_KEYS must be on or off/, bad);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.KILN_AI_KEYS; else process.env.KILN_AI_KEYS = saved;
+  }
+});

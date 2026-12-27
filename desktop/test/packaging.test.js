@@ -35,3 +35,12 @@ test('the server resource also excludes data/, databases and screenshots', () =>
   assert.ok(excludes(server.filter, DB_FILE), 'server does not exclude *.db');
   assert.ok(excludes(server.filter, SCREENSHOTS), 'server does not exclude screenshots');
 });
+
+// The Linux launcher takes the files a file manager passes (%F), and claims the text and folder types Kiln opens.
+test('linux launcher takes %F and claims text, folder and code types', () => {
+  assert.deepEqual(build.linux.executableArgs, ['%F']);
+  assert.equal(build.linux.desktop, undefined, 'desktop.entry.Exec is refused by electron-builder; use executableArgs');
+  for (const t of ['text/plain', 'inode/directory', 'text/javascript', 'text/x-python']) {
+    assert.ok(build.linux.mimeTypes.includes(t), `linux.mimeTypes lacks ${t}`);
+  }
+});

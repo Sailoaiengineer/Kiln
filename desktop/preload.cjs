@@ -8,6 +8,8 @@ const ROUTE_PATTERNS = [
   /^#open=p_[A-Za-z0-9_-]{12}$/,
 ];
 const isRoute = (route) => typeof route === 'string' && ROUTE_PATTERNS.some((re) => re.test(route));
+// What main.js sends for `kiln <folder|file[:line]>`: the folder (absolute), the file relative to it with forward slashes (or null), and a line number or null.
+const isOpenRequest = (req) => !!req && typeof req.folder === 'string' && req.folder.length > 0 && (req.file === null || typeof req.file === 'string') && (req.line === null || (Number.isInteger(req.line) && req.line > 0));
 
 contextBridge.exposeInMainWorld('kilnDesktop', {
   isDesktop: true,
@@ -15,7 +17,11 @@ contextBridge.exposeInMainWorld('kilnDesktop', {
   version: () => ipcRenderer.invoke('kiln:version'),
   // Google and GitHub sign-in when the app runs Kiln on this computer. signInStatus() is null otherwise.
   signInStatus: () => ipcRenderer.invoke('kiln:signin:status'),
+  // Local mode only: a fresh one-time secret for this window to trade for its session. null otherwise.
+  localSecret: () => ipcRenderer.invoke('kiln:local:secret'),
   saveSignIn: (provider, clientId, clientSecret) => ipcRenderer.invoke('kiln:signin:save', String(provider), String(clientId), String(clientSecret)),
+  // { path } for the folder the person picked (path null when cancelled); null when this is not Kiln on This computer.
+  chooseFolder: () => ipcRenderer.invoke('kiln:folder:choose'),
   openSignIn: (provider, handoff) => ipcRenderer.invoke('kiln:signin:open', String(provider), String(handoff)),
   openServerPicker: () => {
     ipcRenderer.send('kiln:open-picker');
@@ -27,5 +33,14 @@ contextBridge.exposeInMainWorld('kilnDesktop', {
     };
     ipcRenderer.on('kiln:deeplink', listener);
     return () => ipcRenderer.removeListener('kiln:deeplink', listener);
+  },
+  // Files and folders named on the command line: { folder, file, line }. file is relative to folder, or null for a folder.
+  onOpenPath(fn) {
+    if (typeof fn !== 'function') throw new TypeError('onOpenPath expects a function');
+    const listener = (_event, req) => {
+      if (isOpenRequest(req)) fn(req);
+    };
+    ipcRenderer.on('kiln:open-path', listener);
+    return () => ipcRenderer.removeListener('kiln:open-path', listener);
   },
 });

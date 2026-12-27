@@ -126,11 +126,13 @@ export function openQuickInput({ value = '', rowsFor, onClose }) {
     else if (e.key === 'PageDown') { e.preventDefault(); setActive(open.active + 10); }
     else if (e.key === 'PageUp') { e.preventDefault(); setActive(open.active - 10); }
     else if (e.key === 'Enter') { e.preventDefault(); runActive(); }
+    // Esc goes through here, not the layer's own Esc, so focus goes back to where the user was (the editor).
     else if (e.key === 'Escape') { e.preventDefault(); closeQuick(); }
   });
   list.addEventListener('mousemove', (e) => { const r = e.target.closest('.qi-row'); if (r && +r.dataset.i !== open.active) setActive(+r.dataset.i); });
   list.addEventListener('click', (e) => { const r = e.target.closest('.qi-row'); if (r) { setActive(+r.dataset.i); runActive(); } });
-  document.querySelector('#qi-scrim').addEventListener('mousedown', closeQuick);
+  // preventDefault keeps the browser from moving focus to the body after closeQuick restores it.
+  document.querySelector('#qi-scrim').addEventListener('mousedown', (e) => { e.preventDefault(); closeQuick(); });
 }
 
 // Go to File, or commands when value starts with '>'.

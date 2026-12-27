@@ -23,6 +23,8 @@ const SIGNUP_IP = { windowMs: 60 * MINUTE, max: 5, key: 'ip' };
 // Failed attempts per account. Only failures count; a successful login clears the email's count.
 const EMAIL_FAILURES = { windowMs: 15 * MINUTE, max: 10 };
 const PASSWORD_FAILURES = { windowMs: 15 * MINUTE, max: 5 };
+// Desktop app on this computer (config.localSignIn): the one local account, made on first use when the database is empty.
+const LOCAL_EMAIL = 'local@kiln.local';
 
 export async function hashPassword(password) {
   const salt = randomBytes(16);
@@ -81,17 +83,25 @@ export default {
     const { db, router, config } = ctx;
     const emailFailures = createLimiter(EMAIL_FAILURES);
     const passwordFailures = createLimiter(PASSWORD_FAILURES);
+    // sha256 (hex) of the one-time secret the desktop app may trade for a session, or null. Set by desktop/server-host.js.
+    let localClaim = null;
     // Handlers call through this object, so a test can wrap verifyPassword and see every check.
     const services = {
       hashPassword, verifyPassword,
+      setLocalClaim: (hash) => { localClaim = hash; },
       close: () => { emailFailures.close(); passwordFailures.close(); mailFlows.close(); },
     };
     ctx.services.auth = services;
 
+    const userCount = () => db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+    // Local mode: the desktop app's own server with at most one account. With two or more, the normal sign-in screen stays.
+    const localOnly = () => Boolean(config.localSignIn) && userCount() <= 1;
+
     // The signed-in user as the client sees it. /me and /verify answer with this same shape.
     const meOf = (id) => {
       const r = db.prepare('SELECT id, email, name, title, color, password_hash, email_verified FROM users WHERE id = ?').get(id);
-      return { id: r.id, email: r.email, name: r.name, title: r.title, color: r.color, hasPassword: !!r.password_hash, emailVerified: !!r.email_verified };
+      const local = localOnly();
+      return { id: r.id, email: r.email, name: r.name, title: r.title, color: r.color, hasPassword: !!r.password_hash, emailVerified: !!r.email_verified || local, local };
     };
     const mailFlows = mountEmail(ctx, { hashPassword, meOf });
 
@@ -141,6 +151,27 @@ export default {
       if (!ok) { emailFailures.take(email); throw new HttpError(401, INVALID); }
       emailFailures.reset(email);
       return { token: createSession(db, row.id), user: publicUser(row) };
+    }, { public: true, limit: LOGIN_IP });
+
+    // The desktop app window trades its one-time secret for a session. A wrong secret does not use up the right one.
+    // With two or more accounts the claim is refused (409), so the sign-in screen shows.
+    router.post('/api/auth/local', ({ body }) => {
+      if (!config.localSignIn) throw new HttpError(404, 'Not found');
+      const secret = typeof body.secret === 'string' && body.secret.length <= 200 ? body.secret : '';
+      const ok = localClaim && secret && timingSafeEqual(Buffer.from(sha256(secret), 'hex'), Buffer.from(localClaim, 'hex'));
+      if (!ok) throw new HttpError(401, 'Sign-in secret is wrong or was already used');
+      localClaim = null;
+      const n = userCount();
+      if (n > 1) throw new HttpError(409, 'This computer has more than one account. Sign in with your email.');
+      let id = n === 1 ? db.prepare('SELECT id FROM users').get().id : null;
+      if (!id) {
+        id = tx(db, () => {
+          const u = insertUser({ email: LOCAL_EMAIL, name: 'Me', passwordHash: null });
+          db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(u.id);
+          return u.id;
+        });
+      }
+      return { token: createSession(db, id), user: meOf(id) };
     }, { public: true, limit: LOGIN_IP });
 
     router.post('/api/auth/logout', ({ req }) => {

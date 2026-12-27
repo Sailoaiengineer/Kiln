@@ -14,6 +14,20 @@ export function unsavedRunPlan(remembered, guess) {
   return { action: 'ask' };
 }
 
+// The page Run opens for a website file: the .html file itself, or the first page whose text names this .css or .js file.
+// htmlFiles: [{ path, text }] for the project's pages. Null for any other file, so it runs as code.
+export function websitePage(path, htmlFiles) {
+  if (/\.html?$/i.test(path)) return path;
+  if (!/\.(css|js)$/i.test(path)) return null;
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  // shortcut: compares file names, not folders; resolve the links when two folders hold files of the same name.
+  const links = (text) => [...text.matchAll(/\b(?:src|href)\s*=\s*["']?([^"'\s>?#]+)/gi)].map((m) => m[1].slice(m[1].lastIndexOf('/') + 1));
+  return htmlFiles.find((f) => links(f.text).includes(name))?.path ?? null;
+}
+
+// Program output that says a page-only name is missing: the code belongs in a website.
+export const namesPage = (text) => /\b(document|window) is not defined/.test(text);
+
 // The language an Untitled tab shows and colours as: the one picked for it, else a sure guess, else null.
 export const effectiveLanguage = (remembered, guess) => remembered || (guess?.sure ? guess.id : null) || null;
 
@@ -27,6 +41,19 @@ export function extensionFor(id, serverList) {
 // Monaco language id for a file extension, the same mapping the editor uses for named files.
 export const monacoIdFor = (ext) => languageForPath('x' + ext).id;
 
+// The file name Save As gets. A name with no extension gets ext (the language's). Throws a plain message when it cannot be used.
+export function nameToSave(typed, ext) {
+  const name = String(typed ?? '').trim();
+  const base = name.slice(name.lastIndexOf('/') + 1);
+  if (!base) throw new Error('Type a file name');
+  const full = ext && !base.includes('.') ? name + ext : name;
+  if (/[\\\0]/.test(full) || full.length > 256 || full.split('/').some((s) => s === '' || s === '.' || s === '..')) {
+    throw new Error('That name is not allowed. Do not use \\ or empty, "." or ".." parts.');
+  }
+  if (isUntitled(full)) throw new Error('Choose a name other than Untitled-N');
+  return full;
+}
+
 // main.<ext> for code, index.html for a website, with a number when taken. taken(name) says if a name is used in the folder.
 export function suggestedName(id, taken, serverList) {
   const ext = extensionFor(id, serverList);
@@ -36,4 +63,16 @@ export function suggestedName(id, taken, serverList) {
     const name = (n === 1 ? base : `${base}-${n}`) + ext;
     if (!taken(name)) return name;
   }
+}
+
+// The language the server runs a file as, by its name's extension (the list from /api/run/languages), or null.
+export function runnableLanguage(path, serverList) {
+  const ext = /\.([^./]+)$/.exec(path ?? '')?.[1]?.toLowerCase();
+  return ext ? serverList?.find((l) => (l.extensions ?? []).some((e) => e.slice(1).toLowerCase() === ext)) ?? null : null;
+}
+
+// What the list says when the open file cannot run. A web page is shown in Preview, not run.
+export function notRunnableText(path) {
+  const name = path.split('/').pop();
+  return /\.html?$/i.test(name) ? `${name} is a web page. Use Preview to see it, or pick a file to run.` : `${name} can’t run. Pick a file to run.`;
 }

@@ -1,0 +1,323 @@
+// Module: folder. Opens a real folder on this computer as a project. Its text files load into the project's Yjs document,
+// edits are written back to the real files, and changes made by other programs show up in Kiln.
+// Only the desktop app in local mode turns it on (config.folderLocal). Disk rules are in files.js.
+import { watch } from 'node:fs';
+import { realpath, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { basename, isAbsolute, parse as parsePath } from 'node:path';
+import { HttpError } from '../../lib/http.js';
+import { requireRole, newId } from '../../lib/access.js';
+import { tx } from '../../lib/db.js';
+import { projectFiles } from '../../lib/project-files.js';
+import { canon, copyNameFor, ignoredPath, isUntitled, readDisk, removeText, rootState, scanFolder, sha, writeText } from './files.js';
+
+const DEBOUNCE_MS = 500;
+const MAX_WAIT_MS = 5000; // under constant typing, at most one write-back per 5 s
+const MAX_NOTICES = 20;
+
+const folderName = (root) => basename(root).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 60) || 'Folder';
+
+const closers = new WeakMap(); // ctx -> teardown, so several apps (tests) can run in one process
+
+export default {
+  name: 'folder',
+  migrations: [{
+    id: 'folder-001',
+    sql: `CREATE TABLE folder_links (
+      project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+      owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      path TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE folder_files (
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      path TEXT NOT NULL,
+      sha TEXT NOT NULL,          -- hash of the text Kiln and the disk last agreed on; the base for telling who changed what
+      PRIMARY KEY (project_id, path)
+    );`,
+  }],
+
+  init(ctx) {
+    const { db, log, router } = ctx;
+    const enabled = ctx.config.folderLocal === true;
+    const links = new Map(); // projectId -> live link: watcher, queue, errors
+
+    const sync = () => ctx.services.sync;
+    // Hashes agreed during a pass wait in link.agreed until Kiln's own copy is stored (keepAgreed). Stored the other way round, a
+    // crash in between would leave old text in Kiln beside a new hash, and the next start would write the old text over the file.
+    const baseOf = (link, path) => (link.agreed.has(path) ? link.agreed.get(path)
+      : db.prepare('SELECT sha FROM folder_files WHERE project_id = ? AND path = ?').get(link.projectId, path)?.sha) ?? undefined;
+    const setBase = (link, path, value) => link.agreed.set(path, value);
+    function keepAgreed(link) {
+      if (!link.agreed.size) return;
+      if (!sync().saveNow(`project:${link.projectId}`)) return; // logged by sync; the next pass tries again
+      const put = db.prepare('INSERT OR REPLACE INTO folder_files (project_id, path, sha) VALUES (?,?,?)');
+      const drop = db.prepare('DELETE FROM folder_files WHERE project_id = ? AND path = ?');
+      tx(db, () => { for (const [path, value] of link.agreed) value == null ? drop.run(link.projectId, path) : put.run(link.projectId, path, value); });
+      link.agreed.clear();
+    }
+    const trackedPaths = (projectId) => db.prepare('SELECT path FROM folder_files WHERE project_id = ?').all(projectId).map((r) => r.path);
+    const linkRow = (projectId) => db.prepare('SELECT project_id AS projectId, owner_id AS ownerId, path FROM folder_links WHERE project_id = ?').get(projectId);
+
+    const note = (link, text) => { link.notices.push(text); link.fresh.push(text); if (link.notices.length > MAX_NOTICES) link.notices.shift(); };
+    // Kiln's text for a path right now (Yjs), so each decision sees the latest edit.
+    const docText = async (link, path) => {
+      const t = projectFiles(await sync().getDoc(`project:${link.projectId}`)).get(path);
+      return t === undefined ? undefined : canon(t.toString());
+    };
+    // link.last is updated by our own doc writes, so the next pass sees only edits made by Kiln's users.
+    async function setDoc(link, path, text) {
+      await sync().writeFile(link.projectId, path, text);
+      link.last.set(path, text);
+    }
+    async function dropDoc(link, path) {
+      await sync().deleteFile(link.projectId, path);
+      link.last.delete(path);
+    }
+    async function keepCopy(link, path, text) {
+      const copy = await copyNameFor(link.root, path);
+      await writeText(link.root, copy, text, null);
+      await setDoc(link, copy, text);
+      setBase(link, copy, sha(text));
+      note(link, `${path} changed in Kiln and on disk. Kiln's version is saved as ${copy}.`);
+    }
+
+    // One path, decided from three things: Kiln's text (K), the hash both last agreed on (B), and the disk now (D).
+    // Nothing is written or deleted unless Kiln and the disk agreed on that file before, and nothing is overwritten.
+    // A real file is deleted only when this process saw Kiln remove the path (link.removed). After a restart, or when the
+    // document is empty, a file the hashes know is loaded from disk instead.
+    async function reconcile(link, path) {
+      const { projectId, root } = link;
+      if (isUntitled(path)) { link.removed.delete(path); return; } // unnamed tabs are never written, loaded or deleted
+      const K = await docText(link, path);
+      if (K !== undefined) link.removed.delete(path);
+      const B = baseOf(link, path);
+      const seenRemoved = link.removed.has(path);
+      const disk = await readDisk(root, path);
+      if (disk?.skip) { // binary, huge or linked: Kiln never loads it, never overwrites it, never deletes it
+        const kilnChanged = K !== undefined && sha(K) !== B;
+        if (kilnChanged && disk.skip === 'symlink') throw new Error('A folder or file on the way is a link, so it was not saved.');
+        if (kilnChanged) await keepCopy(link, path, K);
+        if (K !== undefined) await dropDoc(link, path);
+        setBase(link, path, null);
+        link.removed.delete(path);
+        return;
+      }
+      if (disk === null) { // nothing on disk
+        link.removed.delete(path);
+        if (K === undefined) { setBase(link, path, null); return; }
+        if (B !== undefined && sha(K) === B) { await dropDoc(link, path); setBase(link, path, null); return; } // removed outside
+        await writeText(root, path, K, null); // new in Kiln, or edited in Kiln after the file went away
+        setBase(link, path, sha(K));
+        return;
+      }
+      const dsha = sha(disk.text);
+      if (K === undefined) {
+        if (seenRemoved && B !== undefined && dsha === B) { // Kiln removed it in this process, and the disk still has what Kiln last saw
+          await removeText(root, path); // false inside .git or node_modules: the file stays
+          setBase(link, path, null);
+          link.removed.delete(path);
+          return;
+        }
+        link.removed.delete(path);
+        await setDoc(link, path, disk.text); // not seen going in this process, or changed on disk: the file is real, load it
+        setBase(link, path, dsha);
+        return;
+      }
+      const ksha = sha(K);
+      if (ksha === dsha) { setBase(link, path, dsha); return; }
+      if (B !== undefined && dsha === B) { await writeText(root, path, K, disk); setBase(link, path, ksha); return; } // Kiln edited
+      if (B !== undefined && ksha === B) { await setDoc(link, path, disk.text); setBase(link, path, dsha); return; } // disk edited
+      await keepCopy(link, path, K); // both changed, or Kiln has text the disk already had: keep both
+      await setDoc(link, path, disk.text);
+      setBase(link, path, dsha);
+    }
+
+    // The root is missing, or empty while files were agreed before (an unplugged drive): nothing is reconciled then,
+    // so no file is dropped from Kiln or made again on disk. Returns the message to show, or null.
+    async function rootProblem(link) {
+      const state = await rootState(link.root);
+      if (state === 'missing') return 'The folder is missing, so nothing was saved. Kiln keeps its files. Put the folder back to continue.';
+      if (state === 'empty' && trackedPaths(link.projectId).length) return 'The folder looks empty, so nothing was saved or removed. Kiln keeps its files. Put the files back in the folder.';
+      return null;
+    }
+
+    // One pass: reconcile what changed in Kiln, on disk, or failed last time (or everything when full).
+    // Errors are kept per path until a later pass succeeds, so Save can say what is still not on disk.
+    async function runSync(link, full = false) {
+      if (link.closed) return finish(link, [{ path: '', message: 'Kiln stopped watching this folder.' }]);
+      link.rootError = await rootProblem(link);
+      if (link.rootError) return finish(link, [{ path: '', message: link.rootError }]);
+      const files = await sync().getProjectFiles(link.projectId);
+      const paths = new Set(link.errors.keys());
+      if (full || link.full) {
+        link.full = false;
+        const { paths: scanned, more } = await scanFolder(link.root);
+        if (more) note(link, 'Kiln loads up to 2000 files. The rest of this folder was not loaded.');
+        for (const p of [...scanned, ...files.keys(), ...trackedPaths(link.projectId)]) paths.add(p);
+      } else {
+        for (const p of link.dirty) paths.add(p);
+        for (const [p, text] of files) if (link.last.get(p) !== text) paths.add(p);
+        for (const p of link.last.keys()) if (!files.has(p)) { paths.add(p); link.removed.add(p); } // removed in Kiln, in this process
+      }
+      link.dirty.clear();
+      link.last = files; // edits made while this pass runs differ from it, so the next pass sees them
+      for (const p of paths) {
+        try { await reconcile(link, p); link.errors.delete(p); }
+        catch (e) { link.errors.set(p, e.message); log('warn', 'folder', p, e.message); }
+      }
+      if (!link.closed) keepAgreed(link);
+      return finish(link, [...link.errors].map(([path, message]) => ({ path, message })));
+    }
+
+    // The page hears about new copies and about errors that changed, so a failed write is never silent.
+    function finish(link, errors) {
+      const key = errors.map((e) => `${e.path}\n${e.message}`).join('\n');
+      const notices = link.fresh.splice(0);
+      if (notices.length || key !== link.errKey) {
+        link.errKey = key;
+        ctx.hub.toUser(link.ownerId, { t: 'folder.status', projectId: link.projectId, errors, notices });
+      }
+      return { ok: errors.length === 0, errors };
+    }
+    const errorsOf = (link) => (link.rootError ? [{ path: '', message: link.rootError }] : [...link.errors].map(([path, message]) => ({ path, message })));
+
+    // Save waits up to 2 s for the document to hold the text the page sent: its last keystrokes may still be on the way.
+    async function waitForText(link, path, want, ms = 2000) {
+      const t0 = Date.now();
+      for (;;) {
+        const text = await docText(link, path);
+        if (text !== undefined && sha(text) === want) return true;
+        if (Date.now() - t0 >= ms) return false;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    }
+
+    const enqueue = (link, fn) => { const run = link.queue.then(fn); link.queue = run.catch(() => {}); return run; };
+    const flush = (link) => { link.timer = null; link.firstAt = 0; return enqueue(link, () => runSync(link)).catch((e) => log('error', e)); };
+    function schedule(link) {
+      if (link.closed) return;
+      const now = Date.now();
+      link.firstAt ||= now;
+      clearTimeout(link.timer);
+      link.timer = setTimeout(() => flush(link), Math.max(0, Math.min(DEBOUNCE_MS, link.firstAt + MAX_WAIT_MS - now)));
+    }
+    // A change by another program. Names are relative to root; a dropped name means "look at everything".
+    function onDisk(link, name) {
+      if (link.closed) return;
+      if (!name) { link.full = true; schedule(link); return; }
+      if (ignoredPath(name)) return;
+      link.dirty.add(name);
+      for (const p of trackedPaths(link.projectId)) if (p.startsWith(`${name}/`)) link.dirty.add(p); // a folder was removed
+      schedule(link);
+    }
+
+    function stopLink(link) {
+      link.closed = true;
+      clearTimeout(link.timer);
+      link.watcher?.close();
+      link.unsubscribe?.();
+      links.delete(link.projectId);
+    }
+
+    // Starts watching a linked folder. The first pass is the caller's job (open or the startup pass).
+    function start(row) {
+      if (links.has(row.projectId)) return links.get(row.projectId);
+      const link = { projectId: row.projectId, ownerId: row.ownerId, root: row.path, last: new Map(), removed: new Set(), agreed: new Map(), errors: new Map(), rootError: null, notices: [], fresh: [], errKey: '', dirty: new Set(), full: false, timer: null, firstAt: 0, queue: Promise.resolve(), closed: false, watcher: null, unsubscribe: null };
+      links.set(row.projectId, link);
+      try {
+        link.watcher = watch(row.path, { recursive: true }, (_event, name) => onDisk(link, name));
+        link.watcher.on('error', (e) => log('warn', 'folder watch', e.message));
+      } catch (e) { log('warn', 'folder watch did not start', e.message); } // a missing folder is reported by the pass, not here
+      link.unsubscribe = sync().onDocUpdate(`project:${row.projectId}`, () => schedule(link));
+      return link;
+    }
+    // Starts the link and reconciles all of it, once. Returns the link.
+    async function ensure(row) {
+      const fresh = !links.has(row.projectId);
+      const link = start(row);
+      if (fresh) await enqueue(link, () => runSync(link, true));
+      return link;
+    }
+
+    async function open(user, absPath) {
+      if (typeof absPath !== 'string' || !isAbsolute(absPath) || absPath.length > 4096) throw new HttpError(400, 'Choose a folder on this computer.');
+      const info = await stat(absPath).catch(() => null);
+      if (!info?.isDirectory()) throw new HttpError(400, 'That folder does not exist.');
+      const root = await realpath(absPath);
+      if (root === parsePath(root).root) throw new HttpError(400, 'Choose a folder inside your home folder. Kiln does not open a whole drive.');
+      if (root === await realpath(homedir()).catch(() => homedir())) throw new HttpError(400, 'Choose a folder inside your home folder, not the home folder itself.');
+      let row = db.prepare('SELECT project_id AS projectId, owner_id AS ownerId, path FROM folder_links WHERE owner_id = ? AND path = ?').get(user.id, root);
+      if (!row) {
+        const projectId = newId('p_');
+        const at = Date.now();
+        tx(db, () => {
+          db.prepare('INSERT INTO projects (id, name, description, icon, owner_id, created_at) VALUES (?,?,?,?,?,?)').run(projectId, folderName(root), '', 'code-xml', user.id, at);
+          db.prepare('INSERT INTO members (project_id, user_id, role, added_at) VALUES (?,?,?,?)').run(projectId, user.id, 'Owner', at);
+          db.prepare('INSERT INTO folder_links (project_id, owner_id, path, created_at) VALUES (?,?,?,?)').run(projectId, user.id, root, at);
+        });
+        row = { projectId, ownerId: user.id, path: root };
+      }
+      const link = links.get(row.projectId) ?? start(row);
+      await enqueue(link, () => runSync(link, true));
+      return { projectId: row.projectId, name: db.prepare('SELECT name FROM projects WHERE id = ?').get(row.projectId).name, path: root };
+    }
+
+    // Only the owner of the link (the local user) sees or drives it.
+    const ownLink = (projectId, user) => {
+      const row = linkRow(projectId);
+      if (!row || row.ownerId !== user.id) throw new HttpError(404, 'Not a linked folder');
+      return row;
+    };
+
+    ctx.services.folder = {
+      open: async (user, absPath) => {
+        if (!enabled) throw new HttpError(403, 'Folders are only available in the desktop app on this computer.');
+        return open(user, absPath);
+      },
+      active: () => [...links.keys()], // project ids whose folder is being watched
+    };
+
+    if (enabled) {
+      router.post('/api/folder/open', ({ body, user }) => open(user, body?.path));
+      router.get('/api/folder/:projectId', async ({ params, user }) => {
+        const row = ownLink(params.projectId, user);
+        const link = await ensure(row); // the page asks when a linked project opens, so its folder is watched from then on
+        return { projectId: params.projectId, path: row.path, notices: [...link.notices], errors: errorsOf(link) };
+      });
+      router.post('/api/folder/:projectId/save', async ({ params, body, user }) => {
+        requireRole(db, params.projectId, user.id, 'Editor');
+        const row = linkRow(params.projectId);
+        if (!row) throw new HttpError(404, 'Not a linked folder');
+        const { path, sha: want } = body ?? {};
+        if (typeof path !== 'string' || typeof want !== 'string' || !/^[0-9a-f]{64}$/.test(want)) throw new HttpError(400, 'Send the path of the open file and the hash of its text.');
+        if (isUntitled(path)) throw new HttpError(400, 'An unnamed tab is not saved to a folder. Use Save As.');
+        const link = await ensure(row);
+        if (!(await waitForText(link, path, want))) {
+          return { ok: false, errors: [{ path, message: 'Kiln has not received the latest text of this file yet, so it was not saved. Save again.' }], notices: [...link.notices] };
+        }
+        const result = await enqueue(link, () => { clearTimeout(link.timer); link.timer = null; link.firstAt = 0; return runSync(link); });
+        return { ...result, notices: [...link.notices] };
+      });
+      // Projects deleted here stop their watchers; the rows go with them (ON DELETE CASCADE).
+      ctx.services.projects?.onProjectDeleted((projectId) => { const link = links.get(projectId); if (link) stopLink(link); });
+      // A folder starts being watched when its project document is first loaded (opened, or edited by a connection).
+      // Nothing is started at boot, so an old folder that nobody opens is never walked or watched.
+      const startById = async (projectId) => { const row = linkRow(projectId); if (row) await ensure(row); };
+      ctx.services.sync.onDocLoad((name) => {
+        if (closing || !name.startsWith('project:')) return;
+        setImmediate(() => startById(name.slice('project:'.length)).catch((e) => log('warn', 'folder link did not start', e.message)));
+      });
+    }
+
+    let closing = false;
+    closers.set(ctx, async () => {
+      closing = true;
+      const running = [...links.values()];
+      for (const link of running) stopLink(link);
+      await Promise.allSettled(running.map((link) => link.queue));
+    });
+  },
+
+  close(ctx) { return closers.get(ctx)?.(); },
+};
