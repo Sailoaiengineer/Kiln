@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld('kilnDesktop', {
   version: () => ipcRenderer.invoke('kiln:version'),
   // Google and GitHub sign-in when the app runs Kiln on this computer. signInStatus() is null otherwise.
   signInStatus: () => ipcRenderer.invoke('kiln:signin:status'),
+  // Local mode only: a fresh one-time secret for this window to trade for its session. null otherwise.
+  localSecret: () => ipcRenderer.invoke('kiln:local:secret'),
   saveSignIn: (provider, clientId, clientSecret) => ipcRenderer.invoke('kiln:signin:save', String(provider), String(clientId), String(clientSecret)),
   openSignIn: (provider, handoff) => ipcRenderer.invoke('kiln:signin:open', String(provider), String(handoff)),
   openServerPicker: () => {

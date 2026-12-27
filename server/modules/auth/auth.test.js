@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
 import { boot } from '../../test/helpers.js';
 
 const PW = 'correct-horse-9';
@@ -509,4 +510,73 @@ test('a verified password account is refused when the provider did not verify th
   assert.equal(loc.hash, '#auth-error=email_unverified');
   assert.equal(new URLSearchParams(loc.hash.slice(1)).get('auth'), null);
   assert.equal(app.ctx.db.prepare('SELECT COUNT(*) AS n FROM oauth_identities').get().n, 0, 'no identity is recorded');
+}));
+
+// Desktop local mode: the app window trades a one-time secret (set by desktop/server-host.js) for its session.
+const LOCAL = { localSignIn: true };
+const hashOf = (secret) => createHash('sha256').update(secret).digest('hex');
+const newSecret = () => randomBytes(32).toString('base64url');
+
+test('local sign-in creates the one local account from a secret that works once', () => withApp(LOCAL, async ({ api, app }) => {
+  const secret = newSecret();
+  app.ctx.services.auth.setLocalClaim(hashOf(secret));
+  const r = await api('POST', '/api/auth/local', { secret });
+  assert.equal(r.status, 200);
+  assert.match(r.data.token, /^[\w-]{40,}$/);
+  assert.equal(r.data.user.email, 'local@kiln.local');
+  assert.equal(r.data.user.local, true);
+  assert.equal(r.data.user.emailVerified, true);
+  const me = await api('GET', '/api/auth/me', undefined, r.data.token);
+  assert.equal(me.data.user.id, r.data.user.id);
+  assert.equal(me.data.user.local, true);
+  assert.equal((await api('POST', '/api/auth/local', { secret })).status, 401, 'a used secret is refused');
+  assert.equal(app.ctx.db.prepare('SELECT COUNT(*) AS n FROM users').get().n, 1);
+}));
+
+test('local sign-in refuses wrong secrets without using up the right one', () => withApp(LOCAL, async ({ api, app }) => {
+  const secret = newSecret();
+  app.ctx.services.auth.setLocalClaim(hashOf(secret));
+  assert.equal((await api('POST', '/api/auth/local', { secret: 'not-the-secret' })).status, 401);
+  assert.equal((await api('POST', '/api/auth/local', { secret: 'x'.repeat(201) })).status, 401);
+  assert.equal((await api('POST', '/api/auth/local', {})).status, 401);
+  assert.equal((await api('POST', '/api/auth/local', { secret: 42 })).status, 401);
+  assert.equal((await api('POST', '/api/auth/local', { secret })).status, 200);
+}));
+
+test('local sign-in needs a secret the app issued, and is off on a team server', async () => {
+  await withApp(LOCAL, async ({ api }) => {
+    assert.equal((await api('POST', '/api/auth/local', { secret: newSecret() })).status, 401, 'nothing issued yet');
+  });
+  await withApp({}, async ({ api, app }) => {
+    const secret = newSecret();
+    app.ctx.services.auth.setLocalClaim(hashOf(secret));
+    assert.equal((await api('POST', '/api/auth/local', { secret })).status, 404);
+    const s = await signup({ api }, uniq('team'));
+    const me = await api('GET', '/api/auth/me', undefined, s.data.token);
+    assert.equal(me.data.user.local, false);
+    assert.equal(me.data.user.emailVerified, false, 'a team account still has to verify its email');
+  });
+});
+
+test('local sign-in opens the one existing account and keeps its id', () => withApp(LOCAL, async ({ api, app }) => {
+  const e = uniq('old');
+  const old = await signup({ api }, e);
+  const secret = newSecret();
+  app.ctx.services.auth.setLocalClaim(hashOf(secret));
+  const r = await api('POST', '/api/auth/local', { secret });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.user.id, old.data.user.id);
+  assert.equal(r.data.user.email, e);
+  assert.equal(app.ctx.db.prepare('SELECT COUNT(*) AS n FROM users').get().n, 1);
+}));
+
+test('with two accounts the local claim is refused, and the normal sign-in stays', () => withApp(LOCAL, async ({ api, app }) => {
+  await signup({ api }, uniq('first'));
+  await signup({ api }, uniq('second'));
+  const secret = newSecret();
+  app.ctx.services.auth.setLocalClaim(hashOf(secret));
+  const r = await api('POST', '/api/auth/local', { secret });
+  assert.equal(r.status, 409);
+  assert.equal(r.data.token, undefined);
+  assert.equal(app.ctx.db.prepare('SELECT COUNT(*) AS n FROM users').get().n, 2);
 }));
