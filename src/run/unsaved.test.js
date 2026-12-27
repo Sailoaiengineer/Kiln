@@ -51,6 +51,7 @@ test('websitePage: a page is its own page; a css or js file opens the page that 
   assert.equal(websitePage('css/style.css', pages), 'index.html');
   assert.equal(websitePage('app.js', pages), 'index.html');
   assert.equal(websitePage('tool.js', pages), null);
+  assert.equal(websitePage('p.js', pages), null, 'part of another name is not a link');
   assert.equal(websitePage('notes.md', pages), null);
   assert.equal(websitePage('Untitled-1', pages), null);
 });

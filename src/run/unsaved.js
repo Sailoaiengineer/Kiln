@@ -20,8 +20,9 @@ export function websitePage(path, htmlFiles) {
   if (/\.html?$/i.test(path)) return path;
   if (!/\.(css|js)$/i.test(path)) return null;
   const name = path.slice(path.lastIndexOf('/') + 1);
-  // shortcut: a page counts when its text contains the file name, not only its src or href, when to upgrade: parse the links.
-  return htmlFiles.find((f) => f.text.includes(name))?.path ?? null;
+  // shortcut: compares file names, not folders; resolve the links when two folders hold files of the same name.
+  const links = (text) => [...text.matchAll(/\b(?:src|href)\s*=\s*["']?([^"'\s>?#]+)/gi)].map((m) => m[1].slice(m[1].lastIndexOf('/') + 1));
+  return htmlFiles.find((f) => links(f.text).includes(name))?.path ?? null;
 }
 
 // Program output that says a page-only name is missing: the code belongs in a website.
