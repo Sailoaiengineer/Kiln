@@ -207,3 +207,16 @@ test('only the owner of a folder link sees it, and open needs a real folder', as
     assert.equal((await h.api('POST', '/api/folder/open', { path: join(h.dir, 'missing') }, h.token)).status, 400);
   } finally { await h.stop(); }
 });
+
+test('opening the same folder again reuses its project and writes pending Kiln edits', async () => {
+  const h = await setup();
+  try {
+    writeFileSync(h.at('a.txt'), 'one\n');
+    const first = await h.ctx.services.folder.open(h.user, h.dir);
+    await h.ctx.services.sync.writeFile(first.projectId, 'a.txt', 'two\n');
+    const again = await h.ctx.services.folder.open(h.user, h.dir);
+    assert.equal(again.projectId, first.projectId);
+    assert.equal((await docFiles(h, again.projectId)).get('a.txt'), 'two\n');
+    assert.equal(read(h.at('a.txt')), 'two\n', 'the pass that runs on open writes the edit that was still pending');
+  } finally { await h.stop(); }
+});
