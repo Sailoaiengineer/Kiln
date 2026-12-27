@@ -8,6 +8,7 @@ import { filesMap } from './sync/files.js';
 import { bindEditor } from './sync/monaco-binding.js';
 import { toMonacoMarkers } from './run/diagnostics.js';
 import { languageForPath, registerLanguages } from './languages/registry.js';
+import { isUntitled } from './run/unsaved.js';
 import { registerFormatters } from './run/format.js';
 import { BASE_CPS, typeStep, minimalEdit, liveRegion } from './ai/typing.js';
 
@@ -79,8 +80,13 @@ export const langOf = (p) => languageForPath(p).id;
 
 // One Monaco model per path while a project is open; contents come from the project's Y.Doc through y-monaco.
 const models = new Map();
+let untitledModels = 0;
 export const modelFor = (path) => {
-  if (!models.has(path)) models.set(path, monaco.editor.createModel('', langOf(path), monaco.Uri.parse('file:///' + path)));
+  if (!models.has(path)) {
+    // An Untitled file's model keeps its URI when it is saved under a new name, so it gets a URI of its own.
+    const uri = isUntitled(path) ? `file:///__untitled/${++untitledModels}` : 'file:///' + path;
+    models.set(path, monaco.editor.createModel('', langOf(path), monaco.Uri.parse(uri)));
+  }
   return models.get(path);
 };
 
@@ -298,6 +304,16 @@ export function openInEditor(path) {
 export function setModelLanguage(path, id) {
   const m = models.get(path);
   if (m) monaco.editor.setModelLanguage(m, id);
+}
+
+// Save As on an Untitled file: the same model (undo history, cursor, colours) now belongs to the new name.
+export function moveModel(from, to) {
+  const m = models.get(from);
+  if (!m) return;
+  models.delete(from); models.set(to, m);
+  if (viewStates[from]) { viewStates[to] = viewStates[from]; delete viewStates[from]; }
+  if (current === from) { current = to; awareness?.setLocalStateField('file', to); }
+  monaco.editor.setModelLanguage(m, langOf(to));
 }
 
 export function closeModel(path) {

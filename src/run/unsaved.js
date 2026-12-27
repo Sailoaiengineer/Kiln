@@ -28,9 +28,6 @@ export function websitePage(path, htmlFiles) {
 // Program output that says a page-only name is missing: the code belongs in a website.
 export const namesPage = (text) => /\b(document|window) is not defined/.test(text);
 
-// A website name without an extension gets .html, so "mysite" saves as mysite.html.
-export const websiteName = (name) => (/\.[^./]+$/.test(name) ? name : name + '.html');
-
 // The language an Untitled tab shows and colours as: the one picked for it, else a sure guess, else null.
 export const effectiveLanguage = (remembered, guess) => remembered || (guess?.sure ? guess.id : null) || null;
 
@@ -43,6 +40,19 @@ export function extensionFor(id, serverList) {
 
 // Monaco language id for a file extension, the same mapping the editor uses for named files.
 export const monacoIdFor = (ext) => languageForPath('x' + ext).id;
+
+// The file name Save As gets. A name with no extension gets ext (the language's). Throws a plain message when it cannot be used.
+export function nameToSave(typed, ext) {
+  const name = String(typed ?? '').trim();
+  const base = name.slice(name.lastIndexOf('/') + 1);
+  if (!base) throw new Error('Type a file name');
+  const full = ext && !base.includes('.') ? name + ext : name;
+  if (/[\\\0]/.test(full) || full.length > 256 || full.split('/').some((s) => s === '' || s === '.' || s === '..')) {
+    throw new Error('That name is not allowed. Do not use \\ or empty, "." or ".." parts.');
+  }
+  if (isUntitled(full)) throw new Error('Choose a name other than Untitled-N');
+  return full;
+}
 
 // main.<ext> for code, index.html for a website, with a number when taken. taken(name) says if a name is used in the folder.
 export function suggestedName(id, taken, serverList) {

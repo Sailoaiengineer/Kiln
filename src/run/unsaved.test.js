@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, websitePage, websiteName, namesPage } from './unsaved.js';
+import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, websitePage, namesPage, nameToSave } from './unsaved.js';
 
 const LIST = [{ id: 'python', extensions: ['.py'] }, { id: 'c', extensions: ['.c'] }];
 
@@ -56,16 +56,25 @@ test('websitePage: a page is its own page; a css or js file opens the page that 
   assert.equal(websitePage('Untitled-1', pages), null);
 });
 
-test('websiteName adds .html to a name with no extension and keeps other names', () => {
-  assert.equal(websiteName('mysite'), 'mysite.html');
-  assert.equal(websiteName('pages/index'), 'pages/index.html');
-  assert.equal(websiteName('index.html'), 'index.html');
-  assert.equal(websiteName('index.htm'), 'index.htm');
-});
-
 test('namesPage: only a missing document or window counts', () => {
   assert.equal(namesPage('ReferenceError: document is not defined'), true);
   assert.equal(namesPage('ReferenceError: window is not defined'), true);
   assert.equal(namesPage("NameError: name 'window' is not defined"), false);
   assert.equal(namesPage('hello'), false);
+});
+
+test('nameToSave adds the language extension only when there is none, and refuses bad names', () => {
+  assert.equal(nameToSave('prog', '.py'), 'prog.py');
+  assert.equal(nameToSave(' prog.c ', '.py'), 'prog.c');
+  assert.equal(nameToSave('.gitignore', '.py'), '.gitignore');
+  assert.equal(nameToSave('mysite', extensionFor('html', LIST)), 'mysite.html');
+  assert.equal(nameToSave('src/app', '.py'), 'src/app.py');
+  assert.equal(nameToSave('notes', ''), 'notes');
+  assert.throws(() => nameToSave('', '.py'), /Type a file name/);
+  assert.throws(() => nameToSave('src/', '.py'), /Type a file name/);
+  assert.throws(() => nameToSave('a\\b.py', '.py'), /not allowed/);
+  assert.throws(() => nameToSave('a//b', ''), /not allowed/);
+  assert.throws(() => nameToSave('../x', ''), /not allowed/);
+  assert.throws(() => nameToSave('Untitled-3', ''), /other than Untitled-N/);
+  assert.equal(nameToSave('Untitled-3', '.py'), 'Untitled-3.py');
 });
