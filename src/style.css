@@ -264,7 +264,7 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .45; cu
 .tb-seg button { padding: 0 7px; font-size: 11px; color: var(--text-2); }
 .tb-seg button:hover { color: var(--text); background: var(--bg-elev); }
 .tb-seg button.on { background: var(--accent-soft); color: var(--text); }
-.mbody { flex: 1; min-height: 0; display: grid; grid-template-columns: 200px minmax(0, 1fr) 240px; }
+.mbody { flex: 1; min-height: 0; display: grid; grid-template-columns: 200px minmax(0, 1fr) 260px; }
 .outliner, .props-col { background: var(--bg-panel); min-height: 0; display: flex; flex-direction: column; }
 .outliner { border-right: 1px solid var(--border); }
 .props-col { border-left: 1px solid var(--border); }
@@ -284,7 +284,8 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .45; cu
 .vp-empty { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 6px; color: var(--text-3); pointer-events: none; padding: 0 24px; }
 .vp-empty .ic { margin: 0 auto 2px; }
 .vp-empty .title { color: var(--text-2); }
-.props { flex: 1; min-height: 0; overflow: auto; padding: 0 12px 12px; display: grid; gap: 6px; align-content: start; }
+.props { flex: 1; min-height: 0; overflow: auto; padding: 0 12px 12px; display: flex; flex-direction: column; gap: 6px; }
+.props > * { flex: none; } /* rows keep their height and scroll instead of overlapping */
 .psec { font-size: 13px; font-weight: 600; color: var(--text); padding: 10px 0 2px; }
 .prow { display: grid; grid-template-columns: minmax(0, 84px) minmax(0, 1fr); gap: 8px; align-items: center; min-height: 24px; font-size: 13px; }
 .plbl { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -293,9 +294,9 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .45; cu
 .prow-act .btn { justify-self: start; height: 24px; }
 .xyz { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
 .xyz label { position: relative; }
-.xyz label b { position: absolute; left: 6px; top: 50%; transform: translateY(-50%); font-size: 10px; font-weight: 600; }
+.xyz label b { position: absolute; left: 5px; top: 50%; transform: translateY(-50%); font-size: 10px; font-weight: 600; }
 .xyz label:nth-child(1) b { color: #F14C4C; } .xyz label:nth-child(2) b { color: #73C991; } .xyz label:nth-child(3) b { color: #3794FF; }
-.xyz input { height: 24px; padding: 0 4px 0 18px; font: 12px var(--mono); }
+.xyz input { height: 24px; padding: 0 3px 0 15px; font: 12px var(--mono); }
 .swatches { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .sw { width: 16px; height: 16px; border-radius: 2px; border: 1px solid var(--border-strong); }
 .sw:hover { border-color: var(--text-2); }

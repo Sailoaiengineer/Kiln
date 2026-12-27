@@ -86,6 +86,11 @@ export function heldKeys(buffered = {}, changed = {}) {
 // Milliseconds to wait before the next throttled send (0 means send now).
 export const throttleWait = (last, now, ms) => Math.max(0, ms - (now - last));
 
+// Name for a new object: "Sphere", then "Sphere 2", "Sphere 3"... the first one not taken in the scene.
+export function freeName(name, taken) {
+  for (let n = 1; ; n++) { const c = n === 1 ? name : `${name} ${n}`; if (!taken.has(c)) return c; }
+}
+
 // Name for a duplicate: "Cube" -> "Cube 2", then "Cube 3". An existing trailing number is replaced, not stacked.
 export function copyName(name, taken) {
   const base = name.replace(/ \d+$/, '');
