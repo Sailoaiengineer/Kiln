@@ -18,6 +18,7 @@ test('an unnamed tab is checked as a file of its language, a named file as it is
 });
 
 test('the request names the file by its project path, not by the model URI', async (t) => {
+  globalThis.localStorage ??= { getItem: () => null }; // api.js reads the session token
   const sent = [];
   t.mock.method(globalThis, 'fetch', async (_url, init) => { sent.push(JSON.parse(init.body)); return new Response('{"text":"x"}', { headers: { 'content-type': 'application/json' } }); });
   const providers = {};
