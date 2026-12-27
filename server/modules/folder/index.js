@@ -43,10 +43,19 @@ export default {
     const links = new Map(); // projectId -> live link: watcher, queue, errors
 
     const sync = () => ctx.services.sync;
-    const baseOf = (projectId, path) => db.prepare('SELECT sha FROM folder_files WHERE project_id = ? AND path = ?').get(projectId, path)?.sha;
-    const setBase = (projectId, path, value) => (value == null
-      ? db.prepare('DELETE FROM folder_files WHERE project_id = ? AND path = ?').run(projectId, path)
-      : db.prepare('INSERT OR REPLACE INTO folder_files (project_id, path, sha) VALUES (?,?,?)').run(projectId, path, value));
+    // Hashes agreed during a pass wait in link.agreed until Kiln's own copy is stored (keepAgreed). Stored the other way round, a
+    // crash in between would leave old text in Kiln beside a new hash, and the next start would write the old text over the file.
+    const baseOf = (link, path) => (link.agreed.has(path) ? link.agreed.get(path)
+      : db.prepare('SELECT sha FROM folder_files WHERE project_id = ? AND path = ?').get(link.projectId, path)?.sha) ?? undefined;
+    const setBase = (link, path, value) => link.agreed.set(path, value);
+    function keepAgreed(link) {
+      if (!link.agreed.size) return;
+      if (!sync().saveNow(`project:${link.projectId}`)) return; // logged by sync; the next pass tries again
+      const put = db.prepare('INSERT OR REPLACE INTO folder_files (project_id, path, sha) VALUES (?,?,?)');
+      const drop = db.prepare('DELETE FROM folder_files WHERE project_id = ? AND path = ?');
+      tx(db, () => { for (const [path, value] of link.agreed) value == null ? drop.run(link.projectId, path) : put.run(link.projectId, path, value); });
+      link.agreed.clear();
+    }
     const trackedPaths = (projectId) => db.prepare('SELECT path FROM folder_files WHERE project_id = ?').all(projectId).map((r) => r.path);
     const linkRow = (projectId) => db.prepare('SELECT project_id AS projectId, owner_id AS ownerId, path FROM folder_links WHERE project_id = ?').get(projectId);
 
@@ -69,7 +78,7 @@ export default {
       const copy = await copyNameFor(link.root, path);
       await writeText(link.root, copy, text, null);
       await setDoc(link, copy, text);
-      setBase(link.projectId, copy, sha(text));
+      setBase(link, copy, sha(text));
       note(link, `${path} changed in Kiln and on disk. Kiln's version is saved as ${copy}.`);
     }
 
@@ -82,7 +91,7 @@ export default {
       if (isUntitled(path)) { link.removed.delete(path); return; } // unnamed tabs are never written, loaded or deleted
       const K = await docText(link, path);
       if (K !== undefined) link.removed.delete(path);
-      const B = baseOf(projectId, path);
+      const B = baseOf(link, path);
       const seenRemoved = link.removed.has(path);
       const disk = await readDisk(root, path);
       if (disk?.skip) { // binary, huge or linked: Kiln never loads it, never overwrites it, never deletes it
@@ -90,38 +99,38 @@ export default {
         if (kilnChanged && disk.skip === 'symlink') throw new Error('A folder or file on the way is a link, so it was not saved.');
         if (kilnChanged) await keepCopy(link, path, K);
         if (K !== undefined) await dropDoc(link, path);
-        setBase(projectId, path, null);
+        setBase(link, path, null);
         link.removed.delete(path);
         return;
       }
       if (disk === null) { // nothing on disk
         link.removed.delete(path);
-        if (K === undefined) { setBase(projectId, path, null); return; }
-        if (B !== undefined && sha(K) === B) { await dropDoc(link, path); setBase(projectId, path, null); return; } // removed outside
+        if (K === undefined) { setBase(link, path, null); return; }
+        if (B !== undefined && sha(K) === B) { await dropDoc(link, path); setBase(link, path, null); return; } // removed outside
         await writeText(root, path, K, null); // new in Kiln, or edited in Kiln after the file went away
-        setBase(projectId, path, sha(K));
+        setBase(link, path, sha(K));
         return;
       }
       const dsha = sha(disk.text);
       if (K === undefined) {
         if (seenRemoved && B !== undefined && dsha === B) { // Kiln removed it in this process, and the disk still has what Kiln last saw
           await removeText(root, path); // false inside .git or node_modules: the file stays
-          setBase(projectId, path, null);
+          setBase(link, path, null);
           link.removed.delete(path);
           return;
         }
         link.removed.delete(path);
         await setDoc(link, path, disk.text); // not seen going in this process, or changed on disk: the file is real, load it
-        setBase(projectId, path, dsha);
+        setBase(link, path, dsha);
         return;
       }
       const ksha = sha(K);
-      if (ksha === dsha) { setBase(projectId, path, dsha); return; }
-      if (B !== undefined && dsha === B) { await writeText(root, path, K, disk); setBase(projectId, path, ksha); return; } // Kiln edited
-      if (B !== undefined && ksha === B) { await setDoc(link, path, disk.text); setBase(projectId, path, dsha); return; } // disk edited
+      if (ksha === dsha) { setBase(link, path, dsha); return; }
+      if (B !== undefined && dsha === B) { await writeText(root, path, K, disk); setBase(link, path, ksha); return; } // Kiln edited
+      if (B !== undefined && ksha === B) { await setDoc(link, path, disk.text); setBase(link, path, dsha); return; } // disk edited
       await keepCopy(link, path, K); // both changed, or Kiln has text the disk already had: keep both
       await setDoc(link, path, disk.text);
-      setBase(projectId, path, dsha);
+      setBase(link, path, dsha);
     }
 
     // The root is missing, or empty while files were agreed before (an unplugged drive): nothing is reconciled then,
@@ -157,6 +166,7 @@ export default {
         try { await reconcile(link, p); link.errors.delete(p); }
         catch (e) { link.errors.set(p, e.message); log('warn', 'folder', p, e.message); }
       }
+      if (!link.closed) keepAgreed(link);
       return finish(link, [...link.errors].map(([path, message]) => ({ path, message })));
     }
 
@@ -213,7 +223,7 @@ export default {
     // Starts watching a linked folder. The first pass is the caller's job (open or the startup pass).
     function start(row) {
       if (links.has(row.projectId)) return links.get(row.projectId);
-      const link = { projectId: row.projectId, ownerId: row.ownerId, root: row.path, last: new Map(), removed: new Set(), errors: new Map(), rootError: null, notices: [], fresh: [], errKey: '', dirty: new Set(), full: false, timer: null, firstAt: 0, queue: Promise.resolve(), closed: false, watcher: null, unsubscribe: null };
+      const link = { projectId: row.projectId, ownerId: row.ownerId, root: row.path, last: new Map(), removed: new Set(), agreed: new Map(), errors: new Map(), rootError: null, notices: [], fresh: [], errKey: '', dirty: new Set(), full: false, timer: null, firstAt: 0, queue: Promise.resolve(), closed: false, watcher: null, unsubscribe: null };
       links.set(row.projectId, link);
       try {
         link.watcher = watch(row.path, { recursive: true }, (_event, name) => onDisk(link, name));

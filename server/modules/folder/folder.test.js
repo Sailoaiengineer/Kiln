@@ -9,6 +9,8 @@ import { join } from 'node:path';
 import { boot, makeUser, addMember } from '../../test/helpers.js';
 import { makeUser as makeUserIn } from '../../test/fixtures.js';
 import { createApp } from '../../app.js';
+import * as Y from 'yjs';
+import { projectFiles } from '../../lib/project-files.js';
 import { canon, copyNameFor, locate, sha } from './files.js';
 
 const until = async (fn, ms = 4000) => {
@@ -377,5 +379,25 @@ test('the 1 MB limit counts bytes, not characters', async () => {
     assert.equal(res.data.ok, false);
     assert.match(res.data.errors[0].message, /1 MB/);
     assert.equal(read(h.at('a.txt')), 'x\n');
+  } finally { await h.stop(); }
+});
+
+test('after a save, Kiln\'s own copy is stored before the agreed hash, so a crash cannot bring old text back', async () => {
+  const h = await setup();
+  try {
+    writeFileSync(h.at('a.txt'), 'old\n');
+    const { projectId } = await h.ctx.services.folder.open(h.user, h.dir);
+    const stored = () => {
+      const row = h.ctx.db.prepare('SELECT state FROM yjs_docs WHERE name = ?').get(`project:${projectId}`);
+      const doc = new Y.Doc();
+      if (row) Y.applyUpdate(doc, row.state);
+      return projectFiles(doc).get('a.txt')?.toString();
+    };
+    assert.equal(stored(), 'old\n');
+    await h.ctx.services.sync.writeFile(projectId, 'a.txt', 'new\n');
+    assert.equal((await saveNow(h, projectId, 'a.txt')).data.ok, true);
+    assert.equal(read(h.at('a.txt')), 'new\n');
+    assert.equal(stored(), 'new\n');
+    assert.equal(h.ctx.db.prepare('SELECT sha FROM folder_files WHERE project_id = ? AND path = ?').get(projectId, 'a.txt').sha, sha('new\n'));
   } finally { await h.stop(); }
 });
