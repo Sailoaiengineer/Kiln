@@ -253,6 +253,19 @@ test('a staged program that prints its own file name keeps its words; only error
   } finally { await t.close(); }
 });
 
+test('an unnamed program can read another file of the project', async () => {
+  const { t, owner, projectId } = await setup({ 'Untitled-1': 'print(open("data.txt").read(), end="")\n', 'data.txt': 'hello from data\n' });
+  try {
+    const c = wsClient(t.port, owner.token); await c.opened;
+    const seen = record(c);
+    const started = await c.request({ t: 'run.start', projectId, entry: 'Untitled-1', language: 'python' });
+    const exit = await c.next((m) => m.t === 'run.exit' && m.runId === started.runId, 15000);
+    assert.equal(exit.code, 0, outputOf(seen, started.runId, 'stderr'));
+    assert.equal(outputOf(seen, started.runId, 'stdout'), 'hello from data\n');
+    c.close();
+  } finally { await t.close(); }
+});
+
 test('an unnamed C program runs although another project file has its own main()', async (tc) => {
   const { t, owner, projectId } = await setup({ 'Untitled-1': '#include <stdio.h>\nint main(void) { puts("unnamed"); return 0; }\n', 'other.c': 'int main(void) { return 1; }\n' });
   try {

@@ -57,7 +57,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
         <p class="run-empty">No problems</p>
       </div>
       <div class="run-view" role="tabpanel" id="run-view-output" aria-labelledby="run-tab-output">
-        <div class="run-bar" hidden>
+        <div class="run-bar">
           <span class="badge run-lang" hidden></span>
           <input class="input run-args" type="text" aria-label="Program arguments" placeholder="Arguments" spellcheck="false" autocomplete="off">
           <button class="btn ghost" data-act="preview" title="Open live preview">${icon('monitor', 14)} Preview</button>
@@ -78,6 +78,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   const statusEl = $('.run-status');
   const langEl = $('.run-lang');
   const argsEl = $('.run-args');
+  const barEl = $('.run-bar');
   const runBtn = $('.run-go');
   const problemsList = $('.run-problems ul');
   const problemsEmpty = $('.run-empty');
@@ -451,6 +452,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     }
     for (const v of viewsEl.querySelectorAll(':scope > .run-view')) v.hidden = v.id !== `run-view-${name}`;
     actsOutput.hidden = name !== 'output';
+    barEl.hidden = name !== 'output'; // arguments, Preview and Run/Stop belong to the Output tab
     actsTerm.hidden = name !== 'terminal';
     syncPicker();
     if (name === 'output') ensureOut();
