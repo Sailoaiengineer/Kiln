@@ -16,7 +16,7 @@ contextBridge.exposeInMainWorld('kilnDesktop', {
   // Google and GitHub sign-in when the app runs Kiln on this computer. signInStatus() is null otherwise.
   signInStatus: () => ipcRenderer.invoke('kiln:signin:status'),
   saveSignIn: (provider, clientId, clientSecret) => ipcRenderer.invoke('kiln:signin:save', String(provider), String(clientId), String(clientSecret)),
-  // The absolute path of a folder the person picked, or null. Only on This computer.
+  // { path } for the folder the person picked (path null when cancelled); null when this is not Kiln on This computer.
   chooseFolder: () => ipcRenderer.invoke('kiln:folder:choose'),
   openSignIn: (provider, handoff) => ipcRenderer.invoke('kiln:signin:open', String(provider), String(handoff)),
   openServerPicker: () => {
