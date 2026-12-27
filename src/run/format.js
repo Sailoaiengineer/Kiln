@@ -13,12 +13,13 @@ export const formatPath = (path, language) => (isUntitled(path) ? path + FORMAT_
 
 // One provider per language. Monaco matches providers by language id, so an id with no grammar yet is harmless.
 // A failure (for example a file that does not parse) is passed to onError as one plain sentence, and the text is left unchanged.
-export function registerFormatters(monaco, projectId, onError = () => {}) {
+// pathOf(model) -> its project path; the model's own URI is not it for a tab that is or was unnamed (src/editor.js).
+export function registerFormatters(monaco, projectId, pathOf, onError = () => {}) {
   for (const [monacoId, language] of Object.entries(FORMAT_LANGUAGES)) {
     monaco.languages.registerDocumentFormattingEditProvider(monacoId, {
       async provideDocumentFormattingEdits(model) {
         try {
-          const r = await post(`/api/projects/${projectId()}/format`, { language, path: formatPath(model.uri.path.slice(1), language), text: model.getValue() });
+          const r = await post(`/api/projects/${projectId()}/format`, { language, path: formatPath(pathOf(model), language), text: model.getValue() });
           return [{ range: model.getFullModelRange(), text: r.text }];
         } catch (e) {
           onError(e.message);

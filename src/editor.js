@@ -30,7 +30,7 @@ tsd?.setCompilerOptions({ jsx: 2 });
 
 let projectId = null; // set by attachProject; Format Document posts to this project
 let formatFailed = null; // set by onFormatError; a failed Format Document says why in one sentence
-registerFormatters(monaco, () => projectId, (msg) => formatFailed?.(msg));
+registerFormatters(monaco, () => projectId, (model) => [...models].find(([, m]) => m === model)?.[0] ?? '', (msg) => formatFailed?.(msg));
 
 // VS Code Dark Modern colours on the vs-dark base; token colours follow Dark+.
 const EDITOR_FONT = "Menlo, Monaco, Consolas, 'Droid Sans Mono', 'Courier New', monospace";
