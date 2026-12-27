@@ -135,6 +135,18 @@ test('commit pushes modified, deleted and added files in one commit on top of th
   assert.deepEqual(await h.engine.status(P), { link: { owner: 'acme', repo: 'app', branch: 'main', baseSha: r.sha }, changes: [] });
 });
 
+test('an unnamed tab is not a change and is not committed, even by a commit of everything', async () => {
+  const h = await linked({ 'a.txt': 'one\n' });
+  h.store.set('a.txt', 'ONE\n');
+  h.store.set('Untitled-1', 'print("draft")\n');
+  h.store.set('src/Untitled-2', 'x\n');
+  assert.deepEqual((await h.engine.status(P)).changes, [{ path: 'a.txt', status: 'modified' }]);
+  const r = await h.engine.commit(P, { message: 'all' }, U);
+  assert.deepEqual(r.committed, ['a.txt']);
+  assert.equal(h.gh.remoteFiles().has('Untitled-1'), false);
+  assert.equal(h.gh.remoteFiles().has('src/Untitled-2'), false);
+});
+
 test('commit with paths commits only those files and leaves the rest as changes', async () => {
   const h = await linked({ 'a.txt': 'one\n', 'b.txt': 'two\n' });
   h.store.set('a.txt', 'ONE\n');
