@@ -39,6 +39,7 @@
     "files": [
       "main.js",
       "menu.js",
+      "open-path.js",
       "server-host.js",
       "settings.js",
       "security.js",
