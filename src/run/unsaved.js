@@ -76,3 +76,9 @@ export function notRunnableText(path) {
   const name = path.split('/').pop();
   return /\.html?$/i.test(name) ? `${name} is a web page. Use Preview to see it, or pick a file to run.` : `${name} can’t run. Pick a file to run.`;
 }
+
+// The "Which language is this?" list: the likely one first, then the installed ones, then the rest.
+export function pickOrder(list, likely) {
+  const rank = (l) => (l.available === false ? 2 : l.id === likely ? 0 : 1);
+  return [...list].sort((a, b) => rank(a) - rank(b));
+}

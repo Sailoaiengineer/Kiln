@@ -13,7 +13,7 @@ import { openDoc, setLocalUser } from './sync/provider.js';
 import { filesMap, listTree, createFile, renameFile, deleteFile, observeFiles } from './sync/files.js';
 import { mountRunPanel } from './run/run-panel.js';
 import { guessLanguage } from './run/guess-language.js';
-import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, nameToSave, websitePage, runnableLanguage, notRunnableText } from './run/unsaved.js';
+import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, nameToSave, websitePage, runnableLanguage, notRunnableText, pickOrder } from './run/unsaved.js';
 import { mountPreview } from './run/preview.js';
 import './shell/shell.css';
 import './shell/dialogs.css';
@@ -421,7 +421,7 @@ async function pickUntitledLanguage(path) {
   try { await serverLanguages(); } catch (e) { toast(`Languages unavailable: ${e.message}`, 'triangle-alert'); return null; }
   const id = await new Promise((resolve) => quickPick({
     placeholder: 'Which language is this?',
-    items: [{ id: 'html', name: 'HTML (website)' }, ...langData].map((l) => ({ label: l.name, desc: l.available === false ? 'not installed' : '', run: () => resolve(l.id) })),
+    items: pickOrder([{ id: 'html', name: 'HTML (website)' }, ...langData], guessOf(path)?.id).map((l) => ({ label: l.name, desc: l.available === false ? 'not installed' : '', run: () => resolve(l.id) })),
     onClose: () => resolve(null),
   }));
   if (id) { unsavedLang.set(path, id); applyUntitledLanguage(); }

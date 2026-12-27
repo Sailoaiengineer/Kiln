@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, websitePage, namesPage, nameToSave, runnableLanguage, notRunnableText } from './unsaved.js';
+import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, websitePage, namesPage, nameToSave, runnableLanguage, notRunnableText, pickOrder } from './unsaved.js';
 
 const LIST = [{ id: 'python', extensions: ['.py'] }, { id: 'c', extensions: ['.c'] }];
 
@@ -86,4 +86,10 @@ test('runnableLanguage finds the language by extension, and null for files Kiln 
   assert.equal(runnableLanguage('main.py', undefined), null);
   assert.match(notRunnableText('site/index.html'), /^index\.html is a web page/);
   assert.equal(notRunnableText('README.md'), 'README.md can’t run. Pick a file to run.');
+});
+
+test('pickOrder: the likely language, then installed ones in their order, then the rest', () => {
+  const list = [{ id: 'html' }, { id: 'rust', available: false }, { id: 'c' }, { id: 'python' }];
+  assert.deepEqual(pickOrder(list, 'python').map((l) => l.id), ['python', 'html', 'c', 'rust']);
+  assert.deepEqual(pickOrder(list, 'rust').map((l) => l.id), ['html', 'c', 'python', 'rust']);
 });
