@@ -7,11 +7,28 @@ export const isUntitled = (path) => UNTITLED.test(path ?? '');
 // What Run does with an Untitled tab. remembered: the language picked for this tab. guess: guessLanguage(text).
 // -> { action: 'run', language } | { action: 'save' } (a website needs a file name) | { action: 'ask' } (show the list).
 export function unsavedRunPlan(remembered, guess) {
+  if (remembered === 'html') return { action: 'save' };
   if (remembered) return { action: 'run', language: remembered };
   if (guess?.sure && guess.id === 'html') return { action: 'save' };
   if (guess?.sure && guess.id) return { action: 'run', language: guess.id };
   return { action: 'ask' };
 }
+
+// The page Run opens for a website file: the .html file itself, or the first page whose text names this .css or .js file.
+// htmlFiles: [{ path, text }] for the project's pages. Null for any other file, so it runs as code.
+export function websitePage(path, htmlFiles) {
+  if (/\.html?$/i.test(path)) return path;
+  if (!/\.(css|js)$/i.test(path)) return null;
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  // shortcut: a page counts when its text contains the file name, not only its src or href, when to upgrade: parse the links.
+  return htmlFiles.find((f) => f.text.includes(name))?.path ?? null;
+}
+
+// Program output that says a page-only name is missing: the code belongs in a website.
+export const namesPage = (text) => /\b(document|window) is not defined/.test(text);
+
+// A website name without an extension gets .html, so "mysite" saves as mysite.html.
+export const websiteName = (name) => (/\.[^./]+$/.test(name) ? name : name + '.html');
 
 // The language an Untitled tab shows and colours as: the one picked for it, else a sure guess, else null.
 export const effectiveLanguage = (remembered, guess) => remembered || (guess?.sure ? guess.id : null) || null;

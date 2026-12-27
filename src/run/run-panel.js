@@ -7,7 +7,7 @@ import { icon } from '../icons.js';
 import { createTerminal } from './terminal.js';
 import { SHARE_MODES, teammateTerminals, peopleLine } from './sharing.js';
 import { openWatch } from './watch.js';
-import { isUntitled } from './unsaved.js';
+import { isUntitled, namesPage } from './unsaved.js';
 import './run.css';
 
 const HEIGHT_KEY = 'kiln.panelH';
@@ -21,7 +21,8 @@ const extOf = (p) => (/\.([^./]+)$/.exec(p)?.[1] ?? '').toLowerCase();
 
 // me() -> { id, role } of the signed-in user in the open project. host is the #panel slot; this module fills it.
 // resolveRun(path) -> { language? } to run, or null to stop. The host decides the language of an Untitled file.
-export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocation, onDiagnostics, onPreview, me, resolveRun }) {
+// pageFor(path) -> the page a website file shows in the preview, or null. Run on such a file opens that page.
+export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocation, onDiagnostics, onPreview, me, resolveRun, pageFor }) {
   const panel = host;
   const main = host.parentElement; // #main: the height of the panel is a share of it
   panel.classList.add('run-panel');
@@ -110,6 +111,8 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   const collapsedFiles = new Set(); // problem files the user folded
   let maximized = false;
   let unsavedRun = false; // the run in progress is of an Untitled file: offer saving when it ends well
+  let unsavedJs = false; // ...and it is JavaScript: a page-only name (document, window) hints at a website
+  let pageHint = false; // the output named document or window as missing
 
   const setStatus = (text, tone = '') => { statusEl.textContent = text; statusEl.className = `run-status ${tone}`; };
 
@@ -127,12 +130,13 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     const path = getActivePath();
     const lang = path && langs ? langFor(path) : null;
     langEl.hidden = !langs;
-    langEl.textContent = !path ? 'No file' : !langs ? '' : lang ? (lang.available === false ? `${lang.name} (not installed)` : lang.name) : 'No runner';
+    const page = pageFor?.(path); // a website file: Run shows its preview
+    langEl.textContent = !path ? 'No file' : !langs ? '' : lang ? (lang.available === false ? `${lang.name} (not installed)` : lang.name) : page ? 'Website' : 'No runner';
     langEl.title = lang?.version ?? '';
     const untitled = isUntitled(path); // the host picks its language when it runs
-    runBtn.disabled = !running && (!path || (!!langs && !lang && !untitled));
+    runBtn.disabled = !running && (!path || (!!langs && !lang && !untitled && !page));
     // Say why Run is off, since a disabled button gives no other hint.
-    if (!running) runBtn.title = !path ? 'Open a file to run it' : lang || untitled ? 'Run (Ctrl+Enter)' : `No runner for ${extOf(path) ? '.' + extOf(path) : 'this file'} files yet`;
+    if (!running) runBtn.title = !path ? 'Open a file to run it' : page ? 'Show the website preview' : lang || untitled ? 'Run (Ctrl+Enter)' : `No runner for ${extOf(path) ? '.' + extOf(path) : 'this file'} files yet`;
     if (getProjectId() !== listedFor) refreshShared(); // the shared list belongs to one project
   }
 
@@ -159,7 +163,10 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   function onRunMsg(m) {
     if (!runId) { if (starting) heldRun.push(m); return; } // output can overtake the run.start reply
     if (m.runId !== runId) return;
-    if (m.t === 'run.output') out.write(m.stream === 'stderr' ? RED(m.data) : m.stream === 'system' ? DIM(m.data) : m.data);
+    if (m.t === 'run.output') {
+      if (namesPage(m.data)) pageHint = true;
+      out.write(m.stream === 'stderr' ? RED(m.data) : m.stream === 'system' ? DIM(m.data) : m.data);
+    }
     else if (m.t === 'run.exit') finish(m);
   }
 
@@ -177,7 +184,8 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     setStatus(text, tone);
     out.write(`\r\n${DIM(`[${text}]`)}\r\n`);
     if (unsavedRun && m.code === 0 && !m.timedOut && !m.signal) out.write(`${DIM('Not saved yet. Press Ctrl+S to name the file and keep it.')}\r\n`);
-    unsavedRun = false;
+    if (unsavedJs && pageHint) out.write(`${DIM('document and window exist only in a web page. Save this as index.html and press Run to see it.')}\r\n`);
+    unsavedRun = unsavedJs = pageHint = false;
     diags = m.diagnostics ?? [];
     renderProblems();
     onDiagnostics?.(diags);
@@ -193,6 +201,8 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     if (!plan) return;
     if (langs && !langFor(entry) && !plan.language) return setStatus('No runner for this file type', 'warn');
     unsavedRun = isUntitled(entry);
+    unsavedJs = unsavedRun && plan.language === 'javascript';
+    pageHint = false;
     select('output');
     out.clear();
     out.focus();
