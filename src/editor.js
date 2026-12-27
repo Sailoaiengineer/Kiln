@@ -294,6 +294,12 @@ export function openInEditor(path) {
   return true;
 }
 
+// Untitled files: colour the text in the language the tab runs as (see src/run/unsaved.js).
+export function setModelLanguage(path, id) {
+  const m = models.get(path);
+  if (m) monaco.editor.setModelLanguage(m, id);
+}
+
 export function closeModel(path) {
   if (path === current) { binding?.destroy(); binding = null; editor.setModel(null); current = null; awareness?.setLocalStateField('file', null); }
   models.get(path)?.dispose(); models.delete(path);
@@ -329,4 +335,7 @@ export function diffEditor(el, a, b, lang) {
 // Status bar: fires with the caret position of the current editor (call again after each mountEditor).
 export function onCursorChange(fn) {
   return editor?.onDidChangeCursorPosition((e) => fn(e.position));
+}
+export function onContentChange(fn) {
+  return editor?.onDidChangeModelContent(() => fn());
 }

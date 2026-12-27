@@ -7,6 +7,7 @@ import { icon } from '../icons.js';
 import { createTerminal } from './terminal.js';
 import { SHARE_MODES, teammateTerminals, peopleLine } from './sharing.js';
 import { openWatch } from './watch.js';
+import { isUntitled } from './unsaved.js';
 import './run.css';
 
 const HEIGHT_KEY = 'kiln.panelH';
@@ -19,7 +20,8 @@ const SEV_ICON = { error: 'circle-alert', warning: 'triangle-alert', info: 'info
 const extOf = (p) => (/\.([^./]+)$/.exec(p)?.[1] ?? '').toLowerCase();
 
 // me() -> { id, role } of the signed-in user in the open project. host is the #panel slot; this module fills it.
-export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocation, onDiagnostics, onPreview, me }) {
+// resolveRun(path) -> { language? } to run, or null to stop. The host decides the language of an Untitled file.
+export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocation, onDiagnostics, onPreview, me, resolveRun }) {
   const panel = host;
   const main = host.parentElement; // #main: the height of the panel is a share of it
   panel.classList.add('run-panel');
@@ -107,6 +109,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   let diags = [];
   const collapsedFiles = new Set(); // problem files the user folded
   let maximized = false;
+  let unsavedRun = false; // the run in progress is of an Untitled file: offer saving when it ends well
 
   const setStatus = (text, tone = '') => { statusEl.textContent = text; statusEl.className = `run-status ${tone}`; };
 
@@ -126,9 +129,10 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     langEl.hidden = !langs;
     langEl.textContent = !path ? 'No file' : !langs ? '' : lang ? (lang.available === false ? `${lang.name} (not installed)` : lang.name) : 'No runner';
     langEl.title = lang?.version ?? '';
-    runBtn.disabled = !running && (!path || (!!langs && !lang));
+    const untitled = isUntitled(path); // the host picks its language when it runs
+    runBtn.disabled = !running && (!path || (!!langs && !lang && !untitled));
     // Say why Run is off, since a disabled button gives no other hint.
-    if (!running) runBtn.title = !path ? 'Open a file to run it' : lang ? 'Run (Ctrl+Enter)' : `No runner for ${extOf(path) ? '.' + extOf(path) : 'this file'} files yet`;
+    if (!running) runBtn.title = !path ? 'Open a file to run it' : lang || untitled ? 'Run (Ctrl+Enter)' : `No runner for ${extOf(path) ? '.' + extOf(path) : 'this file'} files yet`;
     if (getProjectId() !== listedFor) refreshShared(); // the shared list belongs to one project
   }
 
@@ -172,6 +176,8 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     setRunning(false);
     setStatus(text, tone);
     out.write(`\r\n${DIM(`[${text}]`)}\r\n`);
+    if (unsavedRun && m.code === 0 && !m.timedOut && !m.signal) out.write(`${DIM('Not saved yet. Press Ctrl+S to name the file and keep it.')}\r\n`);
+    unsavedRun = false;
     diags = m.diagnostics ?? [];
     renderProblems();
     onDiagnostics?.(diags);
@@ -183,7 +189,10 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     const entry = getActivePath();
     toggle(true);
     if (!projectId || !entry) return setStatus('Open a file to run', 'warn');
-    if (langs && !langFor(entry)) return setStatus('No runner for this file type', 'warn');
+    const plan = resolveRun ? await resolveRun(entry) : {};
+    if (!plan) return;
+    if (langs && !langFor(entry) && !plan.language) return setStatus('No runner for this file type', 'warn');
+    unsavedRun = isUntitled(entry);
     select('output');
     out.clear();
     out.focus();
@@ -197,7 +206,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     starting = true;
     setStatus('Running…', 'busy');
     try {
-      const r = await request({ t: 'run.start', projectId, entry, args });
+      const r = await request({ t: 'run.start', projectId, entry, args, ...(plan.language ? { language: plan.language } : {}) });
       starting = false;
       runId = r.runId;
       const held = heldRun;

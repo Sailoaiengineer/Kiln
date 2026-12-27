@@ -12,6 +12,8 @@ import * as auth from './auth.js';
 import { openDoc, setLocalUser } from './sync/provider.js';
 import { filesMap, listTree, createFile, renameFile, deleteFile, observeFiles, checkPath } from './sync/files.js';
 import { mountRunPanel } from './run/run-panel.js';
+import { guessLanguage } from './run/guess-language.js';
+import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName } from './run/unsaved.js';
 import { mountPreview } from './run/preview.js';
 import './shell/shell.css';
 import './shell/dialogs.css';
@@ -32,7 +34,7 @@ import { mountHistory } from './history/panel.js';
 import { desktopSignIn, startDesktopSignIn, cancelDesktopSignIn, showSignInSetup } from './account/oauth-desktop.js';
 import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink, noteAccount, loadAccount, noticeHtml, clearNotice } from './account/email.js';
 import { takeEmailLink } from './account/email-model.js';
-import { initPalette, openPalette, registerPaletteCommands } from './shell/palette.js';
+import { initPalette, openPalette, quickPick, registerPaletteCommands } from './shell/palette.js';
 import { getTheme, setTheme, THEMES } from './theme.js';
 import { PERSONAL_MSG, projectLabel, sortProjects, pickStartProject } from './solo.js';
 
@@ -278,7 +280,12 @@ function setAmbient3d(on) {
   $('#editor-col')?.classList.remove('bg3d-on');
 }
 function updateStatusBar() {
-  const l = $('#sb-lang'); if (l) l.textContent = S.active ? languageForPath(S.active).name : 'No file';
+  const l = $('#sb-lang');
+  if (l) {
+    const untitled = isUntitled(S.active);
+    l.textContent = !S.active ? 'No file' : untitled ? languageName(untitledLanguage(S.active)) : languageForPath(S.active).name;
+    l.title = untitled ? 'Change the language of this file' : 'Language';
+  }
   const c = $('#sb-cursor'); if (c) c.hidden = !S.active;
   bg3d?.setHasFile(!!S.active);
   $('#editor-col')?.classList.toggle('has-file', !!S.active);
@@ -294,6 +301,7 @@ async function loadEditor() {
   if (P) ed.attachProject(P.proj.doc, P.proj.awareness, P.id);
   ed.setReadOnly(!canEdit());
   ed.onCursorChange?.((p) => setCursor(p.lineNumber, p.column));
+  ed.onContentChange?.(untitledTyped);
   return ed;
 }
 async function openFile(path) {
@@ -309,6 +317,7 @@ async function openFile(path) {
   if (P !== owner || S.active !== path) return;
   editor.openInEditor(path);
   runPanel?.refresh();
+  if (isUntitled(path)) { applyUntitledLanguage(); serverLanguages().then(applyUntitledLanguage, () => {}); }
 }
 function closeTab(p) {
   const i = S.openTabs.indexOf(p);
@@ -331,7 +340,6 @@ function cycleEditor(d) {
 
 // ---------- Untitled files, Save As, Open File / Folder (VS Code behaviour) ----------
 // New File makes "Untitled-N" at once, with no name prompt; Save (Ctrl+S) asks for the name, like VS Code.
-const UNTITLED = /(^|\/)Untitled-\d+$/;
 function newUntitled() {
   if (!P) return;
   if (!canEdit()) return toast('Viewers can’t create files', 'info');
@@ -340,11 +348,17 @@ function newUntitled() {
   createFile(P.proj.doc, `Untitled-${n}`, '');
   openFile(`Untitled-${n}`);
 }
-function saveAs(path = S.active) {
+// Asks for a name. An Untitled file is suggested main.<ext> for its language, or index.html for a website.
+async function saveAs(path = S.active, label = 'File name (include the extension, e.g. main.py)') {
   if (!P || !path) return;
   const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : '';
-  const hint = UNTITLED.test(path) ? dir : path;
-  promptDialog('Save As', 'File name (include the extension, e.g. main.py)', hint, 'Save', (to) => {
+  let hint = path;
+  if (isUntitled(path)) {
+    await serverLanguages().catch(() => {});
+    if (!P) return;
+    hint = dir + suggestedName(untitledLanguage(path), (n) => filesMap(P.proj.doc).has(dir + n), langData);
+  }
+  promptDialog('Save As', label, hint, 'Save', (to) => {
     if (!to || to === path) return;
     checkPath(to);
     if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists');
@@ -353,8 +367,49 @@ function saveAs(path = S.active) {
 }
 function saveFile() {
   if (!S.active) return;
-  if (UNTITLED.test(S.active)) return saveAs();
+  if (isUntitled(S.active)) return saveAs();
   toast('Saved. Kiln saves as you type.', 'info');
+}
+// ---------- Untitled tabs: the language a run uses, picked per tab (src/run/unsaved.js) ----------
+// A pick is forgotten when its file is renamed or deleted (see the files observer in connectProject).
+const unsavedLang = new Map();
+let langData = null; // GET /api/run/languages, once loaded
+const serverLanguages = () => (langData ? Promise.resolve(langData) : get('/api/run/languages').then((l) => (langData = l)));
+const guessOf = (path) => guessLanguage((P && filesMap(P.proj.doc).get(path)?.toString()) ?? '');
+const untitledLanguage = (path) => effectiveLanguage(unsavedLang.get(path), guessOf(path));
+const languageName = (id) => (!id ? 'Plain Text' : id === 'html' ? 'HTML' : langData?.find((l) => l.id === id)?.name ?? id);
+// The status bar and the colours show the language the tab runs as: its pick, else a sure guess.
+function applyUntitledLanguage() {
+  updateStatusBar();
+  if (!P || !isUntitled(S.active)) return;
+  ed?.setModelLanguage(S.active, monacoIdFor(extensionFor(untitledLanguage(S.active), langData)));
+}
+let untitledTimer = 0;
+// Typing can change the guessed language, so the status bar and colours follow after a short pause.
+function untitledTyped() {
+  if (!isUntitled(S.active)) return;
+  clearTimeout(untitledTimer);
+  untitledTimer = setTimeout(applyUntitledLanguage, 300);
+}
+// "Which language is this?" list: the languages the server runs. Resolves to the id picked for the tab, or null.
+async function pickUntitledLanguage(path) {
+  try { await serverLanguages(); } catch (e) { toast(`Languages unavailable: ${e.message}`, 'triangle-alert'); return null; }
+  const id = await new Promise((resolve) => quickPick({
+    placeholder: 'Which language is this?',
+    items: langData.map((l) => ({ label: l.name, desc: l.available === false ? 'not installed' : '', run: () => resolve(l.id) })),
+    onClose: () => resolve(null),
+  }));
+  if (id) { unsavedLang.set(path, id); applyUntitledLanguage(); }
+  return id;
+}
+// Every run goes through here (run panel). Named files run as they are; an Untitled tab gets its language, or stops.
+async function resolveRun(path) {
+  if (!isUntitled(path)) return {};
+  const plan = unsavedRunPlan(unsavedLang.get(path), guessOf(path));
+  if (plan.action === 'run') return { language: plan.language };
+  if (plan.action === 'save') { saveAs(path, 'A website needs a file name so its other files can find it. Use index.html, or a free name.'); return null; }
+  const id = await pickUntitledLanguage(path);
+  return id ? { language: id } : null;
 }
 // Imports a copy of picked files or a whole folder from this PC into the open project (text files only, no .git or node_modules).
 function pickFromPc(folder) {
@@ -410,6 +465,7 @@ function ensureRunPanel() {
     onDiagnostics: (diags) => ed?.setDiagnostics(diags),
     onPreview: () => openPreview(),
     me: () => ME(),
+    resolveRun,
   });
   return runPanel;
 }
@@ -979,7 +1035,7 @@ function disconnectProject() {
   sceneBind?.destroy(); scenePres?.dispose(); sceneBind = scenePres = null;
   preview?.dispose(); preview = null;
   P.proj.release(); P.scene?.release();
-  P = null;
+  P = null; unsavedLang.clear();
 }
 async function connectProject(id) {
   if (P?.id === id) return;
@@ -997,6 +1053,7 @@ async function connectProject(id) {
     S.openTabs = S.openTabs.map(path => moves.get(path) ?? path);
     if (next) openFile(next);
     const files = filesMap(proj.doc);
+    for (const path of [...unsavedLang.keys()]) if (!files.has(path)) unsavedLang.delete(path); // renamed or deleted
     for (const path of [...S.openTabs]) if (!files.has(path)) closeTab(path);
     renderTree(); renderTabs();
   }));
@@ -1157,7 +1214,8 @@ const A = {
   file: (b) => openFile(b.dataset.path),
   goto: async (b) => { await openFile(b.dataset.path); ed?.reveal(+b.dataset.line, +b.dataset.col || 1); },
   'close-tab': (b) => closeTab(b.dataset.path),
-  'run-file': () => { if (UNTITLED.test(S.active ?? '')) { toast('Name the file first (for example main.py), then run it.', 'info'); return saveAs(); } ensureRunPanel().run(); },
+  'run-file': () => ensureRunPanel().run(),
+  'set-language': () => { if (P && isUntitled(S.active)) pickUntitledLanguage(S.active); },
   'preview-open': () => openPreview(),
   'add-menu': (b) => popover(b, `<div class="menu" role="menu">${PRIMS.map(([p, ic]) => `<button data-act="prim" data-v="${p}" role="menuitem">${icon(ic, 15)} ${p[0].toUpperCase() + p.slice(1)}</button>`).join('')}</div>`),
   prim: async (b) => { closeLayer(); if (!canEdit()) return toast('Viewers can’t edit the scene', 'info'); (await ensureModeler()).add(b.dataset.v); },

@@ -62,12 +62,14 @@ function mixedRows(value) {
 }
 
 // ---------- Widget ----------
-let open = null; // { input, list, rows, active, host, restore, run, rowsFor }
+let open = null; // { input, list, rows, active, host, restore, run, rowsFor, onClose, picked }
 
+// onClose runs when the list is dismissed (Escape, a click outside) without a pick.
 export function closeQuick() {
   const layer = document.querySelector('#layer');
   if (layer && open) layer.innerHTML = '';
-  const restore = open?.restore; open = null;
+  const { restore, onClose, picked } = open ?? {}; open = null;
+  if (!picked) onClose?.();
   restore?.focus?.();
 }
 
@@ -99,12 +101,13 @@ function runActive() {
   const row = open?.rows[open.active];
   if (!row) return;
   if (row.kind === 'command') noteRecent(row.id);
+  open.picked = true; // a pick is not a dismissal, so onClose does not run
   closeQuick();
   row.run?.();
 }
 
 // rowsFor(value) returns { placeholder, rows }. value is the text already in the input.
-export function openQuickInput({ value = '', rowsFor }) {
+export function openQuickInput({ value = '', rowsFor, onClose }) {
   const layer = document.querySelector('#layer');
   if (!layer) return;
   const restore = document.activeElement;
@@ -112,7 +115,7 @@ export function openQuickInput({ value = '', rowsFor }) {
     <input class="qi-input" id="qi-input" role="combobox" aria-autocomplete="list" aria-controls="qi-list" aria-expanded="true" autocomplete="off" spellcheck="false" value="${esc(value)}">
     <div class="qi-list" id="qi-list" role="listbox"></div></div>`;
   const input = document.querySelector('#qi-input'), list = document.querySelector('#qi-list');
-  open = { input, list, rows: [], active: 0, restore, rowsFor };
+  open = { input, list, rows: [], active: 0, restore, rowsFor, onClose };
   paint();
   input.focus();
   input.setSelectionRange(input.value.length, input.value.length);
@@ -123,6 +126,7 @@ export function openQuickInput({ value = '', rowsFor }) {
     else if (e.key === 'PageDown') { e.preventDefault(); setActive(open.active + 10); }
     else if (e.key === 'PageUp') { e.preventDefault(); setActive(open.active - 10); }
     else if (e.key === 'Enter') { e.preventDefault(); runActive(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeQuick(); }
   });
   list.addEventListener('mousemove', (e) => { const r = e.target.closest('.qi-row'); if (r && +r.dataset.i !== open.active) setActive(+r.dataset.i); });
   list.addEventListener('click', (e) => { const r = e.target.closest('.qi-row'); if (r) { setActive(+r.dataset.i); runActive(); } });
@@ -134,9 +138,9 @@ export function openPalette(value = '') {
   openQuickInput({ value, rowsFor: mixedRows });
 }
 
-// A pick list: items { label, desc?, run }. Used by Color Theme.
-export function quickPick({ placeholder = '', items }) {
-  openQuickInput({ value: '', rowsFor: (q) => ({ placeholder, rows: rankItems(items, q, { key: (i) => i.label }).map(({ item, positions }) => ({ ...item, positions })) }) });
+// A pick list: items { label, desc?, run }. Used by Color Theme and the run language list. onClose: dismissed without a pick.
+export function quickPick({ placeholder = '', items, onClose }) {
+  openQuickInput({ value: '', onClose, rowsFor: (q) => ({ placeholder, rows: rankItems(items, q, { key: (i) => i.label }).map(({ item, positions }) => ({ ...item, positions })) }) });
 }
 
 // Commands owned by the palette. main.js calls this once.
