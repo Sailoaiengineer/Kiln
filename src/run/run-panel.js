@@ -109,6 +109,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   let teamTerms = new Map(); // termId -> teammate terminal, for the picker
   let listedFor = null; // project the shared-terminal list was last fetched for
   let typed = ''; // stdin line being typed in the Output tab; sent on Enter
+  let inputClosed = false; // Ctrl+D ended the input of this run
   let diags = [];
   const collapsedFiles = new Set(); // problem files the user folded
   let maximized = false;
@@ -163,8 +164,13 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     if (d === '\x03') return stop();
     if (!runId || d.startsWith('\x1b')) return;
     for (const ch of d) {
+      if (inputClosed) return;
       if (ch === '\r') { out.write('\r\n'); send({ t: 'run.stdin', runId, data: `${typed}\n` }); typed = ''; }
       else if (ch === '\x7f') { if (typed) { typed = typed.slice(0, -1); out.write('\b \b'); } }
+      else if (ch === '\x04') { // Ctrl+D: send the typed text as it is, else end the input (the program sees end of file)
+        if (typed) { send({ t: 'run.stdin', runId, data: typed }); typed = ''; }
+        else { inputClosed = true; send({ t: 'run.stdin.end', runId }); out.write(`${DIM('[end of input]')}\r\n`); }
+      }
       else if (ch >= ' ') { typed += ch; out.write(ch); }
     }
   }
@@ -182,6 +188,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   function finish(m) {
     runId = null;
     typed = '';
+    inputClosed = false;
     const secs = ((m.durationMs ?? 0) / 1000).toFixed(1);
     let text, tone;
     if (m.timedOut) { text = `Timed out after ${secs} s`; tone = 'warn'; }
@@ -221,6 +228,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     out.clear();
     out.focus();
     typed = '';
+    inputClosed = false;
     diags = [];
     renderProblems();
     onDiagnostics?.([]);

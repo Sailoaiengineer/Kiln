@@ -92,6 +92,21 @@ test('stdin reaches the program and its answer streams back', async () => {
   } finally { await t.close(); }
 });
 
+test('run.stdin.end closes the input, so a program that reads to the end gets on', async () => {
+  const { t, owner, projectId } = await setup({ 'all.py': 'import sys\nprint("got " + repr(sys.stdin.read()))\n' });
+  try {
+    const c = wsClient(t.port, owner.token); await c.opened;
+    const seen = record(c);
+    const started = await c.request({ t: 'run.start', projectId, entry: 'all.py' });
+    c.send({ t: 'run.stdin', runId: started.runId, data: 'one\ntwo' });
+    c.send({ t: 'run.stdin.end', runId: started.runId });
+    const exit = await c.next((m) => m.t === 'run.exit' && m.runId === started.runId, 15000);
+    assert.equal(exit.code, 0);
+    assert.ok(outputOf(seen, started.runId).includes("got 'one\\ntwo'"), outputOf(seen, started.runId));
+    c.close();
+  } finally { await t.close(); }
+});
+
 test('kill stops a running program; only its owner may kill or feed it', async () => {
   const { t, owner, projectId } = await setup({ 'slow.py': SLOW });
   try {
@@ -217,6 +232,23 @@ test('a staged run reports errors as Untitled-N on the right line, never the sta
     assert.ok(!JSON.stringify(exit.diagnostics).includes('main.py'), JSON.stringify(exit.diagnostics));
     assert.ok(outputOf(seen, started.runId).includes('Untitled-1'), outputOf(seen, started.runId));
     assert.ok(!outputOf(seen, started.runId).includes('main.py'), outputOf(seen, started.runId));
+    c.close();
+  } finally { await t.close(); }
+});
+
+test('a staged program that prints its own file name keeps its words; only error locations are renamed', async () => {
+  const src = 'import sys\nprint("main.py")\nprint("see main.py", file=sys.stderr)\nraise ValueError("main.py")\n';
+  const { t, owner, projectId } = await setup({ 'Untitled-1': src });
+  try {
+    const c = wsClient(t.port, owner.token); await c.opened;
+    const seen = record(c);
+    const started = await c.request({ t: 'run.start', projectId, entry: 'Untitled-1', language: 'python' });
+    const exit = await c.next((m) => m.t === 'run.exit' && m.runId === started.runId, 15000);
+    assert.notEqual(exit.code, 0);
+    assert.equal(outputOf(seen, started.runId, 'stdout'), 'main.py\n');
+    const err = outputOf(seen, started.runId, 'stderr');
+    assert.ok(err.includes('see main.py\n'), err);
+    assert.ok(err.includes('Untitled-1", line 4'), err);
     c.close();
   } finally { await t.close(); }
 });
