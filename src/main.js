@@ -787,10 +787,11 @@ const TABS = [['profile', 'user', 'Profile'], ['members', 'users', 'Members'], [
 // Settings editor: a search box, a table of contents on the left and one row per setting.
 function renderSettings() {
   if (isPersonal() && S.settingsTab === 'members') S.settingsTab = 'profile';
+  if (auth.isLocalOnly() && S.settingsTab === 'privacy') S.settingsTab = 'profile';
   $('#v-page').innerHTML = `<div class="page-editor">
     <div class="tab-head">${icon('settings', 14)}<span>Settings</span></div>
     <div class="set-search">${icon('search', 14)}<input class="input" id="set-q" placeholder="Search settings" aria-label="Search settings"></div>
-    <div class="settings"><nav class="set-nav" aria-label="Settings sections">${TABS.filter(([k]) => !isPersonal() || k !== 'members').map(([k, , t]) => `<button class="${S.settingsTab === k ? 'on' : ''}" data-act="set-tab" data-v="${k}"${S.settingsTab === k ? ' aria-current="true"' : ''}>${t}</button>`).join('')}</nav>
+    <div class="settings"><nav class="set-nav" aria-label="Settings sections">${TABS.filter(([k]) => (!isPersonal() || k !== 'members') && (!auth.isLocalOnly() || k !== 'privacy')).map(([k, , t]) => `<button class="${S.settingsTab === k ? 'on' : ''}" data-act="set-tab" data-v="${k}"${S.settingsTab === k ? ' aria-current="true"' : ''}>${t}</button>`).join('')}</nav>
     <div class="set-main"><div class="set-in" id="set-in">${settingsBody()}</div></div></div></div>`;
   $('#set-q').addEventListener('input', applySettingsFilter);
 }
@@ -804,10 +805,10 @@ function applySettingsFilter() {
 }
 function settingsBody() {
   const t = S.settingsTab, me = ME();
-  if (t === 'profile') return `<div class="set-sec"><h2 class="title">Profile</h2><div class="profile">${av(D.me, 'xl', false)}<div><div class="title">${esc(me.name)}</div><div class="muted">${esc(me.email)}</div><div class="faint">${esc(me.title || '')}${me.role ? ` · ${esc(me.role)} in ${esc(project()?.name ?? '')}` : ''}</div></div></div></div>
+  if (t === 'profile') return `<div class="set-sec"><h2 class="title">Profile</h2><div class="profile">${av(D.me, 'xl', false)}<div><div class="title">${esc(me.name)}</div>${auth.isLocalOnly() ? '' : `<div class="muted">${esc(me.email)}</div>`}<div class="faint">${esc(me.title || '')}${me.role ? ` · ${esc(me.role)} in ${esc(project()?.name ?? '')}` : ''}</div></div></div></div>
     <form class="set-sec" data-form="profile"><h2 class="title">Account details</h2>
       ${setRow('Profile', 'Display Name', 'Shown to teammates in chat, on cursors and in the member list.', `<input class="input" name="name" value="${esc(me.name)}" maxlength="80" required>`)}
-      <div class="set-row" data-set-row><span class="set-meta"><span class="set-name" id="em-label"><b>Profile:</b> Email Address</span><span class="set-desc">Used to sign in and for account messages.</span></span><span class="set-ctl"><input class="input" value="${esc(me.email)}" readonly aria-readonly="true" aria-labelledby="em-label"><span class="email-status" id="email-status">${emailStatusHtml()}</span></span></div>
+      ${auth.isLocalOnly() ? '' : `<div class="set-row" data-set-row><span class="set-meta"><span class="set-name" id="em-label"><b>Profile:</b> Email Address</span><span class="set-desc">Used to sign in and for account messages.</span></span><span class="set-ctl"><input class="input" value="${esc(me.email)}" readonly aria-readonly="true" aria-labelledby="em-label"><span class="email-status" id="email-status">${emailStatusHtml()}</span></span></div>`}
       ${setRow('Profile', 'Title', 'Your role or job, shown under your name.', `<input class="input" name="title" value="${esc(me.title || '')}" maxlength="80">`)}
       ${setRow('Profile', 'Colour', 'Your colour for cursors and avatars.', `<input type="color" name="color" value="${esc(me.color)}" aria-label="Your colour for cursors and avatars">`)}
       <div class="save-bar"><button class="btn primary lg" type="submit">Save changes</button></div></form>`;
@@ -1231,7 +1232,7 @@ const A = {
     if (!token) throw new Error('That isn’t a Kiln invite link');
     location.hash = 'invite=' + token;
   }),
-  'ws-menu': (b) => popover(b, `<div class="menu" role="menu">${sortProjects(D.projects).map((p) => `<button role="menuitem" data-act="open-project" data-id="${esc(p.id)}">${icon(p.personal ? 'user' : p.icon || 'code-xml', 15)} ${esc(projectLabel(p))}${p.id === S.project ? `<span style="margin-left:auto">${icon('check', 14)}</span>` : ''}</button>`).join('')}<hr><button role="menuitem" data-act="new-project">${icon('plus', 15)} New Project...</button><button role="menuitem" data-act="go" data-v="hub">${icon('layout-grid', 15)} All projects</button><button role="menuitem" data-act="sign-out">${icon('log-out', 15)} Sign out</button></div>`),
+  'ws-menu': (b) => popover(b, `<div class="menu" role="menu">${sortProjects(D.projects).map((p) => `<button role="menuitem" data-act="open-project" data-id="${esc(p.id)}">${icon(p.personal ? 'user' : p.icon || 'code-xml', 15)} ${esc(projectLabel(p))}${p.id === S.project ? `<span style="margin-left:auto">${icon('check', 14)}</span>` : ''}</button>`).join('')}<hr><button role="menuitem" data-act="new-project">${icon('plus', 15)} New Project...</button><button role="menuitem" data-act="go" data-v="hub">${icon('layout-grid', 15)} All projects</button>${auth.isLocalOnly() ? '' : `<button role="menuitem" data-act="sign-out">${icon('log-out', 15)} Sign out</button>`}</div>`),
   go: (b) => { closeLayer(); location.hash = b.dataset.v; },
   toast: (b) => toast(b.dataset.msg, 'info'),
   close: () => closeLayer(),
@@ -1393,7 +1394,7 @@ registerCommands([
   { id: 'notifications.toggleList', title: 'Toggle Notifications', category: 'Notifications', run: () => toggleNotifs() },
   { id: 'notifications.toggleDoNotDisturbMode', title: 'Toggle Do Not Disturb Mode', category: 'Notifications', run: () => A['notif-dnd']() },
   { id: 'notifications.clearAll', title: 'Clear All Notifications', category: 'Notifications', run: () => A['notif-clear']() },
-  { id: 'kiln.signOut', title: 'Sign Out', category: 'Kiln', run: () => A['sign-out']() },
+  { id: 'kiln.signOut', title: 'Sign Out', category: 'Kiln', when: () => !auth.isLocalOnly(), run: () => A['sign-out']() },
   { id: 'kiln.github.import', title: 'Import from GitHub...', category: 'Kiln', run: () => A['gh-import']() },
 ]);
 setTheme(getTheme());
@@ -1411,6 +1412,7 @@ async function ensurePersonal() {
 async function boot() {
   const frag = auth.consumeAuthFragment?.();
   if (frag?.error) toast(frag.error === 'email_in_use' ? 'An account with this email already exists. Sign in with your password.' : `Sign-in failed (${frag.error})`, 'triangle-alert');
+  await auth.ensureLocalSession(); // desktop app on This computer: opens as its one local account, no sign-in
   if (!getToken()) return route();
   try {
     rt.connect();
@@ -1421,6 +1423,7 @@ async function boot() {
       try { const r = await post(`/api/invites/${encodeURIComponent(invite)}/accept`); target = r.projectId ?? target; toast('You joined the project'); }
       catch (e) { toast(`Invite: ${e.message}`, 'triangle-alert'); }
     }
+    await auth.me(); // sets local mode before the shell is built
     await loadBootstrap(null);
     const personal = await ensurePersonal(); // every user has one, so the switcher always lists it
     target = pickStartProject(D.projects, target) ?? personal;
@@ -1428,7 +1431,7 @@ async function boot() {
     if (target) await connectProject(target);
     renderNotifs(); renderOnline();
     // Welcome opens at start while "Show welcome page on startup" is on (the default, as in VS Code); otherwise straight to the editor.
-    if (location.hash === '#signin' || !location.hash) location.hash = target && !showOnStartup() ? 'code' : 'hub';
+    if (location.hash === '#signin' || !location.hash) location.hash = target && (auth.isLocalOnly() || !showOnStartup()) ? 'code' : 'hub';
     route();
     openFirstFile(); // connectProject skipped it while the start page was still showing
     loadAccount(); // fills the verification banner once the shell exists
@@ -1457,7 +1460,7 @@ function registerShellCommands() {
     { id: 'workbench.view.explorer', title: 'Show Explorer', category: 'View', keys: 'Ctrl+Shift+E', when: () => !!P, run: () => showView('code') },
     { id: 'workbench.view.search', title: 'Show Search', category: 'View', keys: 'Ctrl+Shift+F', when: () => !!P, run: () => showView('search') },
     { id: 'workbench.view.scm', title: 'Show Source Control', category: 'View', keys: 'Ctrl+Shift+G', when: () => !!P, run: () => showView('scm') },
-    { id: 'kiln.signOut', title: 'Sign Out', category: 'File', run: () => A['sign-out']() },
+    { id: 'kiln.signOut', title: 'Sign Out', category: 'File', when: () => !auth.isLocalOnly(), run: () => A['sign-out']() },
     { id: 'kiln.help.shortcuts', title: 'Keyboard Shortcuts', category: 'Help', run: showShortcuts },
     { id: 'kiln.help.about', title: 'About Kiln', category: 'Help', run: showAbout },
   ]);
