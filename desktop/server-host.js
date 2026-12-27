@@ -1,5 +1,5 @@
 // Runs the Kiln server inside the desktop app (local mode). Plain Node, no electron import, so node:test runs it.
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import net from 'node:net';
@@ -146,6 +146,7 @@ export async function startLocalServer({ dataRoot, distDir, log, sandbox, server
       log,
       ...oauthKeys, // overrides GITHUB_/GOOGLE_CLIENT_* env only for a provider saved in the app
       oauthHandoff: true, // sign-in finishes in the system browser and is claimed by the app (server/modules/auth/oauth.js)
+      localSignIn: true, // the app window trades issueLocalSecret() for its session (server/modules/auth/index.js)
       githubRepoOAuth: false,
     });
     try {
@@ -168,6 +169,12 @@ export async function startLocalServer({ dataRoot, distDir, log, sandbox, server
       setOAuth: async (provider, clientId, clientSecret) => {
         const keys = await saveOAuthKeys(root, provider, clientId, clientSecret);
         config[provider] = keys[provider];
+      },
+      // A new random one-time secret for the app window. Only its hash goes to the server, and it is never written to disk or logged.
+      issueLocalSecret: () => {
+        const secret = randomBytes(32).toString('base64url');
+        app.ctx.services.auth.setLocalClaim(createHash('sha256').update(secret).digest('hex'));
+        return secret;
       },
     };
   }

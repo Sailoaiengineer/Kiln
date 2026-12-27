@@ -1,5 +1,5 @@
 // End-to-end test of the desktop app: launches the real Electron main process with Playwright,
-// signs up in local mode, creates a project, and checks the sandbox and window policy.
+// opens This computer as its local account (no sign-in), creates a project, and checks the sandbox and window policy.
 // Needs a display: run it as `xvfb-run -a node --test test/e2e.test.js` on Linux without DISPLAY.
 // The web app must be built first (`npm run build:web`), because local mode serves ../dist.
 import { test, after } from 'node:test';
@@ -51,23 +51,19 @@ async function launch() {
   return { app, root };
 }
 
-test('desktop app signs up, creates a project and keeps the page sandboxed', { skip, timeout: TIMEOUT }, async () => {
+test('desktop app opens as the local account, creates a project and keeps the page sandboxed', { skip, timeout: TIMEOUT }, async () => {
   const { app } = await launch();
   try {
     const page = await app.firstWindow({ timeout: TIMEOUT });
-    await page.waitForSelector('form[data-form="signin"]', { timeout: TIMEOUT });
 
-    // Sign up with a fresh account.
-    await page.click('button[data-act="sign-mode"]');
-    await page.waitForSelector('form[data-form="signup"]');
-    const email = `e2e-${Date.now()}@kiln.test`;
-    await page.fill('form[data-form="signup"] input[name="name"]', 'E2E Tester');
-    await page.fill('form[data-form="signup"] input[name="email"]', email);
-    await page.fill('form[data-form="signup"] input[name="password"]', 'e2e-password-123');
-    await page.click('form[data-form="signup"] button[type="submit"]');
+    // This computer: no sign-in and no email banner. The window trades the app's one-time secret for its session.
+    await page.waitForFunction(() => location.hash === '#code' && !!localStorage.getItem('kiln.token'), null, { timeout: TIMEOUT });
+    assert.equal(await page.locator('form[data-form="signin"]').count(), 0, 'no sign-in form in local mode');
+    assert.equal(await page.locator('.verify-banner').count(), 0, 'no email banner in local mode');
+
+    // Create a project through the dialog, from the start page.
+    await page.evaluate(() => { location.hash = 'hub'; });
     await page.waitForSelector('button[data-act="new-project"]', { timeout: TIMEOUT });
-
-    // Create a project through the dialog.
     const projectName = `e2e-project-${Date.now()}`; // the server accepts letters, digits, dot, dash and underscore
     await page.click('button[data-act="new-project"]');
     await page.fill('#pd', projectName);

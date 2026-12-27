@@ -112,6 +112,8 @@ function main() {
   });
   // Google and GitHub sign-in on This computer. Only the app window, and only while it shows the local server.
   const localFor = (e) => (fromApp(e) && localServer && appOrigin === new URL(localServer.url).origin ? localServer : null);
+  // Local mode: the app window asks for a one-time secret to trade for its session (server/modules/auth). Only that window gets one.
+  ipcMain.handle('kiln:local:secret', (e) => localFor(e)?.issueLocalSecret() ?? null);
   const PROVIDER_RE = /^(github|google)$/;
   ipcMain.handle('kiln:signin:status', (e) => localFor(e)?.oauthStatus() ?? null);
   ipcMain.handle('kiln:signin:save', async (e, provider, clientId, clientSecret) => {
