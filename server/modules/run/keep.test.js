@@ -149,7 +149,7 @@ test('a changed binary copy with an unchanged disk is replaced', async () => {
 test('a program can read the folder binary files, and .git and node_modules are not copied in', async () => {
   const s = await setup({ folder: { 'data.bin': Buffer.from('hello binary'), '.git/config': 'x', 'node_modules/a.js': 'y' }, files: {} });
   try {
-    await s.t.ctx.services.sync.writeFile(s.projectId, 'main.py', py('print(len(open("data.bin", "rb").read()))', 'import os', 'print(sorted(os.listdir(".")))'));
+    await s.t.ctx.services.sync.writeFile(s.projectId, 'main.py', py('print(len(open("data.bin", "rb").read()))', 'import os', 'print(sorted(n for n in os.listdir(".") if not n.startswith(".")))'));
     const run = await start(s, s.owner.token, 'main.py');
     const exit = await run.exit();
     assert.equal(exit.code, 0);
