@@ -234,6 +234,7 @@ function main() {
       return;
     }
     const win = new BrowserWindow({
+      autoHideMenuBar: true, // Kiln draws its own menus; Alt shows the system one (Linux and Windows)
       width: 560,
       height: 680,
       minWidth: 420,
@@ -276,6 +277,7 @@ function main() {
     const { maximized, ...bounds } = restoreBounds(saved, displays());
     creating = { origin };
     const win = new BrowserWindow({
+      autoHideMenuBar: true, // Kiln draws its own menus; Alt shows the system one (Linux and Windows)
       ...bounds,
       minWidth: 960,
       minHeight: 600,
