@@ -1,0 +1,18 @@
+/* Channel settings popover under the channel header. Tokens from src/style.css only. */
+.ch-view { position: relative; }
+.ch-settings { position: absolute; top: 40px; right: 10px; z-index: 5; width: min(300px, calc(100% - 24px)); padding: 8px; display: grid; gap: 6px; border: 1px solid var(--border-strong); border-radius: var(--r-md); background: var(--bg-widget); box-shadow: 0 0 8px #0005; }
+.ch-settings[hidden] { display: none; }
+.ch-pop-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 2px 4px 6px; min-width: 0; }
+.ch-pop-h h3 { margin: 0; font-size: 13px; line-height: 18px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-pop-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
+.ch-pop-item { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 0 8px; border-radius: var(--r-sm); text-align: left; color: var(--text-2); }
+.ch-pop-item:hover { background: var(--bg-elev); color: var(--text); }
+.ch-pop-item.danger { color: var(--danger); }
+.ch-pop-form, .ch-pop-add { display: grid; gap: 8px; }
+.ch-pop-section { margin: 0; padding: 4px 6px 0; font-size: 11px; color: var(--text-3); text-transform: uppercase; letter-spacing: .06em; }
+.ch-pop-people { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; max-height: 220px; overflow: auto; }
+.ch-pop-person { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 4px; color: var(--text); }
+.ch-pop-person .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-pop-text, .ch-pop-note { margin: 0; padding: 0 6px; font-size: 12px; line-height: 16px; color: var(--text-3); }
+.ch-pop-err { margin: 0; padding: 0 6px; font-size: 12px; line-height: 16px; color: var(--danger); }
+.ch-pop-foot { display: flex; justify-content: flex-end; gap: 6px; }

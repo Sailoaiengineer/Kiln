@@ -1,6 +1,6 @@
 # Kiln
 
-Kiln is a code editor that looks and works like VS Code. On its own it is plain: Explorer, Search, Source Control, terminal, run. Once you create a project you can invite members (live cursors) and share your AI API key with them under per-member caps. (The chat, built-in extensions and 3D modeler UI were removed from the app in the plain-VS-Code edition; some server endpoints for them remain.)
+Kiln is a code editor that looks and works like VS Code. On its own it is plain: Explorer, Search, Source Control, Chat, terminal, run. Once you create a project you can invite members (live cursors) and share your AI API key with them under per-member caps. (The built-in extensions, the Kiln AI panel and the 3D modeler UI were removed from the app in the plain-VS-Code edition. Chat is back in the side bar; some server endpoints for the removed parts remain.)
 
 **This is v4:** complete team channels, shared two-way terminals, automatic version history and rollback, email verification and password reset, Google Gemini, Mistral and Ollama AI providers, and preview console debugging — built on top of the v3 GitHub sync, desktop app, 50-member scaling, shared AI edits and 3D modeler.
 
@@ -53,8 +53,8 @@ Kiln works with Anthropic (Claude), OpenAI (GPT), Google Gemini, and Mistral thr
 
 Kiln's editor is meant to look and behave exactly like VS Code (Dark Modern theme, same menus, labels, shortcuts and dialogs). The only differences are Kiln's own features.
 
-- **Removed:** the team chat and channels, the Kiln AI panel, the Run and Preview buttons on the run bar, the 3D modeler entry points, and the built-in extensions (Blender excepted).
-- **Kiln adds, only inside a created project:** project members with live cursors and project chat, and shared AI (each member connects their own API key and grants teammates a monthly cap). The automatic Personal workspace has none of these.
+- **Removed:** the Kiln AI panel, the Run and Preview buttons on the run bar, the 3D modeler entry points, and the built-in extensions (Blender excepted).
+- **Kiln adds, only inside a created project:** project members with live cursors and project chat (Chat in the side bar: channels, direct messages and threads; on This computer or the Personal workspace it says what is needed instead), and shared AI (each member connects their own API key and grants teammates a monthly cap). The automatic Personal workspace has none of these.
 - **Brand:** a flame watermark in the empty editor.
 - **Features added in this edition:** _to be filled in by the integrator._
 
