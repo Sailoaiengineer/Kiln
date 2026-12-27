@@ -92,6 +92,21 @@ test('stdin reaches the program and its answer streams back', async () => {
   } finally { await t.close(); }
 });
 
+test('run.stdin.end closes the input, so a program that reads to the end gets on', async () => {
+  const { t, owner, projectId } = await setup({ 'all.py': 'import sys\nprint("got " + repr(sys.stdin.read()))\n' });
+  try {
+    const c = wsClient(t.port, owner.token); await c.opened;
+    const seen = record(c);
+    const started = await c.request({ t: 'run.start', projectId, entry: 'all.py' });
+    c.send({ t: 'run.stdin', runId: started.runId, data: 'one\ntwo' });
+    c.send({ t: 'run.stdin.end', runId: started.runId });
+    const exit = await c.next((m) => m.t === 'run.exit' && m.runId === started.runId, 15000);
+    assert.equal(exit.code, 0);
+    assert.ok(outputOf(seen, started.runId).includes("got 'one\\ntwo'"), outputOf(seen, started.runId));
+    c.close();
+  } finally { await t.close(); }
+});
+
 test('kill stops a running program; only its owner may kill or feed it', async () => {
   const { t, owner, projectId } = await setup({ 'slow.py': SLOW });
   try {

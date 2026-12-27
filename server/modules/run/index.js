@@ -203,6 +203,10 @@ export default {
           ownRun(runs, msg.runId, user.id).handle.write(data);
           return {};
         }
+        case 'run.stdin.end': {
+          ownRun(runs, msg.runId, user.id).handle.closeStdin();
+          return {};
+        }
         case 'run.kill': {
           ownRun(runs, msg.runId, user.id).handle.kill();
           return {};
