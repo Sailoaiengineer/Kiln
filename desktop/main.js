@@ -7,10 +7,12 @@ import { startLocalServer } from './server-host.js';
 import { defaults, loadSettings, saveSettings, validateServerUrl, addServer, removeServer } from './settings.js';
 import { appOriginOf, externalUrlAction, hardenSession, hardenWebContents, windowWebPreferences } from './security.js';
 import { findDeepLinkArg, parseDeepLink, registerProtocol, routeFor } from './deeplink.js';
+import { openTarget, pathArgs } from './open-path.js';
 import { restoreBounds, trackWindow } from './window-state.js';
 import { buildMenuTemplate } from './menu.js';
 
 const BG = '#181818'; // matches the Kiln title bar / --bg-panel in src/style.css
+const NOT_LOCAL = 'Files on this computer open in "This computer" mode. Choose This computer in the server picker to open them.';
 const here = import.meta.dirname;
 const isDev = !app.isPackaged;
 const smoke = process.env.KILN_DESKTOP_SMOKE; // '1': print KILN_SMOKE_OK <url> after the app page loads; 'picker': same for the picker
@@ -44,6 +46,7 @@ function main() {
   let localServer = null;
   let localStarting = null;
   let pendingRoute = null; // deep-link route waiting for an app window
+  let pendingOpen = []; // { folder, file, line } from the command line, waiting for an app window
   let creating = null; // role of the window whose webContents is being created
   let quitting = false;
 
@@ -66,9 +69,10 @@ function main() {
     else guardOther(contents);
   });
 
-  app.on('second-instance', (_event, argv) => {
+  app.on('second-instance', (_event, argv, workingDirectory) => {
     const link = findDeepLinkArg(argv);
     if (link) handleLink(link);
+    openPaths(argv, workingDirectory);
     focusWindow();
   });
   app.on('open-url', (event, url) => {
@@ -300,6 +304,7 @@ function main() {
     win.webContents.on('did-finish-load', () => {
       if (appWin !== win) return;
       appLoaded = true;
+      sendOpens();
       if (smoke === '1') {
         console.log('KILN_SMOKE_OK', win.webContents.getURL());
         app.quit();
@@ -344,6 +349,30 @@ function main() {
       return serverFailed(err);
     }
     openApp(new URL(server.url).origin, new URL('/', server.url).href);
+  }
+
+  // `kiln <folder|file[:line]>`: files on this computer open in This computer mode only. A bad path gets a plain message.
+  function openPaths(argv, cwd) {
+    for (const arg of pathArgs(argv, { isDev })) {
+      const target = openTarget(arg, { cwd });
+      if (!target.ok) showMessage(target.message);
+      else if (hasChoice && settings.mode !== 'local') showMessage(NOT_LOCAL);
+      else pendingOpen.push({ folder: target.folder, file: target.file, line: target.line });
+    }
+    sendOpens();
+  }
+  // Sends the waiting targets to the app window once it has loaded. The window receives them over kiln:open-path.
+  function sendOpens() {
+    if (!pendingOpen.length || !appWin || appWin.isDestroyed() || !appLoaded) return;
+    const targets = pendingOpen;
+    pendingOpen = [];
+    if (settings.mode !== 'local') return showMessage(NOT_LOCAL);
+    for (const t of targets) appWin.webContents.send('kiln:open-path', t);
+    focusWindow();
+  }
+  function showMessage(message) {
+    log(message);
+    dialog.showMessageBox({ type: 'info', title: 'Kiln', message, buttons: ['OK'] });
   }
 
   // A deep link opens the app window at the route, or waits for it if no app window exists yet.
@@ -403,6 +432,7 @@ function main() {
     }
     const link = findDeepLinkArg(process.argv);
     if (link) handleLink(link);
+    openPaths(process.argv, process.cwd());
     await openFromSettings();
   });
 }
