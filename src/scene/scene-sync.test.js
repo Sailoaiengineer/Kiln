@@ -369,3 +369,20 @@ test('fuzz: 3 peers x 200 random ops with shuffled, delayed delivery converge', 
     }
   }
 });
+
+test('onRemote runs for edits from elsewhere and for undo, but not for the binding\'s own edits', () => {
+  const doc = new Y.Doc();
+  const other = new Y.Doc();
+  const m = new FakeModeler('a');
+  let refreshed = 0;
+  m.h = bindScene(doc, m, { onRemote: () => { refreshed++; } });
+  m.userAdd(cube('own'));
+  assert.equal(refreshed, 0);
+  other.getMap('objects').set('far', new Y.Map(Object.entries(cube('far')).filter(([k]) => k !== 'id')));
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(other));
+  assert.equal(refreshed, 1);
+  assert.ok(m.getObject('far'));
+  m.h.undo();
+  assert.equal(refreshed, 2);
+  assert.equal(m.getObject('own'), undefined);
+});

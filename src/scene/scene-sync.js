@@ -1,6 +1,7 @@
 // Binds the scene Y.Doc (doc.getMap('objects')) to a modeler. No DOM, no THREE.
 // Remote changes reach the modeler through addObject / updateObject / removeObject
 // (which must not echo). Local edits come back in through the handlers returned here.
+// opts.onRemote() runs after changes that came from elsewhere, undo and redo included, so the UI can redraw.
 import * as Y from 'yjs';
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -63,6 +64,10 @@ export function bindScene(doc, modeler, opts = {}) {
 
   const onRemote = (events, tr) => {
     if (destroyed || tr.origin === LOCAL) return;
+    applyRemote(events);
+    opts.onRemote?.();
+  };
+  const applyRemote = (events) => {
     for (const ev of events) {
       if (ev.target === objects) {
         for (const [id, ch] of ev.keys) {

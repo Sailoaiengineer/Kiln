@@ -4,7 +4,7 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
-  defaults, normalize, diff, finalTransform, mayDelete, presets, heldKeys, throttleWait, copyName, selectionCentre, groundOffset,
+  defaults, normalize, diff, finalTransform, mayDelete, presets, heldKeys, throttleWait, copyName, freeName, selectionCentre, groundOffset,
   normalizeSnap, snapOn, effectiveSnap, SNAP_DEFAULTS, viewOffset, frameDistance, TRANSFORM, MATERIAL,
 } from './modeler-model.js';
 import { KEYMAP, actionFor, isMacPlatform } from './modeler-keys.js';
@@ -135,7 +135,6 @@ export function createModeler(host, {
   scene.add(outline);
   const selGroup = new THREE.Group(); scene.add(selGroup);
   let selBoxes = []; // outlines of the selected objects other than the primary
-  let counts = {};
 
   const resolve = (x) => (typeof x === 'string' ? byId.get(x) ?? null : x ?? null);
   const owner = (o) => { while (o && o.userData.id === undefined) o = o.parent; return o ?? null; };
@@ -222,10 +221,9 @@ export function createModeler(host, {
     const n = objects.length;
     const at = pos ? [pos.x, pos.y, pos.z] : [(n % 3) * 1.6 - 1.6, type === 'plane' ? 0.01 : 0.6, Math.floor(n / 3) * -1.6];
     const base = defaults(type);
-    const count = (counts[type] || 0) + 1;
-    const s = normalize({ ...base, id: crypto.randomUUID(), name: count > 1 ? `${base.name} ${count}` : base.name, color, position: at, order: nextOrder(), assetId });
+    const name = freeName(base.name, new Set(objects.map((m) => m.name)));
+    const s = normalize({ ...base, id: crypto.randomUUID(), name, color, position: at, order: nextOrder(), assetId });
     if (!s) throw new Error(`modeler: unknown type ${type}`);
-    counts[type] = count;
     const m = build(s);
     select(m); onChange?.(); onLocalAdd?.(stateOf(m));
     return m;
