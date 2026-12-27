@@ -6,7 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HttpError, str } from '../../lib/http.js';
 import { requireRole, newId } from '../../lib/access.js';
-import { LANGUAGES, detectLanguage, planRun, availability } from './languages.js';
+import { LANGUAGES, detectLanguage, planRun, availability, stageUnnamed } from './languages.js';
 import { parseDiagnostics } from './diagnostics.js';
 import { createSandbox, blockedAncestor, missingImages } from './sandbox.js';
 import { initPreview } from './preview.js';
@@ -36,12 +36,23 @@ function parseArgs(v) {
 }
 
 // listener: { output(runId, stream, data), exit(runId, result) }. Returns { runId, language, handle }.
-async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, args, listener }) {
+// `asLanguage` (optional) runs an unnamed file as that language from a staged copy; the output and diagnostics name `entry`.
+async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, args, asLanguage, listener }) {
   requireRole(ctx.db, projectId, user.id, 'Editor');
   const files = await ctx.services.sync.getProjectFiles(projectId);
   if (!files.has(entry)) throw new HttpError(400, `No such file: ${entry}`);
-  const language = detectLanguage(entry, files);
+  let language = detectLanguage(entry, files);
+  let staged = null;
+  if (asLanguage !== undefined) {
+    if (!LANGUAGES.some((l) => l.id === asLanguage)) throw new HttpError(400, `Unknown language: ${asLanguage}`);
+    language = asLanguage;
+    staged = stageUnnamed(language, entry, files);
+  }
   if (!language) throw new HttpError(400, `${entry} is not a file in a language Kiln can run`);
+  // The name the program sees (staged) and the name the user sees (entry) differ only for an unnamed file.
+  const runFiles = staged?.files ?? files;
+  const runEntry = staged?.entry ?? entry;
+  const shown = (text) => (staged ? text.replace(new RegExp(`(?<![\\w.-])${runEntry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\w)`, 'g'), entry) : text);
   const toolchain = (await languages(ctx, sandbox)).find((l) => l.id === language);
   if (!toolchain?.available) throw new HttpError(400, `${toolchain?.name ?? language} is not installed on this computer (or not on PATH). Install it, restart Kiln, and run again.`);
   if ([...runs.values()].filter((r) => r.userId === user.id).length >= MAX_RUNS_PER_USER) {
@@ -54,14 +65,15 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
   // From the limit checks to runs.set nothing awaits, so concurrent starts cannot both pass.
   const runId = newId('r_');
   let kept = '';
+  // shortcut: a staged name split across two output chunks is not renamed in the live output (diagnostics are parsed from the raw text).
   const onOutput = (stream, data) => {
     if (kept.length < PARSE_CAP) kept += data.slice(0, PARSE_CAP - kept.length);
-    listener.output(runId, stream, data);
+    listener.output(runId, stream, shown(data));
   };
   let handle;
   try {
-    const plan = planRun(language, entry, files, args);
-    handle = sandbox.run({ files, steps: plan.steps, limits: LIMITS, image: plan.image, env: { ...hostEnv(ctx), ...plan.env }, onOutput });
+    const plan = planRun(language, runEntry, runFiles, args);
+    handle = sandbox.run({ files: runFiles, steps: plan.steps, limits: LIMITS, image: plan.image, env: { ...hostEnv(ctx), ...plan.env }, onOutput });
   } catch (e) {
     throw new HttpError(400, e.message); // planRun and the sandbox reject bad input with plain errors
   }
@@ -70,7 +82,8 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
 
   const finish = (result) => {
     runs.delete(runId);
-    listener.exit(runId, { ...result, diagnostics: parseDiagnostics(language, kept, handle.workdir) });
+    const diagnostics = parseDiagnostics(language, kept, handle.workdir).map((d) => ({ ...d, file: d.file === runEntry ? entry : d.file, message: shown(d.message) }));
+    listener.exit(runId, { ...result, diagnostics });
     ctx.hub.publish(`project:${projectId}`, { t: 'run.finished', projectId, userId: user.id, runId, entry, code: result.code ?? null, signal: result.signal ?? null, timedOut: !!result.timedOut });
   };
   handle.done.then(finish, (e) => {
@@ -174,11 +187,12 @@ export default {
         case 'run.start': {
           const projectId = str(msg.projectId, 'projectId', { max: 100 });
           const entry = str(msg.entry, 'entry', { max: 500 });
+          const asLanguage = str(msg.language, 'language', { max: 50, optional: true });
           const listener = {
             output: (runId, stream, data) => client.send({ t: 'run.output', runId, stream, data }),
             exit: (runId, result) => client.send({ t: 'run.exit', runId, ...result }),
           };
-          const { runId, language } = await startRun(ctx, runs, sandbox, { user, client, projectId, entry, args: parseArgs(msg.args), listener });
+          const { runId, language } = await startRun(ctx, runs, sandbox, { user, client, projectId, entry, args: parseArgs(msg.args), asLanguage, listener });
           return { runId, language };
         }
         case 'run.stdin': {

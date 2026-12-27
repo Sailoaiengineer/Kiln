@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { LANGUAGES, availability, detectLanguage, planRun } from './languages.js';
+import { LANGUAGES, availability, detectLanguage, planRun, stageUnnamed } from './languages.js';
 import { parseDiagnostics } from './diagnostics.js';
 
 const dirs = [];
@@ -78,6 +78,32 @@ describe('detectLanguage', () => {
     assert.equal(detectLanguage('util.h'), 'c');
     assert.equal(detectLanguage('util.h', ['main.cpp']), 'cpp');
     assert.equal(detectLanguage('util.h', new Map([['main.c', '']])), 'c');
+  });
+});
+
+describe('stageUnnamed', () => {
+  test('names the copy for its language and keeps a taken name free', () => {
+    const files = new Map([['Untitled-1', 'print(1)'], ['main.py', 'print(2)']]);
+    const s = stageUnnamed('python', 'Untitled-1', files);
+    assert.equal(s.entry, 'main2.py');
+    assert.equal(s.files.get('main2.py'), 'print(1)');
+    assert.equal(s.files.get('main.py'), 'print(2)');
+    assert.equal(s.files.has('Untitled-1'), false);
+    assert.equal(files.has('main2.py'), false, 'the project map is not changed');
+  });
+
+  test('Java takes the public class name, and other Java sources are left out', () => {
+    const files = new Map([['Untitled-1', 'public class Hello { public static void main(String[] a) {} }'], ['Other.java', 'class Other {}']]);
+    const s = stageUnnamed('java', 'Untitled-1', files);
+    assert.equal(s.entry, 'Hello.java');
+    assert.deepEqual([...s.files.keys()], ['Hello.java']);
+  });
+
+  test('C leaves out other .c files, but keeps headers and other kinds', () => {
+    const files = new Map([['Untitled-1', 'int main(void){return 0;}'], ['helper.c', 'int x;'], ['util.h', ''], ['notes.txt', '']]);
+    const s = stageUnnamed('c', 'Untitled-1', files);
+    assert.equal(s.entry, 'main.c');
+    assert.deepEqual([...s.files.keys()].sort(), ['main.c', 'notes.txt', 'util.h']);
   });
 });
 

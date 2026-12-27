@@ -74,7 +74,7 @@ export const LANGUAGES = [
     }),
   },
   {
-    id: 'c', name: 'C', extensions: ['.c'], image: 'gcc:14', probe: ['gcc', '--version'],
+    id: 'c', name: 'C', extensions: ['.c'], image: 'gcc:14', probe: ['gcc', '--version'], clash: true,
     plan: (entry, files, args) => ({
       steps: [
         step('compile', ['gcc', '-std=c17', '-O1', '-Wall', '-fdiagnostics-color=never', ...sourcesFor(entry, files, ['.c']), '-o', 'main', '-lm'], COMPILE_MS, 1024),
@@ -84,7 +84,7 @@ export const LANGUAGES = [
     }),
   },
   {
-    id: 'cpp', name: 'C++', extensions: ['.cpp', '.cc', '.cxx'], image: 'gcc:14', probe: ['g++', '--version'],
+    id: 'cpp', name: 'C++', extensions: ['.cpp', '.cc', '.cxx'], image: 'gcc:14', probe: ['g++', '--version'], clash: true,
     plan: (entry, files, args) => ({
       steps: [
         step('compile', ['g++', '-std=c++20', '-O1', '-Wall', '-fdiagnostics-color=never', ...sourcesFor(entry, files, ['.cpp', '.cc', '.cxx']), '-o', 'main', '-lm'], COMPILE_MS, 1024),
@@ -94,7 +94,8 @@ export const LANGUAGES = [
     }),
   },
   {
-    id: 'go', name: 'Go', extensions: ['.go'], image: 'golang:1.24', probe: ['go', 'version'],
+    // clash: the plan builds every source of the kind together ('folder': only those beside the entry).
+    id: 'go', name: 'Go', extensions: ['.go'], image: 'golang:1.24', probe: ['go', 'version'], clash: 'folder',
     plan: (entry, files, args) => {
       const dir = dirname(entry);
       // With go.mod: build the entry's package. Without: build the .go files beside the entry as one package.
@@ -108,7 +109,7 @@ export const LANGUAGES = [
     },
   },
   {
-    id: 'java', name: 'Java', extensions: ['.java'], image: 'eclipse-temurin:21', probe: ['javac', '-version'],
+    id: 'java', name: 'Java', extensions: ['.java'], image: 'eclipse-temurin:21', probe: ['javac', '-version'], clash: true,
     plan: (entry, files, args) => {
       // Class name = path under src/ (or src/main/java/) without .java. Works when the package matches the folder.
       const cls = entry.replace(/\.java$/, '').replace(/^(src\/main\/java|src)\//, '').replace(/\//g, '.');
@@ -150,7 +151,7 @@ export const LANGUAGES = [
     plan: (entry, _files, args) => ({ steps: [step('run', ['dotnet', 'fsi', '--nologo', entry, ...args], RUN_MS, RUN_MB)], env: DOTNET_ENV }),
   },
   {
-    id: 'kotlin', name: 'Kotlin', extensions: ['.kt', '.kts'], image: 'danysk/kotlin:2.3.0-jdk22', probe: ['kotlinc', '-version'],
+    id: 'kotlin', name: 'Kotlin', extensions: ['.kt', '.kts'], image: 'danysk/kotlin:2.3.0-jdk22', probe: ['kotlinc', '-version'], clash: true,
     plan: (entry, files, args) => (ext(entry) === '.kts'
       // A script compiles and runs in one step, so it gets the compile limit.
       ? { steps: [step('run', ['kotlinc', '-script', entry, ...args], SLOW_COMPILE_MS)], env: KOTLIN_ENV }
@@ -163,7 +164,7 @@ export const LANGUAGES = [
       }),
   },
   {
-    id: 'swift', name: 'Swift', extensions: ['.swift'], image: 'swift:6.0', probe: ['swiftc', '--version'],
+    id: 'swift', name: 'Swift', extensions: ['.swift'], image: 'swift:6.0', probe: ['swiftc', '--version'], clash: true,
     plan: (entry, files, args) => ({
       steps: [
         step('compile', ['swiftc', '-O', ...sourcesFor(entry, files, ['.swift']), '-o', 'main'], SLOW_COMPILE_MS),
@@ -295,6 +296,29 @@ export function detectLanguage(path, files) {
   const e = ext(path);
   if (e === '.h') return pathsOf(files).some((f) => ['.cpp', '.cc', '.cxx', '.hpp'].includes(ext(f))) ? 'cpp' : 'c';
   return LANGUAGES.find((l) => l.extensions.includes(e))?.id ?? null;
+}
+
+// Copy of the project for running an unnamed file as `language`. The entry is written under the name that language reads
+// (main.<ext>, or the public class name for Java), beside the original, which is left out. A name already taken gets a number.
+// Sources of the same kind that a clash-flagged plan would build together are left out, so they cannot break the program.
+// Returns { entry, files } with new paths and a new Map; the project files are not changed.
+export function stageUnnamed(languageId, entry, files) {
+  const lang = LANGUAGES.find((l) => l.id === languageId);
+  if (!lang) throw new Error(`no run plan for language "${languageId}"`);
+  const text = files.get(entry) ?? '';
+  const dir = dirname(entry);
+  const prefix = dir === '.' ? '' : `${dir}/`;
+  const ext0 = lang.extensions[0];
+  const base = lang.id === 'java' ? (text.match(/public\s+(?:final\s+|abstract\s+)?(?:class|interface|enum|record)\s+(\w+)/)?.[1] ?? 'Main') : 'main';
+  const staged = new Map();
+  for (const [p, content] of files) {
+    const clashes = lang.clash && lang.extensions.includes(ext(p)) && (lang.clash === true || dirname(p) === dir);
+    if (p !== entry && !clashes) staged.set(p, content);
+  }
+  let name = `${prefix}${base}${ext0}`;
+  for (let n = 2; staged.has(name); n++) name = `${prefix}${base}${n}${ext0}`;
+  staged.set(name, text);
+  return { entry: name, files: staged };
 }
 
 // Steps, env and docker image for running `entry`. Throws on a bad language, entry or args (trust boundary).
