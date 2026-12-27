@@ -49,7 +49,7 @@ export default {
     const trackedPaths = (projectId) => db.prepare('SELECT path FROM folder_files WHERE project_id = ?').all(projectId).map((r) => r.path);
     const linkRow = (projectId) => db.prepare('SELECT project_id AS projectId, owner_id AS ownerId, path FROM folder_links WHERE project_id = ?').get(projectId);
 
-    const note = (link, text) => { link.notices.push(text); if (link.notices.length > MAX_NOTICES) link.notices.shift(); };
+    const note = (link, text) => { link.notices.push(text); link.fresh.push(text); if (link.notices.length > MAX_NOTICES) link.notices.shift(); };
     // Kiln's text for a path right now (Yjs), so each decision sees the latest edit.
     const docText = async (link, path) => {
       const t = projectFiles(await sync().getDoc(`project:${link.projectId}`)).get(path);
@@ -81,7 +81,7 @@ export default {
       const disk = await readDisk(root, path);
       if (disk?.skip) { // binary, huge or linked: Kiln never loads it, never overwrites it, never deletes it
         const kilnChanged = K !== undefined && sha(K) !== B;
-        if (kilnChanged && disk.skip === 'symlink') throw new Error('Not saved: a folder or file on the way is a link.');
+        if (kilnChanged && disk.skip === 'symlink') throw new Error('A folder or file on the way is a link, so it was not saved.');
         if (kilnChanged) await keepCopy(link, path, K);
         if (K !== undefined) await dropDoc(link, path);
         setBase(projectId, path, null);
@@ -132,7 +132,15 @@ export default {
         try { await reconcile(link, p); link.errors.delete(p); }
         catch (e) { link.errors.set(p, e.message); log('warn', 'folder', p, e.message); }
       }
-      return { ok: link.errors.size === 0, errors: [...link.errors].map(([path, message]) => ({ path, message })) };
+      const errors = [...link.errors].map(([path, message]) => ({ path, message }));
+      // The page hears about new copies and about errors that changed, so a failed write is never silent.
+      const key = errors.map((e) => `${e.path}\n${e.message}`).join('\n');
+      const notices = link.fresh.splice(0);
+      if (notices.length || key !== link.errKey) {
+        link.errKey = key;
+        ctx.hub.toUser(link.ownerId, { t: 'folder.status', projectId: link.projectId, errors, notices });
+      }
+      return { ok: errors.length === 0, errors };
     }
 
     const enqueue = (link, fn) => { const run = link.queue.then(fn); link.queue = run.catch(() => {}); return run; };
@@ -165,7 +173,7 @@ export default {
     // Starts watching a linked folder. The first pass is the caller's job (open or the startup pass).
     function start(row) {
       if (links.has(row.projectId)) return links.get(row.projectId);
-      const link = { projectId: row.projectId, ownerId: row.ownerId, root: row.path, last: new Map(), errors: new Map(), notices: [], dirty: new Set(), full: false, timer: null, firstAt: 0, queue: Promise.resolve(), closed: false, watcher: null, unsubscribe: null };
+      const link = { projectId: row.projectId, ownerId: row.ownerId, root: row.path, last: new Map(), errors: new Map(), notices: [], fresh: [], errKey: '', dirty: new Set(), full: false, timer: null, firstAt: 0, queue: Promise.resolve(), closed: false, watcher: null, unsubscribe: null };
       links.set(row.projectId, link);
       try {
         link.watcher = watch(row.path, { recursive: true }, (_event, name) => onDisk(link, name));

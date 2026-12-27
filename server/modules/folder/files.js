@@ -78,7 +78,7 @@ export async function scanFolder(root) {
 export async function writeText(root, rel, text, disk) {
   if (text.length > MAX_FILE) throw new Error('The file is over 1 MB, so it was not saved.');
   const loc = await locate(root, rel);
-  if (loc.skip) throw new Error(loc.skip === 'symlink' ? 'Not saved: a folder or file on the way is a link.' : 'Not saved: the path is not a plain file.');
+  if (loc.skip) throw new Error(loc.skip === 'symlink' ? 'A folder or file on the way is a link, so it was not saved.' : 'The path is not a plain file, so it was not saved.');
   const body = disk?.crlf ? text.replace(/\n/g, '\r\n') : text;
   const dir = dirname(loc.abs);
   await mkdir(dir, { recursive: true });
