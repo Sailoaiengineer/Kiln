@@ -68,6 +68,7 @@ export const MENUS = [
     { cmd: 'workbench.view.explorer', label: 'Explorer' },
     { cmd: 'workbench.view.search', label: 'Search' },
     { cmd: 'workbench.view.scm', label: 'Source Control' },
+    { cmd: 'workbench.view.extensions', label: 'Extensions' },
     { cmd: 'workbench.view.chat', label: 'Chat' },
     SEP,
     { label: 'Appearance', sub: [

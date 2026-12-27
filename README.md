@@ -53,7 +53,7 @@ Kiln works with Anthropic (Claude), OpenAI (GPT), Google Gemini, and Mistral thr
 
 Kiln's editor is meant to look and behave exactly like VS Code (Dark Modern theme, same menus, labels, shortcuts and dialogs). The only differences are Kiln's own features.
 
-- **Removed:** the Kiln AI panel, the Run and Preview buttons on the run bar, the 3D modeler entry points, and the built-in extensions (Blender excepted).
+- **Removed:** the Kiln AI panel, the Run and Preview buttons on the run bar, and the 3D modeler entry points. Extensions run in a sandbox: see [docs/EXTENSIONS.md](docs/EXTENSIONS.md).
 - **Kiln adds, only inside a created project:** project members with live cursors and project chat (Chat in the side bar: channels, direct messages and threads; on This computer or the Personal workspace it says what is needed instead), and shared AI (each member connects their own API key and grants teammates a monthly cap). The automatic Personal workspace has none of these.
 - **Brand:** a flame watermark in the empty editor.
 - **Features added in this edition:** _to be filled in by the integrator._
