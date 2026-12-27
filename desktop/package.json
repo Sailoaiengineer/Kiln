@@ -145,7 +145,33 @@
         "deb"
       ],
       "maintainer": "Kiln contributors <noreply@kiln.invalid>",
-      "executableName": "kiln"
+      "executableName": "kiln",
+      "executableArgs": ["%F"],
+      "mimeTypes": [
+        "text/plain",
+        "inode/directory",
+        "text/html",
+        "text/css",
+        "text/javascript",
+        "application/javascript",
+        "application/json",
+        "application/xml",
+        "text/xml",
+        "text/markdown",
+        "text/yaml",
+        "application/x-yaml",
+        "text/x-python",
+        "text/x-csrc",
+        "text/x-chdr",
+        "text/x-c++src",
+        "text/x-c++hdr",
+        "text/x-java",
+        "text/x-go",
+        "text/x-csharp",
+        "text/rust",
+        "text/x-sh",
+        "application/x-shellscript"
+      ]
     },
     "publish": null,
     "afterPack": "scripts/win-icon.cjs"

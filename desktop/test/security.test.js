@@ -481,7 +481,7 @@ describe('preload.cjs', () => {
   test('exposes exactly the documented keys under window.kilnDesktop and nothing else', () => {
     const { exposed, api } = loadPreload();
     assert.deepEqual(Object.keys(exposed), ['kilnDesktop']);
-    assert.deepEqual(Object.keys(api).sort(), ['chooseFolder', 'isDesktop', 'localSecret', 'onDeepLink', 'openServerPicker', 'openSignIn', 'platform', 'saveSignIn', 'signInStatus', 'version']);
+    assert.deepEqual(Object.keys(api).sort(), ['chooseFolder', 'isDesktop', 'localSecret', 'onDeepLink', 'onOpenPath', 'openServerPicker', 'openSignIn', 'platform', 'saveSignIn', 'signInStatus', 'version']);
   });
 
   test('values have the expected types and never expose ipcRenderer or a channel bridge', () => {
@@ -506,6 +506,26 @@ describe('preload.cjs', () => {
     const { api, ipc } = loadPreload();
     api.openServerPicker();
     assert.deepEqual(ipc.sends, [['kiln:open-picker', []]]);
+  });
+
+  test('onOpenPath delivers only { folder, file, line } with the right types', () => {
+    const { api, ipc } = loadPreload();
+    const got = [];
+    api.onOpenPath((req) => got.push(req));
+    const [listener] = ipc.listeners['kiln:open-path'];
+    listener({}, { folder: '/home/me/p', file: null, line: null });
+    listener({}, { folder: '/home/me/p', file: '/home/me/p/a.py', line: 12 });
+    // Rejected: not an object, empty folder, bad file or line
+    listener({}, null);
+    listener({}, { folder: '', file: null, line: null });
+    listener({}, { folder: '/home/me/p', file: 3, line: null });
+    listener({}, { folder: '/home/me/p', file: null, line: 0 });
+    listener({}, { folder: '/home/me/p', file: null, line: '12' });
+    assert.deepEqual(got, [
+      { folder: '/home/me/p', file: null, line: null },
+      { folder: '/home/me/p', file: '/home/me/p/a.py', line: 12 },
+    ]);
+    assert.throws(() => api.onOpenPath('nope'), { name: 'TypeError' });
   });
 
   test('onDeepLink delivers only valid string routes', () => {
