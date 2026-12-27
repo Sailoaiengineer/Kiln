@@ -13,7 +13,7 @@ import { openDoc, setLocalUser } from './sync/provider.js';
 import { filesMap, listTree, createFile, renameFile, deleteFile, observeFiles, checkPath } from './sync/files.js';
 import { mountRunPanel } from './run/run-panel.js';
 import { guessLanguage } from './run/guess-language.js';
-import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName } from './run/unsaved.js';
+import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, websitePage, websiteName } from './run/unsaved.js';
 import { mountPreview } from './run/preview.js';
 import './shell/shell.css';
 import './shell/dialogs.css';
@@ -349,7 +349,8 @@ function newUntitled() {
   openFile(`Untitled-${n}`);
 }
 // Asks for a name. An Untitled file is suggested main.<ext> for its language, or index.html for a website.
-async function saveAs(path = S.active, label = 'File name (include the extension, e.g. main.py)') {
+// after(to) runs once the file is saved under its new name (Run on a website opens its preview).
+async function saveAs(path = S.active, label = 'File name (include the extension, e.g. main.py)', after) {
   if (!P || !path) return;
   const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : '';
   let hint = path;
@@ -358,11 +359,14 @@ async function saveAs(path = S.active, label = 'File name (include the extension
     if (!P) return;
     hint = dir + suggestedName(untitledLanguage(path), (n) => filesMap(P.proj.doc).has(dir + n), langData);
   }
-  promptDialog('Save As', label, hint, 'Save', (to) => {
+  const site = isUntitled(path) && untitledLanguage(path) === 'html';
+  promptDialog('Save As', label, hint, 'Save', (typed) => {
+    const to = site ? websiteName(typed) : typed;
     if (!to || to === path) return;
     checkPath(to);
     if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists');
     renameFile(P.proj.doc, path, to);
+    if (after && /\.html?$/i.test(to)) after(to);
   });
 }
 function saveFile() {
@@ -396,20 +400,29 @@ async function pickUntitledLanguage(path) {
   try { await serverLanguages(); } catch (e) { toast(`Languages unavailable: ${e.message}`, 'triangle-alert'); return null; }
   const id = await new Promise((resolve) => quickPick({
     placeholder: 'Which language is this?',
-    items: langData.map((l) => ({ label: l.name, desc: l.available === false ? 'not installed' : '', run: () => resolve(l.id) })),
+    items: [{ id: 'html', name: 'HTML (website)' }, ...langData].map((l) => ({ label: l.name, desc: l.available === false ? 'not installed' : '', run: () => resolve(l.id) })),
     onClose: () => resolve(null),
   }));
   if (id) { unsavedLang.set(path, id); applyUntitledLanguage(); }
   return id;
 }
-// Every run goes through here (run panel). Named files run as they are; an Untitled tab gets its language, or stops.
+// The project's pages (.html) as [{ path, text }].
+const projectPages = () => [...filesMap(P.proj.doc).keys()].filter((p) => /\.html?$/i.test(p)).map((path) => ({ path, text: filesMap(P.proj.doc).get(path).toString() }));
+// The page Run shows for a website file (an .html, or the page that uses a .css or .js file), else null.
+const websitePageFor = (path) => (P && path ? websitePage(path, /\.(css|js)$/i.test(path) ? projectPages() : []) : null);
+// Every run goes through here (run panel). A website opens its preview. Named files run as they are; an Untitled tab gets its language, or stops.
 async function resolveRun(path) {
+  const page = websitePageFor(path);
+  if (page) { openPreview(page); return null; }
   if (!isUntitled(path)) return {};
-  const plan = unsavedRunPlan(unsavedLang.get(path), guessOf(path));
-  if (plan.action === 'run') return { language: plan.language };
-  if (plan.action === 'save') { saveAs(path, 'A website needs a file name so its other files can find it. Use index.html, or a free name.'); return null; }
-  const id = await pickUntitledLanguage(path);
-  return id ? { language: id } : null;
+  let plan = unsavedRunPlan(unsavedLang.get(path), guessOf(path));
+  if (plan.action === 'ask') {
+    const id = await pickUntitledLanguage(path);
+    if (!id) return null;
+    plan = unsavedRunPlan(id, null);
+  }
+  if (plan.action === 'save') { saveAs(path, 'Name this website so the preview can open it. Use index.html or any free name.', (to) => openPreview(to)); return null; }
+  return { language: plan.language };
 }
 // Imports a copy of picked files or a whole folder from this PC into the open project (text files only, no .git or node_modules).
 function pickFromPc(folder) {
@@ -466,11 +479,13 @@ function ensureRunPanel() {
     onPreview: () => openPreview(),
     me: () => ME(),
     resolveRun,
+    pageFor: websitePageFor,
   });
   return runPanel;
 }
 let preview = null;
-function openPreview() {
+// page: a project path to show (a website file, see websitePageFor); reloads it even when it is already shown.
+function openPreview(page = '') {
   if (!P) return;
   S.pane = 'preview';
   const run = ensureRunPanel();
@@ -478,6 +493,7 @@ function openPreview() {
   run.show('debug'); // the preview's console lives in the Debug Console tab
   if (S.model === 'off') setModel('split'); else showPane();
   if (location.hash !== '#code') location.hash = 'code';
+  if (page) preview.setPath(page);
 }
 function showPane() {
   $('#m-3d').hidden = S.pane !== '3d';

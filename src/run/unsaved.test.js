@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName } from './unsaved.js';
+import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, websitePage, websiteName, namesPage } from './unsaved.js';
 
 const LIST = [{ id: 'python', extensions: ['.py'] }, { id: 'c', extensions: ['.c'] }];
 
@@ -37,4 +37,34 @@ test('suggestedName gives main.<ext>, index.html for a website, and a free numbe
   assert.equal(suggestedName('html', () => false, LIST), 'index.html');
   assert.equal(suggestedName('html', (n) => n === 'index.html', LIST), 'index-2.html');
   assert.equal(suggestedName(null, () => false, LIST), '');
+});
+
+test('unsavedRunPlan: a tab picked as HTML saves as a website, even with a sure code guess', () => {
+  assert.deepEqual(unsavedRunPlan('html', { id: 'python', sure: true }), { action: 'save' });
+  assert.deepEqual(unsavedRunPlan('html', null), { action: 'save' });
+});
+
+test('websitePage: a page is its own page; a css or js file opens the page that names it', () => {
+  const pages = [{ path: 'about.html', text: '<p>About</p>' }, { path: 'index.html', text: '<link href="css/style.css"><script src="app.js"></script>' }];
+  assert.equal(websitePage('index.html', []), 'index.html');
+  assert.equal(websitePage('about.html', pages), 'about.html');
+  assert.equal(websitePage('css/style.css', pages), 'index.html');
+  assert.equal(websitePage('app.js', pages), 'index.html');
+  assert.equal(websitePage('tool.js', pages), null);
+  assert.equal(websitePage('notes.md', pages), null);
+  assert.equal(websitePage('Untitled-1', pages), null);
+});
+
+test('websiteName adds .html to a name with no extension and keeps other names', () => {
+  assert.equal(websiteName('mysite'), 'mysite.html');
+  assert.equal(websiteName('pages/index'), 'pages/index.html');
+  assert.equal(websiteName('index.html'), 'index.html');
+  assert.equal(websiteName('index.htm'), 'index.htm');
+});
+
+test('namesPage: only a missing document or window counts', () => {
+  assert.equal(namesPage('ReferenceError: document is not defined'), true);
+  assert.equal(namesPage('ReferenceError: window is not defined'), true);
+  assert.equal(namesPage("NameError: name 'window' is not defined"), false);
+  assert.equal(namesPage('hello'), false);
 });
