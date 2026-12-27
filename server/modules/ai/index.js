@@ -90,6 +90,7 @@ export default {
     const box = keyBox(ctx.config.secretKey); // throws at startup when the secret is missing or malformed
     const ollama = { baseUrl: ollamaBase(ctx.config.ollamaUrl) }; // throws at startup on a malformed KILN_OLLAMA_URL
     ollama.enabled = ollama.baseUrl !== null;
+    const aiKeys = ctx.config.aiKeys !== false; // KILN_AI_KEYS=off: no provider key is saved or used; Ollama is unaffected
     const localModels = ollamaModels({ baseUrl: ollama.baseUrl, envModels: ctx.config.ollamaModels, fetch: (u, o) => (ctx.fetch ?? globalThis.fetch)(u, o) });
     // The key for a source: Ollama sources hold no secret.
     const keyFor = (src) => (src.provider === 'ollama' ? '' : box.open(src.enc_key));
@@ -117,7 +118,7 @@ export default {
     const keyView = (k) => ({ id: k.id, provider: k.provider, label: k.label, hint: k.hint, createdAt: k.created_at });
 
     const sourcesFor = (userId) => {
-      const live = (k) => k.provider !== 'ollama' || ollama.enabled; // an Ollama source is listed only while the server has it
+      const live = (k) => (k.provider === 'ollama' ? ollama.enabled : aiKeys); // an Ollama source is listed only while the server has it; provider keys only when aiKeys is on
       const own = db.prepare('SELECT id, provider, label FROM ai_keys WHERE owner_id = ? ORDER BY created_at').all(userId)
         .filter(live).map((k) => ({ id: k.id, label: k.label, provider: k.provider, usedUsd: spent(k.id) / MICRO, capUsd: null })); // own key: spend by everyone on it
       const granted = db.prepare(`SELECT k.id, k.provider, k.label, k.owner_id AS ownerId, ow.name AS ownerName, g.monthly_cap_cents AS cents
@@ -141,6 +142,7 @@ export default {
           .run(row.id, user.id, row.provider, row.label, '', row.hint, row.created_at);
         return keyView(row);
       }
+      if (!aiKeys) throw new HttpError(400, 'This server keeps no AI keys. Local models through Ollama still work.');
       const key = str(body.key, 'key', { min: 20, max: 300 }).trim();
       if (SUBSCRIPTION.test(key)) throw new HttpError(400, 'Consumer subscription logins (Claude Pro or Max, ChatGPT Plus) cannot be shared. Add a provider API key instead.');
       if (!KEY_FORMATS[body.provider].test(key)) throw new HttpError(400, `Not a ${PROVIDERS[body.provider]} API key. Expected ${KEY_HELP[body.provider]}.`);
@@ -303,7 +305,7 @@ export default {
         FROM ai_keys k LEFT JOIN ai_grants g ON g.key_id = k.id AND g.grantee_id = ? AND g.status = 'accepted'
         WHERE k.id = ? AND (k.owner_id = ? OR g.id IS NOT NULL)`).get(user.id, sourceId, user.id);
       if (!src || (src.owner_id !== user.id && !sharesProject(user.id, src.owner_id))) throw new HttpError(404, 'AI source not found');
-      if (src.provider === 'ollama' && !ollama.enabled) throw new HttpError(404, 'AI source not found');
+      if (src.provider === 'ollama' ? !ollama.enabled : !aiKeys) throw new HttpError(404, 'AI source not found');
       if (provider !== src.provider) throw new HttpError(400, `${model} is not a ${PROVIDERS[src.provider]} model`);
 
       // Worst case before the call: UTF-8 bytes as input tokens (a token is at least one byte, so this bounds the
