@@ -190,6 +190,67 @@ test('closing the socket kills its run and announces run.started and run.finishe
   } finally { await t.close(); }
 });
 
+test('an unnamed file runs as the given language without saving; an existing main.py is neither run nor changed', async () => {
+  const { t, owner, projectId } = await setup({ 'main.py': 'print("project main")\n', 'Untitled-1': 'print("unnamed")\n' });
+  try {
+    const c = wsClient(t.port, owner.token); await c.opened;
+    const seen = record(c);
+    const started = await c.request({ t: 'run.start', projectId, entry: 'Untitled-1', language: 'python' });
+    assert.equal(started.t, 'run.start.ok', JSON.stringify(started));
+    assert.equal(started.language, 'python');
+    const exit = await c.next((m) => m.t === 'run.exit' && m.runId === started.runId, 15000);
+    assert.equal(exit.code, 0);
+    assert.equal(outputOf(seen, started.runId), 'unnamed\n');
+    c.close();
+  } finally { await t.close(); }
+});
+
+test('a staged run reports errors as Untitled-N on the right line, never the staged name', async () => {
+  const { t, owner, projectId } = await setup({ 'Untitled-1': 'x = 1\nprint(y)\n' });
+  try {
+    const c = wsClient(t.port, owner.token); await c.opened;
+    const seen = record(c);
+    const started = await c.request({ t: 'run.start', projectId, entry: 'Untitled-1', language: 'python' });
+    const exit = await c.next((m) => m.t === 'run.exit' && m.runId === started.runId, 15000);
+    assert.notEqual(exit.code, 0);
+    assert.ok(exit.diagnostics.some((d) => d.file === 'Untitled-1' && d.line === 2), JSON.stringify(exit.diagnostics));
+    assert.ok(!JSON.stringify(exit.diagnostics).includes('main.py'), JSON.stringify(exit.diagnostics));
+    assert.ok(outputOf(seen, started.runId).includes('Untitled-1'), outputOf(seen, started.runId));
+    assert.ok(!outputOf(seen, started.runId).includes('main.py'), outputOf(seen, started.runId));
+    c.close();
+  } finally { await t.close(); }
+});
+
+test('an unnamed C program runs although another project file has its own main()', async (tc) => {
+  const { t, owner, projectId } = await setup({ 'Untitled-1': '#include <stdio.h>\nint main(void) { puts("unnamed"); return 0; }\n', 'other.c': 'int main(void) { return 1; }\n' });
+  try {
+    const lang = (await t.api('GET', '/api/run/languages', undefined, owner.token)).data.find((l) => l.id === 'c');
+    if (!lang.available) return tc.skip(`c: ${lang.version ?? 'not installed on this host'}`);
+    const c = wsClient(t.port, owner.token); await c.opened;
+    const seen = record(c);
+    const started = await c.request({ t: 'run.start', projectId, entry: 'Untitled-1', language: 'c' });
+    const exit = await c.next((m) => m.t === 'run.exit' && m.runId === started.runId, 60000);
+    assert.equal(exit.code, 0, JSON.stringify(exit.diagnostics));
+    assert.equal(outputOf(seen, started.runId), 'unnamed\n');
+    c.close();
+  } finally { await t.close(); }
+});
+
+test('run.start with an unknown language is refused; viewers still get 403', async () => {
+  const { t, owner, projectId } = await setup({ 'Untitled-1': 'print(1)\n' });
+  try {
+    const viewer = makeUser(t.ctx.db, 'Viewer');
+    addMember(t.ctx.db, projectId, viewer.user.id, 'Viewer');
+    const v = wsClient(t.port, viewer.token); await v.opened;
+    const c = wsClient(t.port, owner.token); await c.opened;
+    const bad = await c.request({ t: 'run.start', projectId, entry: 'Untitled-1', language: 'cobol' });
+    assert.equal(bad.status, 400);
+    assert.match(bad.error, /Unknown language/);
+    assert.equal((await v.request({ t: 'run.start', projectId, entry: 'Untitled-1', language: 'python' })).status, 403);
+    v.close(); c.close();
+  } finally { await t.close(); }
+});
+
 test('GET /api/run/languages lists every language with availability', async () => {
   const { t, owner } = await setup({});
   try {
