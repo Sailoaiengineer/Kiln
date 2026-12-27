@@ -41,6 +41,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
       </div>
       <div class="run-acts">
         <span class="run-status" role="status" aria-live="polite"></span>
+        <button class="icon-btn run-stop" data-act="run-stop" aria-label="Stop the program" title="Stop (Ctrl+C in the output)" hidden>${icon('square', 14)}</button>
         <span class="run-act-output">
           <select class="run-channel" aria-label="Output channel"><option>Kiln Run</option></select>
         </span>
@@ -60,7 +61,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
         <p class="run-empty">No problems</p>
       </div>
       <div class="run-view" role="tabpanel" id="run-view-output" aria-labelledby="run-tab-output">
-        <div class="run-bar">
+        <div class="run-bar" hidden>
           <span class="badge run-lang" hidden></span>
           <input class="input run-args" type="text" aria-label="Program arguments" placeholder="Arguments" spellcheck="false" autocomplete="off">
           <button class="btn ghost" data-act="preview" title="Open live preview">${icon('monitor', 14)} Preview</button>
@@ -81,7 +82,6 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   const statusEl = $('.run-status');
   const langEl = $('.run-lang');
   const argsEl = $('.run-args');
-  const barEl = $('.run-bar');
   const runBtn = $('.run-go');
   const problemsList = $('.run-problems ul');
   const problemsEmpty = $('.run-empty');
@@ -123,6 +123,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
 
   function setRunning(on) {
     running = on;
+    $('.run-stop').hidden = !on;
     paintRunBtn();
     refresh();
   }
@@ -476,7 +477,6 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     }
     for (const v of viewsEl.querySelectorAll(':scope > .run-view')) v.hidden = v.id !== `run-view-${name}`;
     actsOutput.hidden = name !== 'output';
-    barEl.hidden = name !== 'output'; // arguments, Preview and Run/Stop belong to the Output tab
     actsTerm.hidden = name !== 'terminal';
     syncPicker();
     if (name === 'output') ensureOut();
@@ -569,6 +569,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
 
   // ---------- Controls ----------
   runBtn.addEventListener('click', () => (running ? stop() : run()));
+  $('[data-act=run-stop]').addEventListener('click', stop);
   $('[data-act=preview]').addEventListener('click', () => onPreview?.());
   $('[data-act=close]').addEventListener('click', () => toggle(false));
   maxBtn.addEventListener('click', () => setMax(!maximized));
