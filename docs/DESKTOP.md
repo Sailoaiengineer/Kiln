@@ -39,6 +39,9 @@ Every build first runs the web build (`npm --prefix .. run build`), then electro
 | `npm --prefix desktop run dist:win` | `Kiln Setup <version>.exe` (NSIS, x64) | Windows, or Linux with wine |
 | `npm --prefix desktop run dist` | all of the above for the host | |
 | `npm --prefix desktop run dist:linux -- --dir` | unpacked app in `desktop/dist/linux-unpacked/` for quick checks | Linux |
+| `npm --prefix desktop run release:win` / `release:mac` / `release:linux` | the same builds, uploaded to the GitHub release (see [Publish an update](#publish-an-update)) | the matching OS |
+
+The `dist:*` commands never publish (`--publish never`). The `release:*` commands publish to GitHub and need `GH_TOKEN`.
 
 Apple builds only work on macOS, because the DMG and code signing need Apple's tools.
 
@@ -56,6 +59,54 @@ resources/server/node_modules/  the server's runtime dependencies
 ```
 
 `main.js` and `server-host.js` read these two folders when the app is packaged. Server tests, `*.db` files and the server's `data/` folder are left out.
+
+## Automatic updates
+
+Installed builds look for a newer release and let the person update from inside the app. Updates come from the public repository `Sailoaiengineer/kiln-releases`, which holds installers and update files only. The source repository is private, and no token is ever built into the app.
+
+- **When it checks.** About 10 seconds after the first window opens, then every 4 hours. Only packaged builds check. A background check that fails (offline, for example) is written to the log and nothing is shown.
+- **In the page.** When a newer version exists, the page can show it, and `window.kilnDesktop.update` gives it the state. Pressing Update downloads the new version and reports progress. When it is ready, Restart to update quits Kiln after the local server has saved and closed, then starts the installer. Nothing is installed while the local server is still running, because the Windows installer closes Kiln itself if it is still open.
+- **Later.** If the person does not restart, electron-updater installs a downloaded update when Kiln next quits. The installed app is not started again in that case.
+- **Help > Check for Updates…** (the Kiln menu on macOS) checks now and uses native dialogs. It also works with a team server whose web app has no update banner.
+- **Which installs update themselves.** Windows (the NSIS installer), the Linux AppImage, and macOS builds that are signed. The Linux deb package and an unpacked build cannot. For them the menu offers a button that opens the download page instead.
+
+The page API (`desktop/preload.cjs`, the same for the local app and a team server's page):
+
+```js
+const off = window.kilnDesktop.update.onState((state) => {}); // state is called now, then on each change
+window.kilnDesktop.update.download();                         // the person pressed Update
+window.kilnDesktop.update.install();                          // the person pressed Restart to update
+// state = { status: 'idle' | 'available' | 'downloading' | 'ready' | 'error', version, percent, message }
+```
+
+A failed download is shown as `error` with the version kept, and calling `download()` again retries it.
+
+The NSIS installer must stay assisted (`oneClick: false`) with `allowToChangeInstallationDirectory: true`. An update runs the same assisted installer with `--updated`, which skips the pages that do not apply and keeps the install folder.
+
+## Publish an update
+
+1. **Choose the version** (for example `0.5.0`) and set it everywhere. The version in `desktop/package.json` is what updates compare, and it names the installers. Keep the other copies equal:
+   - `desktop/package.json`: `npm --prefix desktop version 0.5.0 --no-git-tag-version`
+   - `package.json` and `server/package.json`: `npm version 0.5.0 --no-git-tag-version` in the root and in `server/`
+   - the `/api/health` version strings, which are written by hand in `server/app.js` and `browser/host.js` (`0.4.0` today)
+
+   The new version must be higher than the installed one. Installed apps never downgrade and never take prereleases.
+2. **Commit the version change** in the source repository and push it. The release is tagged `v0.5.0` by electron-builder.
+3. **Set `GH_TOKEN`** in the environment of the machine that builds. Use a fine-grained GitHub token that can read and write releases of `kiln-releases` only. Never put it in a file or in the repository.
+4. **Build and upload, once per OS:**
+   - Windows: `npm --prefix desktop run release:win` uploads `Kiln Setup 0.5.0.exe` and `latest.yml`.
+   - macOS: `npm --prefix desktop run release:mac` uploads the DMGs, the zips and `latest-mac.yml`. Signing and notarization are needed for updates, see below.
+   - Linux: `npm --prefix desktop run release:linux` uploads the AppImage, the deb and `latest-linux.yml`.
+
+   Each run adds its files to the release for that tag. electron-builder creates the release as a **draft**.
+5. **Publish the draft** on GitHub, in `Sailoaiengineer/kiln-releases`. Installed apps see only published releases. Check that each platform's `latest*.yml` file is attached. A platform without its file does not see the update.
+6. **Test it.** Install the previous version, open Help > Check for Updates…, press Update, then Restart to update, and confirm the new version is shown.
+
+### Unsigned builds
+
+- **Windows.** Without `WIN_CSC_LINK` the installer is unsigned. Auto-update still runs, but Windows SmartScreen warns about the installer people download. A code-signing certificate removes that warning.
+- **macOS.** electron-updater installs an update only into a signed app, so an unsigned or unnotarized Mac build cannot update itself. Pressing Restart to update then shows an error, and the person has to download the new DMG. Gatekeeper also blocks an unnotarized download. See the signing section above.
+- **Linux.** The AppImage updates without a signature.
 
 ## Code signing and notarization
 
@@ -107,7 +158,7 @@ To test with a clean profile, start the app with `--user-data-dir=<folder>`. The
 The web app runs in a sandboxed renderer and talks to the desktop shell only through `window.kilnDesktop`.
 
 - `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, `nodeIntegrationInWorker: false`, `webviewTag: false`, `webSecurity: true`. The page has no `require` or `process`.
-- The preload (`preload.cjs`) exposes `isDesktop`, `platform`, `version()`, `openServerPicker()` and `onDeepLink(fn)`. It does not expose `ipcRenderer` or a generic channel. IPC handlers accept calls only from the expected window and frame.
+- The preload (`preload.cjs`) exposes `isDesktop`, `platform`, `version()`, `openServerPicker()`, `onDeepLink(fn)`, the sign-in calls and `update` (`onState`, `download`, `install`). It does not expose `ipcRenderer` or a generic channel. IPC handlers accept calls only from the expected window and frame, and the update channels only from the app window's top frame, so a team server's page can use the update API too.
 - Navigation stays on the app's origin. Other `http(s)` and `mailto:` links open in the system browser. Everything else is denied.
 - Pop-ups (`window.open`) never create an Electron window. Every `http(s)` pop-up opens in the system browser, including a same-origin one such as a preview in a new tab.
 - Sign-in with GitHub or Google runs in the app window, because the server's state cookie is stored in that window's session. The app window may load the provider's pages only after it has been sent to the provider's authorize URL whose `redirect_uri` is the app's own callback. Only that provider's host is allowed (`github.com` or `accounts.google.com`), only over https without credentials, and only for 10 minutes or until the flow returns to the app. Any other provider page still opens in the system browser. The provider's pages run with the same preload as the app, but the preload's IPC handlers accept calls only from the app origin, so they do nothing for the provider page.
@@ -134,3 +185,6 @@ The scheme is declared at build time (`build.protocols`: the `MimeType` entry of
 | e2e (`test/e2e.test.js`) | signs up, creates a project, checks the page bridge and window.open |
 | macOS arm64 `.app` | builds on Linux without signing; layout checked. DMG, zip, signing and notarization need macOS |
 | Windows NSIS | the build reaches the installer step on Linux and stops there (no wine). Needs Windows or wine |
+| Automatic updates, packaged Linux | the unpacked build from a clean `npm ci` has `updater.js` and electron-updater's runtime dependencies in `app.asar`, and `app-update.yml` names the GitHub repo with no token. A packaged run against a local feed on 127.0.0.1 went through check, error, retry, ready, the menu's restart and the install (the AppImage was replaced) |
+| Automatic updates, unsupported install | without `APPIMAGE` nothing is checked, Check for Updates shows the download-page dialog, and Restart to update does nothing |
+| Updates on Windows and signed macOS | not run here: needs Windows, and a signed macOS build |

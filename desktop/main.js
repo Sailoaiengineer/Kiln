@@ -1,5 +1,6 @@
 // Kiln desktop main process: single instance, windows, server choice, deep links, hardening.
 import { app, BrowserWindow, Menu, dialog, ipcMain, nativeImage, screen, session, shell } from 'electron';
+import electronUpdater from 'electron-updater'; // CommonJS: only the default import works
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -9,8 +10,10 @@ import { appOriginOf, externalUrlAction, hardenSession, hardenWebContents, windo
 import { findDeepLinkArg, parseDeepLink, registerProtocol, routeFor } from './deeplink.js';
 import { restoreBounds, trackWindow } from './window-state.js';
 import { buildMenuTemplate } from './menu.js';
+import { createUpdater } from './updater.js';
 
 const BG = '#181818'; // matches the Kiln title bar / --bg-panel in src/style.css
+const RELEASES_PAGE = 'https://github.com/Sailoaiengineer/kiln-releases/releases/latest'; // the publish target in package.json
 const here = import.meta.dirname;
 const isDev = !app.isPackaged;
 const smoke = process.env.KILN_DESKTOP_SMOKE; // '1': print KILN_SMOKE_OK <url> after the app page loads; 'picker': same for the picker
@@ -48,6 +51,18 @@ function main() {
   let quitting = false;
   let closedDown = false; // the local server has saved and stopped
   let started = false; // the first window has been asked for
+  let installOnQuit = false; // the user chose Restart to update: install once the local server has closed
+
+  const updater = createUpdater({
+    updater: electronUpdater.autoUpdater,
+    packaged: app.isPackaged,
+    platform: process.platform,
+    appImage: process.env.APPIMAGE,
+    log,
+    notify: (state) => {
+      if (appWin && !appWin.isDestroyed()) appWin.webContents.send('kiln:update:state', state);
+    },
+  });
 
   const persist = () => {
     saving = saving.then(() => saveSettings(settingsFile, settings)).catch((err) => log('could not save settings:', err.message));
@@ -99,6 +114,8 @@ function main() {
         localServer = null;
         localStarting = null;
         closedDown = true;
+        // The installer kills Kiln if it is still running about a second after it starts, so it starts only now.
+        if (installOnQuit) updater.install();
         app.quit();
       });
   });
@@ -113,6 +130,19 @@ function main() {
   });
   ipcMain.on('kiln:open-picker', (e) => {
     if (fromApp(e)) openPicker();
+  });
+  // The update banner in the page (window.kilnDesktop.update). The page is told about changes by kiln:update:state.
+  ipcMain.handle('kiln:update:get', (e) => {
+    if (!fromApp(e)) throw new Error('Not allowed from this page.');
+    return updater.state;
+  });
+  ipcMain.handle('kiln:update:download', (e) => {
+    if (!fromApp(e)) throw new Error('Not allowed from this page.');
+    return updater.download();
+  });
+  ipcMain.handle('kiln:update:install', (e) => {
+    if (!fromApp(e)) throw new Error('Not allowed from this page.');
+    restartToUpdate();
   });
   // Google and GitHub sign-in on This computer. Only the app window, and only while it shows the local server.
   const localFor = (e) => (fromApp(e) && localServer && appOrigin === new URL(localServer.url).origin ? localServer : null);
@@ -279,6 +309,7 @@ function main() {
     });
     creating = null;
     appWin = win;
+    updater.start(); // once the app has a window: the first check comes about 10 s later
     if (maximized) win.maximize();
     win.once('ready-to-show', () => win.show());
     win.on('page-title-updated', (event) => event.preventDefault());
@@ -315,6 +346,48 @@ function main() {
     win.loadURL(route ? new URL(route, url).href : url);
     if (old && old !== win) old.close();
     if (pickerWin) pickerWin.close();
+  }
+
+  // Quitting first lets before-quit save and close the local server; the update installs right after that.
+  function restartToUpdate() {
+    if (updater.state.status !== 'ready') return;
+    installOnQuit = true;
+    app.quit();
+  }
+
+  // Help > Check for Updates…: native dialogs, so it also works when a team server's page has no update banner.
+  async function checkForUpdatesFromMenu() {
+    const info = (message, detail = '') => dialog.showMessageBox({ type: 'info', title: 'Kiln', message, detail, buttons: ['OK'] });
+    const failed = (detail) => dialog.showMessageBox({ type: 'error', title: 'Kiln', message: 'The update failed.', detail, buttons: ['OK'] });
+    if (!app.isPackaged) return info('Updates are checked only in installed builds.');
+    if (!updater.enabled) {
+      const { response } = await dialog.showMessageBox({
+        type: 'info', title: 'Kiln', message: 'This copy of Kiln cannot update itself.',
+        detail: 'Download the newest version from the download page.', buttons: ['Open download page', 'Cancel'], defaultId: 0, cancelId: 1,
+      });
+      if (response === 0) shell.openExternal(RELEASES_PAGE).catch((err) => log('openExternal failed', err.message));
+      return;
+    }
+    let s = await updater.check({ manual: true });
+    if (s.status === 'error') return failed(s.message);
+    if (s.status === 'idle') return info(`Kiln ${app.getVersion()} is up to date.`);
+    if (s.status === 'downloading') return info(`Kiln ${s.version} is downloading (${s.percent}%).`);
+    if (s.status === 'available') {
+      const { response } = await dialog.showMessageBox({
+        type: 'info', title: 'Kiln', message: `Kiln ${s.version} is available.`, detail: `You have Kiln ${app.getVersion()}.`,
+        buttons: ['Update', 'Later'], defaultId: 0, cancelId: 1,
+      });
+      if (response !== 0) return;
+      s = await updater.download();
+      if (s.status === 'error') return failed(s.message);
+    }
+    if (s.status === 'ready') {
+      const { response } = await dialog.showMessageBox({
+        type: 'info', title: 'Kiln', message: `Kiln ${s.version} is ready to install.`,
+        detail: 'Kiln saves your work, restarts and installs the update.', buttons: ['Restart to update', 'Later'], defaultId: 0, cancelId: 1,
+      });
+      if (response === 0) restartToUpdate();
+    }
   }
 
   function serverFailed(err) {
@@ -379,6 +452,7 @@ function main() {
           isDev,
           actions: {
             switchServer: openPicker,
+            checkForUpdates: checkForUpdatesFromMenu,
             about: () =>
               dialog.showMessageBox({
                 type: 'info',

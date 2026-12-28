@@ -9,6 +9,12 @@ const ROUTE_PATTERNS = [
 ];
 const isRoute = (route) => typeof route === 'string' && ROUTE_PATTERNS.some((re) => re.test(route));
 
+const UPDATE_STATUSES = new Set(['idle', 'available', 'downloading', 'ready', 'error']);
+const isUpdateState = (s) => !!s && UPDATE_STATUSES.has(s.status)
+  && (s.version === null || typeof s.version === 'string')
+  && (s.percent === null || typeof s.percent === 'number')
+  && (s.message === null || typeof s.message === 'string');
+
 contextBridge.exposeInMainWorld('kilnDesktop', {
   isDesktop: true,
   platform: process.platform,
@@ -27,5 +33,25 @@ contextBridge.exposeInMainWorld('kilnDesktop', {
     };
     ipcRenderer.on('kiln:deeplink', listener);
     return () => ipcRenderer.removeListener('kiln:deeplink', listener);
+  },
+  // Auto-update. onState(fn) calls fn with the current state, then on every change; state is
+  // { status: 'idle' | 'available' | 'downloading' | 'ready' | 'error', version, percent, message }.
+  update: {
+    onState(fn) {
+      if (typeof fn !== 'function') throw new TypeError('onState expects a function');
+      let live = true;
+      const deliver = (state) => {
+        if (live && isUpdateState(state)) fn(state);
+      };
+      const listener = (_event, state) => deliver(state);
+      ipcRenderer.on('kiln:update:state', listener);
+      ipcRenderer.invoke('kiln:update:get').then(deliver, () => {});
+      return () => {
+        live = false;
+        ipcRenderer.removeListener('kiln:update:state', listener);
+      };
+    },
+    download: () => ipcRenderer.invoke('kiln:update:download').then(() => undefined),
+    install: () => ipcRenderer.invoke('kiln:update:install').then(() => undefined),
   },
 });

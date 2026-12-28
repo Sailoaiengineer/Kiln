@@ -1,5 +1,5 @@
 // Pure menu template for the Electron app menu. main.js passes it to Menu.buildFromTemplate.
-// actions: { switchServer(), about() }
+// actions: { switchServer(), checkForUpdates(), about() }
 export function buildMenuTemplate({ platform, isDev, actions }) {
   const mac = platform === 'darwin';
   const file = {
@@ -28,11 +28,13 @@ export function buildMenuTemplate({ platform, isDev, actions }) {
     ],
   };
   const windowMenu = { label: 'Window', role: 'window' };
-  const help = { label: 'Help', submenu: [{ label: 'About Kiln', click: actions.about }] };
+  const update = { label: 'Check for Updates…', click: actions.checkForUpdates };
+  const help = { label: 'Help', submenu: [{ label: 'About Kiln', click: actions.about }, ...(mac ? [] : [{ type: 'separator' }, update])] };
   const appMenu = {
     label: 'Kiln',
     submenu: [
       { label: 'About Kiln', click: actions.about },
+      update,
       { type: 'separator' },
       { role: 'services' },
       { type: 'separator' },
