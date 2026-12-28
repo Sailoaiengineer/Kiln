@@ -5,7 +5,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { requireRole, roleIn, sha256 } from '../../lib/access.js';
 import { HttpError } from '../../lib/http.js';
 import { createLimiter } from '../../lib/ratelimit.js';
-import { compileReel } from './reel/index.js';
+import { compileReelApart } from './reel/index.js';
 
 const TTL_MS = 60 * 60 * 1000;
 const MINT_WINDOW_MS = 60 * 1000;
@@ -130,12 +130,11 @@ const WEB_ROOT = /(\s(?:src|href|poster|srcset)=["'])\/(?!\/)|(url\(\s*["']?)\/(
 const rootRelative = (html) => html.replace(WEB_ROOT, (m, attr, css, imp) => `${attr ?? css ?? imp}./public/`);
 
 // A .reel page compiles on every request; a compile error is shown on a page, with the file and line.
-function reelReply(res, capId, files, name) {
-  const { html, error } = compileReel(files, name);
+async function reelReply(res, capId, projectId, files, name) {
+  const { html, error } = await compileReelApart(projectId, files, name);
   if (error) {
     const where = error.line ? `${esc(name)}, line ${esc(error.line)}` : esc(name);
-    const fix = error.fix ? `<p>${esc(error.fix)}</p>` : '';
-    return reply(res, 200, HTML, inject(page('Reel error', `<h1>Reel error in ${where}</h1><p>${esc(error.message)}</p>${fix}`), capId));
+    return reply(res, 200, HTML, inject(page('Reel error', `<h1>Reel error in ${where}</h1><p>${esc(error.message)}</p>`), capId));
   }
   return reply(res, 200, HTML, inject(rootRelative(html), capId));
 }
@@ -190,7 +189,7 @@ export function initPreview(ctx) {
         if (name === 'index.html') return reply(res, 200, HTML, inject(listing(files), params.capId));
         return reply(res, 404, HTML, inject(page('Not found', `<h1>Not found</h1><p><code>${esc('/' + name)}</code> is not in this project.</p>`), params.capId));
       }
-      if (/\.reel$/i.test(name)) return reelReply(res, params.capId, files, name);
+      if (/\.reel$/i.test(name)) return await reelReply(res, params.capId, cap.projectId, files, name);
       const type = mimeFor(name);
       return reply(res, 200, type, type === HTML ? inject(body, params.capId) : body);
     } catch (e) {

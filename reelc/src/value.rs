@@ -91,6 +91,9 @@ pub fn num_to_string(x: f64) -> String {
     if x.is_infinite() {
         return if x > 0.0 { "Infinity".into() } else { "-Infinity".into() };
     }
+    if x.trunc() == x && x.abs() < 1e15 {
+        return (x as i64).to_string();
+    }
     let neg = x < 0.0;
     let s = format!("{:e}", x.abs());
     let (mant, exp) = s.split_once('e').unwrap();

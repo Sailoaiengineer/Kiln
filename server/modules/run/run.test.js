@@ -204,7 +204,7 @@ test('GET /api/run/languages lists every language with availability', async () =
 });
 
 test('a Reel page runs in process: exit 0 with no toolchain, its warnings on Output and Problems', async () => {
-  const { t, owner, projectId } = await setup({ 'index.reel': '<reel title="Home" look="none">\n  <section>\n    <p>Hello</p>\n  </section>\n</reel>\n' });
+  const { t, owner, projectId } = await setup({ 'index.reel': '<reel title="Home" look="none">\n  <section lenght="200%" pin>\n    <p>Hello</p>\n  </section>\n</reel>\n' });
   try {
     const c = wsClient(t.port, owner.token); await c.opened;
     const seen = record(c);
@@ -216,7 +216,7 @@ test('a Reel page runs in process: exit 0 with no toolchain, its warnings on Out
     assert.equal(typeof exit.durationMs, 'number');
     assert.ok(exit.diagnostics.length > 0 && exit.diagnostics.every((d) => d.severity === 'warning' && d.file === 'index.reel'));
     assert.equal(outputOf(seen, started.runId, 'stderr'), '');
-    assert.match(outputOf(seen, started.runId, 'stdout'), /^index\.reel:1: warning: /);
+    assert.match(outputOf(seen, started.runId, 'stdout'), /^index\.reel:2: warning: .*did you mean "length"/);
     c.close();
   } finally { await t.close(); }
 });

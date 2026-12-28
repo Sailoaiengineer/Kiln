@@ -88,7 +88,7 @@ The NSIS installer must stay assisted (`oneClick: false`) with `allowToChangeIns
 1. **Choose the version** (for example `0.5.0`) and set it everywhere. The version in `desktop/package.json` is what updates compare, and it names the installers. Keep the other copies equal:
    - `desktop/package.json`: `npm --prefix desktop version 0.5.0 --no-git-tag-version`
    - `package.json` and `server/package.json`: `npm version 0.5.0 --no-git-tag-version` in the root and in `server/`
-   - the `/api/health` version strings, which are written by hand in `server/app.js` and `browser/host.js` (`0.4.0` today)
+   - the `/api/health` version strings, which are written by hand in `server/app.js` and `browser/host.js` (`0.5.0` today)
 
    The new version must be higher than the installed one. Installed apps never downgrade and never take prereleases.
 2. **Commit the version change** in the source repository and push it. The release is tagged `v0.5.0` by electron-builder.

@@ -118,7 +118,8 @@ fn unquoted_value_at_end() -> Regex {
 }
 
 /// ([_a-zA-Z()[\]#@$.?:][a-zA-Z0-9-._:()[\]#]*)(?:\s*=\s*((?:'[^']*')|(?:"[^"]*")|\S+))?
-pub fn raw_attr_regex() -> Regex {
+#[cfg(test)]
+fn raw_attr_regex() -> Regex {
     let first: Vec<Item> = "_()[]#@$.?:".chars().map(|c| Item::Range(c, c)).chain([range('a', 'z'), range('A', 'Z')]).collect();
     let rest: Vec<Item> = "-._:()[]#".chars().map(|c| Item::Range(c, c)).chain([range('a', 'z'), range('A', 'Z'), range('0', '9')]).collect();
     let key = group(seq(vec![class(first, false), star(class(rest, false))]), 1);
@@ -133,43 +134,71 @@ pub fn raw_attr_regex() -> Regex {
     Regex::new(seq(vec![key, opt(seq(vec![star(ws()), ch('='), star(ws()), value]))]), 2)
 }
 
+/// One match of raw_attr_regex at or after `from`: (end, key, value). The pattern never needs to backtrack: the key and an
+/// unquoted value stop at characters the next part cannot start with, and a quote that never closes is an unquoted value.
+fn next_attr(c: &[char], from: usize) -> Option<(usize, (usize, usize), Option<(usize, usize)>)> {
+    let first = |c: char| c.is_ascii_alphabetic() || "_()[]#@$.?:".contains(c);
+    let rest = |c: char| c.is_ascii_alphanumeric() || "-._:()[]#".contains(c);
+    let run = |mut i: usize, ok: &dyn Fn(char) -> bool| {
+        while i < c.len() && ok(c[i]) {
+            i += 1;
+        }
+        i
+    };
+    let start = (from..c.len()).find(|&i| first(c[i]))?;
+    let end = run(start + 1, &rest);
+    let eq = run(end, &crate::regex::is_ws);
+    if c.get(eq) != Some(&'=') {
+        return Some((end, (start, end), None));
+    }
+    let v = run(eq + 1, &crate::regex::is_ws);
+    let quoted = c.get(v).filter(|q| **q == '"' || **q == '\'').and_then(|q| c[v + 1..].iter().position(|x| x == q));
+    let vend = match quoted {
+        Some(n) => v + n + 2,
+        None => run(v, &|x| !crate::regex::is_ws(x)),
+    };
+    if vend == v {
+        return Some((end, (start, end), None));
+    }
+    Some((vend, (start, end), Some((v, vend))))
+}
+
 /// Splits rawAttrs into (key, value) the way node-html-parser's `rawAttributes` getter does:
 /// the first non-empty value wins; quotes are stripped; `__proto__` is skipped.
 pub fn raw_attributes(raw: &str, budget: &mut u64) -> Result<Vec<(String, Option<String>)>, String> {
-    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let re = RE.get_or_init(raw_attr_regex);
-    let mut scratch = crate::regex::Scratch::default();
     let chars: Vec<char> = raw.chars().collect();
+    charge(budget, chars.len())?;
     let mut out: Vec<(String, Option<String>)> = vec![];
     let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut from = 0usize;
-    loop {
-        let m = match re.exec_with(&chars, from, budget, &mut scratch) {
-            Ok(Some(m)) => m,
-            Ok(None) => break,
-            Err(RegexError::Budget) => return Err(budget_msg()),
-        };
-        let (s, e) = m[0].unwrap();
-        from = e.max(s + 1);
-        let key: String = chars[m[1].unwrap().0..m[1].unwrap().1].iter().collect();
-        let mut val: Option<String> = m[2].map(|(a, b)| chars[a..b].iter().collect());
-        if let Some(v) = &val {
-            if v.starts_with('\'') || v.starts_with('"') {
-                let cs: Vec<char> = v.chars().collect();
-                val = Some(if cs.len() <= 1 { String::new() } else { cs[1..cs.len() - 1].iter().collect() });
-            }
-        }
+    while let Some((end, (ks, ke), value)) = next_attr(&chars, from) {
+        from = end;
+        let key: String = chars[ks..ke].iter().collect();
+        let val: Option<String> = value.map(|(a, b)| match chars[a] {
+            '"' | '\'' if b - a <= 1 => String::new(),
+            '"' | '\'' => chars[a + 1..b - 1].iter().collect(),
+            _ => chars[a..b].iter().collect(),
+        });
         if key == "__proto__" {
             continue;
         }
-        match index.get(&key) {
-            Some(&i) => {
+        // few attributes: a scan beats hashing; a hostile tag with thousands gets the map
+        let seen = if out.len() < 16 { out.iter().position(|(k, _)| *k == key) } else {
+            if index.is_empty() {
+                index.extend(out.iter().enumerate().map(|(i, (k, _))| (k.clone(), i)));
+            }
+            index.get(&key).copied()
+        };
+        match seen {
+            Some(i) => {
                 if out[i].1.as_deref().unwrap_or("").is_empty() {
                     out[i].1 = val;
                 }
             }
             None => {
-                index.insert(key.clone(), out.len());
+                if !index.is_empty() {
+                    index.insert(key.clone(), out.len());
+                }
                 out.push((key, val));
             }
         }
@@ -598,6 +627,25 @@ pub fn is_js_ws_only(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// next_attr must find exactly what the pattern it replaces finds.
+    #[test]
+    fn next_attr_agrees_with_the_vm() {
+        let re = raw_attr_regex();
+        let alphabet: Vec<char> = "ab-_:=='\"  \n/<@1é".chars().collect();
+        let mut seed = 0x2545f491u32;
+        for _ in 0..200_000 {
+            let mut data = vec![];
+            for _ in 0..12 {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                data.push(alphabet[seed as usize % alphabet.len()]);
+            }
+            let vm = re.exec_at(&data, 0, &mut 1_000_000).unwrap().map(|m| (m[0].unwrap().1, m[1].unwrap(), m[2]));
+            assert_eq!(next_attr(&data, 0), vm, "{:?}", data);
+        }
+    }
 
     /// fast_tag must agree with the regex VM everywhere it decides (None means "let the VM decide").
     #[test]

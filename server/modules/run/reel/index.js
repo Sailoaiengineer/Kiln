@@ -3,6 +3,7 @@
 // Synchronous and never throws for bad Reel source. A trap (memory or stack exhaustion, a bug) becomes an
 // error and the instance is replaced, so the next compile starts clean.
 import { readFileSync } from 'node:fs';
+import { Worker } from 'node:worker_threads';
 
 const WASM = new URL('./reelc.wasm', import.meta.url);
 let compiled = null; // WebAssembly.Module, read on first use
@@ -56,4 +57,56 @@ export function compileReel(files, entry) {
     warnings: res.warnings.map(w => ({ message: w.message, line: w.line })),
     error: null,
   };
+}
+
+// The server compiles pages here: the step limits stop endless pages, but one built to be slow can still take seconds, and
+// on the main thread that would freeze Kiln for everyone. One worker, one page at a time; a page over TIME_MS is refused.
+const TIME_MS = 2000;
+const MAX_WAITING = 50;
+// shortcut: one queue for all projects, upgrade: a queue per project if Reel pages have to wait
+const waiting = []; // { key, files, entry, resolve, promise }
+let worker = null;
+let busy = null; // the job in the worker
+
+/** compileReel's result as a promise. Requests for a page that is already waiting share its result. */
+export function compileReelApart(projectId, files, entry) {
+  const key = `${projectId}:${entry}`;
+  const same = waiting.find((j) => j.key === key);
+  if (same) { same.files = files; return same.promise; }
+  if (waiting.length >= MAX_WAITING) return Promise.resolve(err('Too many Reel pages are compiling. Try again in a moment.'));
+  const job = { key, files, entry };
+  job.promise = new Promise((resolve) => { job.resolve = resolve; });
+  waiting.push(job);
+  next();
+  return job.promise;
+}
+
+function next() {
+  if (busy || !waiting.length) return;
+  const job = busy = waiting.shift();
+  const w = worker ??= new Worker(new URL('./worker.js', import.meta.url));
+  const done = (result, broken) => {
+    clearTimeout(timer);
+    w.off('message', onMessage);
+    if (broken) { worker = null; w.terminate(); } else w.off('error', onError);
+    busy = null;
+    job.resolve(result);
+    next();
+  };
+  const onMessage = (result) => done(result, false);
+  const onError = (e) => { if (busy === job) done(err(`the Reel compiler failed: ${e.message}`), true); }; // stays on a terminated worker, so a late error is never unhandled
+  w.on('message', onMessage);
+  w.on('error', onError);
+  w.unref(); // after the listeners, which would hold the process open: an idle worker must not
+  const timer = setTimeout(() => done(err(`the page took longer than ${TIME_MS / 1000} seconds to compile`), true), TIME_MS);
+  w.postMessage({ files: new Map(textFiles(job.files, job.entry)), entry: job.entry });
+}
+
+// Only what the page can read: the project's text files at or under its folder.
+function* textFiles(files, entry) {
+  const cut = entry.lastIndexOf('/');
+  for (const p of files.keys()) {
+    const text = p.startsWith(entry.slice(0, cut + 1)) ? files.get(p) : undefined;
+    if (text !== undefined) yield [p, text];
+  }
 }

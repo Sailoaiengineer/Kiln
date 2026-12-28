@@ -8,6 +8,7 @@ pub mod expr;
 pub mod gen;
 pub mod html;
 pub mod json;
+pub mod pool;
 pub mod regex;
 pub mod tags;
 pub mod value;

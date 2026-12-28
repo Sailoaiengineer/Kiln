@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compileReel } from './index.js';
+import { compileReel, compileReelApart } from './index.js';
 
 // Fixtures are compile.js's own output (tools/fixtures.mjs in reelc/), so this runs without the Reel repo.
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'fixtures');
@@ -108,4 +108,19 @@ test('hostile: a trap (out of wasm memory) is an error, and the next compile wor
   assert.ok(r.error, 'a 14 MB page is refused');
   assert.match(r.error.message, /too large|too deeply|failed/);
   assert.equal(compileReel(page('<p>ok</p>'), 'index.reel').error, null);
+});
+
+test('a page built to be slow is cut off without blocking the server, and the next page still compiles', async () => {
+  const list = JSON.stringify(Array.from({ length: 40 }, (_, i) => i));
+  const slow = page(`<let name="l" value='{${list}}' />${'<each in="l" as="a">'.repeat(5)}<if test="false">x</if>${'</each>'.repeat(5)}`);
+  let beats = 0;
+  const beat = setInterval(() => beats++, 20);
+  const t0 = Date.now();
+  const [bad, good] = await Promise.all([compileReelApart('p1', slow, 'index.reel'), compileReelApart('p2', page('<p>hi</p>'), 'index.reel')]);
+  clearInterval(beat);
+  assert.ok(bad.error, 'refused');
+  assert.ok(Date.now() - t0 < 6000);
+  assert.ok(beats * 20 > (Date.now() - t0) / 3, `the main thread kept running (${beats} beats)`);
+  assert.match(good.html, /<p>hi<\/p>/);
+  for (const text of ['one', 'two']) assert.match((await compileReelApart('p3', page(text), 'index.reel')).html, new RegExp(text)); // the same worker again
 });

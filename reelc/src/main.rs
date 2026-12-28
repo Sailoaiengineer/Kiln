@@ -45,6 +45,9 @@ impl Env for Disk {
 }
 
 /// --json: one JSON object on stdout (ok, html, warnings | error); nothing is written to disk
+#[global_allocator]
+static ALLOC: reelc::pool::Pool = reelc::pool::Pool;
+
 fn run_json(src: &str, env: &Disk) -> String {
     reelc::result_json(&reelc::compile(src, "", env))
 }

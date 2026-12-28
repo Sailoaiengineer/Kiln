@@ -96,7 +96,7 @@ pub struct Compiler<'e> {
     pub rx_budget: u64,
     pub cx: Ctx,
     pub depth: usize,
-    pub expr_cache: BTreeMap<String, Rc<Result<Expr, String>>>,
+    pub expr_cache: std::collections::HashMap<String, Rc<Result<Expr, String>>>,
 }
 
 /// Path normalisation like path.join: joins, resolves "." and "..". None when it escapes the root.
@@ -126,6 +126,9 @@ pub fn truthy(v: &Value) -> bool {
 
 /// esc(): String(v ?? '') with & " < > escaped
 pub fn esc_s(s: &str) -> String {
+    if !s.contains(['&', '"', '<', '>']) {
+        return s.to_string();
+    }
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -163,13 +166,14 @@ pub fn attr(name: &str, v: &Value) -> CR<String> {
     Ok(match v {
         Value::Undef | Value::Null => String::new(),
         Value::Bool(false) => String::new(),
-        Value::Bool(true) => format!(" {}", name),
-        other => format!(" {}=\"{}\"", name, esc_s(&to_str(other)?)),
+        Value::Bool(true) => [" ", name].concat(),
+        Value::Str(s) => attr_s(name, s),
+        other => attr_s(name, &to_str(other)?),
     })
 }
 
 pub fn attr_s(name: &str, v: &str) -> String {
-    format!(" {}=\"{}\"", name, esc_s(v))
+    [" ", name, "=\"", &esc_s(v), "\""].concat()
 }
 
 /// The lone-expression form `{expr}` (whole string), or None.
@@ -532,7 +536,7 @@ impl<'e> Compiler<'e> {
                 }
                 continue;
             }
-            let name = if moving && MOTION.contains(&k.as_str()) { format!("data-{}", k) } else { k.clone() };
+            let name = if moving && MOTION.contains(&k.as_str()) { ["data-", k].concat() } else { k.clone() };
             let val = if v.is_empty() { Value::Bool(true) } else { self.val(v, scope)? };
             attrs.push_str(&attr(&name, &val)?);
         }
@@ -541,7 +545,7 @@ impl<'e> Compiler<'e> {
         }
         let kids = self.kids_of((doc, n));
         let inner = self.kids(doc, &kids, scope)?;
-        Ok(format!("<{}{}>{}</{}>", t, attrs, inner, t))
+        Ok(["<", &t, &attrs, ">", &inner, "</", &t, ">"].concat())
     }
 
     /// A component use: its props become the scope, its children the <slot/>.
@@ -676,7 +680,7 @@ pub fn run(src: &str, root: &str, env: &dyn Env) -> Result<Output, Diag> {
         rx_budget: 200_000_000,
         cx: Ctx { steps: 0, max_steps: MAX_STEPS },
         depth: 0,
-        expr_cache: BTreeMap::new(),
+        expr_cache: Default::default(),
     };
     let body = c.compile_inner(src)?;
     Ok(Output { html: body, warnings: c.warnings })

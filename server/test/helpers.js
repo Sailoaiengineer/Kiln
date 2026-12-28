@@ -40,7 +40,7 @@ export function wsClient(port, token) {
     return new Promise((resolve, reject) => {
       const w = { pred: p, resolve };
       waiters.push(w);
-      setTimeout(() => { const j = waiters.indexOf(w); if (j >= 0) { waiters.splice(j, 1); reject(new Error('timeout waiting for ' + (typeof pred === 'string' ? pred : 'predicate'))); } }, ms);
+      setTimeout(() => { const j = waiters.indexOf(w); if (j >= 0) { waiters.splice(j, 1); reject(new Error('timeout waiting for ' + (typeof pred === 'string' ? pred : 'predicate'))); } }, ms).unref(); // a reply that came must not leave the test process waiting
     });
   };
   let seq = 0;

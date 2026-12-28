@@ -12,7 +12,7 @@ import { createSandbox, blockedAncestor, missingImages } from './sandbox.js';
 import { initPreview } from './preview.js';
 import { initFormat } from './format.js';
 import { initTerminal } from './terminal.js';
-import { compileReel } from './reel/index.js';
+import { compileReelApart } from './reel/index.js';
 
 const MAX_RUNS_PER_USER = 2;
 const MAX_RUNS_PER_PROJECT = 6;
@@ -86,16 +86,16 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
   return { runId, language, handle };
 }
 
-// A Reel page compiles synchronously, so the run is over before the reply: warnings go to Output and Problems, and exit 0 or 1.
-function runReel(ctx, { user, projectId, entry, files, listener }) {
+// A Reel page is compiled, not run, so the run is over before the reply: warnings go to Output and Problems, and exit 0 or 1.
+async function runReel(ctx, { user, projectId, entry, files, listener }) {
   const runId = newId('r_');
   const started = Date.now();
   ctx.hub.publish(`project:${projectId}`, { t: 'run.started', projectId, userId: user.id, runId, entry });
-  const { error, warnings } = compileReel(files, entry);
+  const { error, warnings } = await compileReelApart(projectId, files, entry);
   const found = [...warnings.map((w) => ({ ...w, severity: 'warning' })), ...(error ? [{ ...error, severity: 'error' }] : [])];
   const diagnostics = found.map((d) => ({
     file: entry, line: d.line ?? 1, column: 1, severity: d.severity,
-    message: d.fix ? `${d.message} (${d.fix})` : d.message,
+    message: d.message, // it ends with the fix, when there is one
   }));
   for (const d of diagnostics) listener.output(runId, d.severity === 'error' ? 'stderr' : 'stdout', `${d.file}:${d.line}: ${d.severity}: ${d.message}\n`);
   const code = error ? 1 : 0;

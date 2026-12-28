@@ -7,6 +7,9 @@ use crate::{compile, result_json, Diag, Env};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+#[global_allocator]
+static ALLOC: crate::pool::Pool = crate::pool::Pool;
+
 thread_local! {
     static OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
