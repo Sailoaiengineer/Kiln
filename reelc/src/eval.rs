@@ -30,10 +30,11 @@ pub enum Ex {
     Limit(String),
 }
 
-pub type R<T> = Result<T, Ex>;
+/// Boxed so that a result is two words (a Value with a niche), returned in registers.
+pub type R<T> = Result<T, Box<Ex>>;
 
 pub fn js<T>(msg: impl Into<String>) -> R<T> {
-    Err(Ex::Js(msg.into()))
+    Err(Box::new(Ex::Js(msg.into())))
 }
 
 pub struct Ctx {
@@ -42,25 +43,54 @@ pub struct Ctx {
 }
 
 impl Ctx {
+    #[inline(always)]
     pub fn tick(&mut self) -> R<()> {
         self.steps += 1;
         if self.steps > self.max_steps {
-            return Err(Ex::Limit(format!("expression steps exceed the limit of {}", self.max_steps)));
+            return Err(self.limit());
         }
         Ok(())
     }
+    #[cold]
+    #[inline(never)]
+    fn limit(&self) -> Box<Ex> {
+        Box::new(Ex::Limit(format!("expression steps exceed the limit of {}", self.max_steps)))
+    }
 }
 
-fn find<'a>(entries: &'a [(Rc<str>, Value)], name: &str) -> Option<&'a Value> {
-    entries.iter().rev().find(|(k, _)| &**k == name).map(|(_, v)| v)
+thread_local! {
+    static NAMES: std::cell::RefCell<std::collections::HashSet<Rc<str>>> = std::cell::RefCell::new(Default::default());
 }
 
-fn lookup(env: Env, name: &str) -> Option<Value> {
+/// The shared copy of a scope or identifier name. Names made here are compared by address.
+pub fn intern(s: &str) -> Rc<str> {
+    NAMES.with(|n| {
+        let mut n = n.borrow_mut();
+        if let Some(r) = n.get(s) {
+            return r.clone();
+        }
+        let r: Rc<str> = Rc::from(s);
+        n.insert(r.clone());
+        r
+    })
+}
+
+fn find<'a>(entries: &'a [(Rc<str>, Value)], name: &Rc<str>) -> Option<&'a Value> {
+    // interned names: the same address is the same name
+    let p = name.as_ptr();
+    if let Some((_, v)) = entries.iter().rev().find(|(k, _)| k.as_ptr() == p && k.len() == name.len()) {
+        return Some(v);
+    }
+    // a name that was not interned (any scope built outside set_scope): compare the text
+    entries.iter().rev().find(|(k, _)| **k == **name).map(|(_, v)| v)
+}
+
+fn lookup(env: Env, name: &Rc<str>) -> Option<Value> {
     find(env.local, name).or_else(|| find(env.base, name)).cloned()
 }
 
 /// Identifier resolution: scope first, then the few globals Reel supports.
-fn ident(env: Env, name: &str) -> R<Value> {
+fn ident(env: Env, name: &Rc<str>) -> R<Value> {
     if let Some(v) = lookup(env, name) {
         return Ok(v);
     }
@@ -157,6 +187,7 @@ fn compare(a: &Value, b: &Value) -> R<Option<std::cmp::Ordering>> {
     Ok(x.partial_cmp(&y))
 }
 
+#[inline(never)]
 pub fn binary(op: Bin, a: &Value, b: &Value) -> R<Value> {
     use std::cmp::Ordering::*;
     Ok(match op {
@@ -223,6 +254,7 @@ fn callee_text(e: &Expr) -> String {
 }
 
 /// Evaluates a chain element; None means an optional `?.` short-circuited the chain.
+#[inline(never)]
 fn eval_chain(e: &Expr, env: Env, cx: &mut Ctx) -> R<Option<Value>> {
     match e {
         Expr::Member(obj, name, optional) => {
@@ -275,11 +307,48 @@ pub fn eval(e: &Expr, scope: &Scope, cx: &mut Ctx) -> R<Value> {
     eval_env(e, Env { local: &[], base: scope }, cx)
 }
 
+/// The hot forms are handled here; the rest in eval_other (kept out of this frame).
 fn eval_env(e: &Expr, env: Env, cx: &mut Ctx) -> R<Value> {
     cx.tick()?;
+    match e {
+        Expr::Lit(v) => Ok(v.clone()),
+        Expr::Ident(n) => ident(env, n),
+        Expr::Member(..) | Expr::Index(..) | Expr::Call(..) => Ok(eval_chain(e, env, cx)?.unwrap_or(Value::Undef)),
+        Expr::Group(x) => eval_env(x, env, cx),
+        Expr::Bin(op, a, b) => match (eval_env(a, env, cx)?, eval_env(b, env, cx)?) {
+            (Value::Num(x), Value::Num(y)) => match num_op(*op, x, y) {
+                Some(v) => Ok(v),
+                None => binary(*op, &Value::Num(x), &Value::Num(y)),
+            },
+            (av, bv) => binary(*op, &av, &bv),
+        },
+        _ => eval_other(e, env, cx),
+    }
+}
+
+/// Both operands numbers: the result without the general conversions (same values as binary()).
+#[inline]
+fn num_op(op: Bin, x: f64, y: f64) -> Option<Value> {
+    Some(match op {
+        Bin::Add => Value::Num(x + y),
+        Bin::Sub => Value::Num(x - y),
+        Bin::Mul => Value::Num(x * y),
+        Bin::Div => Value::Num(x / y),
+        Bin::Rem => Value::Num(x % y),
+        Bin::Lt => Value::Bool(x < y),
+        Bin::Gt => Value::Bool(x > y),
+        Bin::Le => Value::Bool(x <= y),
+        Bin::Ge => Value::Bool(x >= y),
+        Bin::StrictEq => Value::Bool(x == y),
+        Bin::StrictNe => Value::Bool(x != y),
+        _ => return None,
+    })
+}
+
+#[inline(never)]
+fn eval_other(e: &Expr, env: Env, cx: &mut Ctx) -> R<Value> {
     Ok(match e {
-        Expr::Lit(v) => v.clone(),
-        Expr::Ident(n) => ident(env, n)?,
+        Expr::Lit(_) | Expr::Ident(_) | Expr::Member(..) | Expr::Index(..) | Expr::Call(..) | Expr::Group(_) | Expr::Bin(..) => unreachable!("handled by eval_env"),
         Expr::Template(parts, exprs) => {
             let mut s = String::new();
             for (i, p) in parts.iter().enumerate() {
@@ -336,11 +405,6 @@ fn eval_env(e: &Expr, env: Env, cx: &mut Ctx) -> R<Value> {
             Un::Plus => Value::Num(to_number(&eval_env(x, env, cx)?)?),
             Un::BitNot => Value::Num(!to_int32(to_number(&eval_env(x, env, cx)?)?) as f64),
         },
-        Expr::Bin(op, a, b) => {
-            let av = eval_env(a, env, cx)?;
-            let bv = eval_env(b, env, cx)?;
-            binary(*op, &av, &bv)?
-        }
         Expr::Log(op, a, b) => {
             let av = eval_env(a, env, cx)?;
             match op {
@@ -352,8 +416,6 @@ fn eval_env(e: &Expr, env: Env, cx: &mut Ctx) -> R<Value> {
         Expr::Cond(c, a, b) => {
             if eval_env(c, env, cx)?.truthy() { eval_env(a, env, cx)? } else { eval_env(b, env, cx)? }
         }
-        Expr::Member(..) | Expr::Index(..) | Expr::Call(..) => eval_chain(e, env, cx)?.unwrap_or(Value::Undef),
-        Expr::Group(x) => eval_env(x, env, cx)?,
         Expr::Arrow(params, body, src) => {
             let mut captured = env.base.clone();
             captured.extend(env.local.iter().cloned());

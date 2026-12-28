@@ -32,17 +32,23 @@ fn unexpected(t: &str, i: usize) -> String {
     let Some(tok) = t.get(i..).and_then(|r| r.chars().next()) else {
         return "Unexpected end of JSON input".into();
     };
-    let chars = t.chars().count();
-    let shown = if chars <= 40 {
-        format!("\"{}\"", t)
+    // V8 quotes these whole texts instead of naming the token
+    if matches!(t, "NaN" | "Infinity" | "undefined" | "[object Object]") {
+        return format!("\"{}\" is not valid JSON", t);
+    }
+    // V8's context rule: the whole text when short, else a window of 10 units either side of the token
+    let units: Vec<u16> = t.encode_utf16().collect();
+    let (len, pos) = (units.len(), units_before(t, i));
+    let window = |a: usize, b: usize| from_utf16(&units[a..b]);
+    if len < 21 {
+        format!("Unexpected token '{}', \"{}\" is not valid JSON", tok, t)
+    } else if pos < 10 {
+        format!("Unexpected token '{}', \"{}\"... is not valid JSON", tok, window(0, pos + 10))
+    } else if pos < len - 10 {
+        format!("Unexpected token '{}', ...\"{}\"... is not valid JSON", tok, window(pos - 10, pos + 10))
     } else {
-        let ci = t[..i].chars().count();
-        let a = ci.saturating_sub(10);
-        let b = (ci + 10).min(chars);
-        let mid: String = t.chars().skip(a).take(b - a).collect();
-        format!("{}\"{}\"{}", if a > 0 { "..." } else { "" }, mid, if b < chars { "..." } else { "" })
-    };
-    format!("Unexpected token '{}', {} is not valid JSON", tok, shown)
+        format!("Unexpected token '{}', ...\"{}\" is not valid JSON", tok, window(pos - 10, len))
+    }
 }
 
 impl<'a> P<'a> {
@@ -69,6 +75,9 @@ impl<'a> P<'a> {
         for (k, ch) in w.bytes().enumerate() {
             match self.b.get(self.i + k) {
                 Some(&c) if c == ch => {}
+                // a number or string where the word should go is reported as such
+                Some(&c) if c.is_ascii_digit() || c == b'-' => return Err(fail_at(self.t, self.i + k, "Unexpected number in JSON")),
+                Some(b'"') => return Err(fail_at(self.t, self.i + k, "Unexpected string in JSON")),
                 Some(_) => return Err(unexpected(self.t, self.i + k)),
                 None => return Err("Unexpected end of JSON input".into()),
             }
@@ -91,6 +100,9 @@ impl<'a> P<'a> {
         }
         if self.b[self.i] == b'0' {
             self.i += 1;
+            if self.b.get(self.i).is_some_and(|c| c.is_ascii_digit()) {
+                return Err(fail_at(self.t, self.i, "Unexpected number in JSON"));
+            }
         } else {
             self.digits();
         }
@@ -312,7 +324,7 @@ fn is_undef(v: &Value) -> bool {
 /// Appends the JSON text of v; false (nothing appended) when v is undefined.
 fn write(v: &Value, indent: &str, cur: &mut String, depth: usize, out: &mut String) -> R<bool> {
     if depth > MAX_DEPTH {
-        return Err(Ex::Js("JSON.stringify: value is nested too deeply".into()));
+        return Err(Box::new(Ex::Js("JSON.stringify: value is nested too deeply".into())));
     }
     match v {
         Value::Undef | Value::Func(_) | Value::Native(_) => return Ok(false),
@@ -358,7 +370,7 @@ fn write(v: &Value, indent: &str, cur: &mut String, depth: usize, out: &mut Stri
                 let val = &o.vals[idx];
                 // the depth check comes before the undefined test, as for any value
                 if depth + 1 > MAX_DEPTH {
-                    return Err(Ex::Js("JSON.stringify: value is nested too deeply".into()));
+                    return Err(Box::new(Ex::Js("JSON.stringify: value is nested too deeply".into())));
                 }
                 if is_undef(val) {
                     continue;

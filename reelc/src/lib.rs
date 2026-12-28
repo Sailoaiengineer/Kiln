@@ -52,36 +52,77 @@ pub fn compile(src: &str, root: &str, env: &dyn Env) -> Result<Output, Diag> {
 }
 
 /// JSON text of a compile result: {"ok":true,"html":..,"warnings":[..]} or {"ok":false,"error":{..}}.
+/// One pass over the bytes: JSON escapes are ASCII, so the UTF-8 bytes of other text are copied as they are.
 pub fn result_json(r: &Result<Output, Diag>) -> String {
-    fn s(v: &str) -> String {
-        let mut o = String::with_capacity(v.len() + 2);
+    fn s(o: &mut String, v: &str) {
         o.push('"');
-        for c in v.chars() {
-            match c {
-                '"' => o.push_str("\\\""),
-                '\\' => o.push_str("\\\\"),
-                '\n' => o.push_str("\\n"),
-                '\r' => o.push_str("\\r"),
-                '\t' => o.push_str("\\t"),
-                c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
-                c => o.push(c),
-            }
+        let b = v.as_bytes();
+        let mut last = 0;
+        for (i, &c) in b.iter().enumerate() {
+            let rep: &str = match c {
+                b'"' => "\\\"",
+                b'\\' => "\\\\",
+                b'\n' => "\\n",
+                b'\r' => "\\r",
+                b'\t' => "\\t",
+                c if c < 0x20 => {
+                    const HEX: &[u8; 16] = b"0123456789abcdef";
+                    o.push_str(&v[last..i]);
+                    o.push_str("\\u00");
+                    o.push(HEX[(c >> 4) as usize] as char);
+                    o.push(HEX[(c & 15) as usize] as char);
+                    last = i + 1;
+                    continue;
+                }
+                _ => continue,
+            };
+            o.push_str(&v[last..i]);
+            o.push_str(rep);
+            last = i + 1;
         }
+        o.push_str(&v[last..]);
         o.push('"');
-        o
     }
-    fn opt(v: &Option<String>) -> String {
-        v.as_deref().map(s).unwrap_or_else(|| "null".into())
+    fn opt(o: &mut String, v: &Option<String>) {
+        match v {
+            Some(x) => s(o, x),
+            None => o.push_str("null"),
+        }
     }
-    fn diag(d: &Diag) -> String {
-        let line = d.line.map(|l| l.to_string()).unwrap_or_else(|| "null".into());
-        format!("{{\"message\":{},\"line\":{},\"tag\":{},\"fix\":{}}}", s(&d.message), line, opt(&d.tag), opt(&d.fix))
+    fn diag(o: &mut String, d: &Diag) {
+        o.push_str("{\"message\":");
+        s(o, &d.message);
+        o.push_str(",\"line\":");
+        match d.line {
+            Some(l) => o.push_str(&l.to_string()),
+            None => o.push_str("null"),
+        }
+        o.push_str(",\"tag\":");
+        opt(o, &d.tag);
+        o.push_str(",\"fix\":");
+        opt(o, &d.fix);
+        o.push('}');
     }
     match r {
-        Ok(o) => {
-            let w: Vec<String> = o.warnings.iter().map(diag).collect();
-            format!("{{\"ok\":true,\"html\":{},\"warnings\":[{}]}}", s(&o.html), w.join(","))
+        Ok(out) => {
+            let mut o = String::with_capacity(out.html.len() + 64);
+            o.push_str("{\"ok\":true,\"html\":");
+            s(&mut o, &out.html);
+            o.push_str(",\"warnings\":[");
+            for (i, w) in out.warnings.iter().enumerate() {
+                if i > 0 {
+                    o.push(',');
+                }
+                diag(&mut o, w);
+            }
+            o.push_str("]}");
+            o
         }
-        Err(d) => format!("{{\"ok\":false,\"error\":{}}}", diag(d)),
+        Err(d) => {
+            let mut o = String::from("{\"ok\":false,\"error\":");
+            diag(&mut o, d);
+            o.push('}');
+            o
+        }
     }
 }

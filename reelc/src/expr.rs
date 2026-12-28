@@ -3,6 +3,7 @@
 //! The lexer works on bytes of the source: identifiers and template pieces are slices of it.
 use crate::value::{JsStr, Value};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -40,25 +41,6 @@ fn is_reserved(w: &str) -> bool {
 
 pub type PResult<T> = Result<T, String>;
 
-/// Parsed expressions by source text. Keys are page text (not attacker-chosen hash input), so a
-/// fast multiplicative hash is enough.
-pub type ExprCache = std::collections::HashMap<String, Rc<PResult<Expr>>, std::hash::BuildHasherDefault<FxHasher>>;
-
-#[derive(Default)]
-pub struct FxHasher(u64);
-
-impl std::hash::Hasher for FxHasher {
-    fn write(&mut self, bytes: &[u8]) {
-        for chunk in bytes.chunks(8) {
-            let mut w = [0u8; 8];
-            w[..chunk.len()].copy_from_slice(chunk);
-            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(w)).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
-        }
-    }
-    fn finish(&self) -> u64 {
-        self.0
-    }
-}
 
 fn is_id_start(c: char) -> bool {
     c == '_' || c == '$' || c.is_ascii_alphabetic() || (!c.is_ascii() && c.is_alphabetic())
@@ -120,12 +102,23 @@ fn punct_at(b: &[u8], i: usize) -> Option<&'static str> {
     PUNCT.iter().copied().find(|p| p.as_bytes()[0] == b[i] && b[i..].starts_with(p.as_bytes()))
 }
 
-fn lex(src: &str) -> PResult<Vec<Token<'_>>> {
+/// The tokens of src up to the first lexical error, which is returned with them. The token list then
+/// ends at the error, so that the parser can still report an earlier syntax error first (as V8 does).
+fn lex(src: &str) -> (Vec<Token<'_>>, Option<String>) {
+    let mut out: Vec<Token> = Vec::with_capacity(src.len() / 3 + 2);
+    let mut at = 0;
+    let err = lex_into(src, &mut out, &mut at).err();
+    let end = if err.is_some() { at } else { src.len() };
+    out.push(Token { tok: Tok::End, start: end, end });
+    (out, err)
+}
+
+fn lex_into<'a>(src: &'a str, out: &mut Vec<Token<'a>>, at: &mut usize) -> PResult<()> {
     let b = src.as_bytes();
     let n = b.len();
-    let mut out: Vec<Token> = Vec::with_capacity(n / 3 + 2);
     let mut i = 0;
     while i < n {
+        *at = i;
         let c = b[i];
         let ch = if c < 0x80 { c as char } else { char_at(src, i).unwrap_or('\u{FFFD}') };
         if crate::regex::is_ws(ch) {
@@ -182,8 +175,7 @@ fn lex(src: &str) -> PResult<Vec<Token<'_>>> {
         };
         out.push(Token { tok, start, end: i });
     }
-    out.push(Token { tok: Tok::End, start: n, end: n });
-    Ok(out)
+    Ok(())
 }
 
 /// A `/` starts a regular expression where an operand is expected, else it divides.
@@ -516,6 +508,8 @@ pub struct Parser<'a> {
     toks: Vec<Token<'a>>,
     pos: usize,
     depth: usize,
+    /// the furthest token index looked at
+    reached: Cell<usize>,
 }
 
 const MAX_PARSE_DEPTH: usize = 200;
@@ -606,7 +600,7 @@ fn fast_operand(src: &str, i: &mut usize) -> Option<Expr> {
     if is_reserved(first) || matches!(first, "typeof" | "void" | "delete" | "in" | "instanceof" | "true" | "false" | "null") {
         return None;
     }
-    let mut e = Expr::Ident(Rc::from(first));
+    let mut e = Expr::Ident(crate::eval::intern(first));
     *i = j;
     while b.get(*i) == Some(&b'.') {
         let st = *i + 1;
@@ -624,12 +618,19 @@ fn fast_operand(src: &str, i: &mut usize) -> Option<Expr> {
 }
 
 fn parse_at_depth(src: &str, depth: usize) -> PResult<Expr> {
-    let toks = lex(src)?;
-    let mut p = Parser { src, toks, pos: 0, depth };
-    let e = p.expression()?;
-    match &p.toks[p.pos].tok {
+    let (toks, lex_err) = lex(src);
+    let end = toks.len() - 1;
+    let mut p = Parser { src, toks, pos: 0, depth, reached: Cell::new(0) };
+    let parsed = p.expression().and_then(|e| match &p.toks[p.pos].tok {
         Tok::End => Ok(e),
         _ => Err(p.unexpected()),
+    });
+    match (parsed, lex_err) {
+        (Ok(e), None) => Ok(e),
+        // the parser needed the text where the lexer stopped (or got that far): the lexical error
+        (_, Some(m)) if p.reached.get() >= end => Err(m),
+        (Ok(_), Some(m)) => Err(m),
+        (Err(e), _) => Err(e),
     }
 }
 
@@ -649,10 +650,13 @@ fn describe(t: &Tok) -> String {
 
 impl<'a> Parser<'a> {
     fn peek(&self) -> &Tok<'a> {
+        self.reached.set(self.reached.get().max(self.pos));
         &self.toks[self.pos].tok
     }
     fn peek_at(&self, n: usize) -> &Tok<'a> {
-        &self.toks[(self.pos + n).min(self.toks.len() - 1)].tok
+        let i = (self.pos + n).min(self.toks.len() - 1);
+        self.reached.set(self.reached.get().max(i));
+        &self.toks[i].tok
     }
     fn unexpected(&self) -> String {
         describe(self.peek())
@@ -725,7 +729,7 @@ impl<'a> Parser<'a> {
         let arrow_off;
         match *self.peek() {
             Tok::Ident(name) if !is_reserved(name) && matches!(self.peek_at(1), Tok::P("=>")) => {
-                params.push(Rc::from(name));
+                params.push(crate::eval::intern(name));
                 arrow_off = 1;
             }
             Tok::P("(") => {
@@ -736,7 +740,7 @@ impl<'a> Parser<'a> {
                     loop {
                         match *self.peek_at(k) {
                             Tok::Ident(name) if !is_reserved(name) => {
-                                params.push(Rc::from(name));
+                                params.push(crate::eval::intern(name));
                                 k += 1;
                             }
                             _ => return Ok(None),
@@ -971,7 +975,7 @@ impl<'a> Parser<'a> {
                     "false" => { self.pos += 1; Ok(Expr::Lit(Value::Bool(false))) }
                     "null" => { self.pos += 1; Ok(Expr::Lit(Value::Null)) }
                     _ if is_reserved(w) => Err(self.unexpected()),
-                    _ => { self.pos += 1; Ok(Expr::Ident(Rc::from(w))) }
+                    _ => { self.pos += 1; Ok(Expr::Ident(crate::eval::intern(w))) }
                 }
             }
             Tok::P("(") => {
@@ -1011,7 +1015,7 @@ impl<'a> Parser<'a> {
                     let value = if self.eat_p(":") {
                         self.assign()?
                     } else if self.is_p(",") || self.is_p("}") {
-                        Expr::Ident(key.clone())
+                        Expr::Ident(crate::eval::intern(&key))
                     } else {
                         return Err(if self.is_p("(") { "object methods are not supported in Reel expressions".into() } else { self.unexpected() });
                     };

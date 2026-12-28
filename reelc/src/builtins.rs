@@ -95,7 +95,7 @@ fn strv(s: String) -> Value {
 
 fn check_len(n: usize) -> R<()> {
     if n > MAX_VALUE_BYTES {
-        return Err(Ex::Limit(format!("a value grew past the {} MB output limit", MAX_VALUE_BYTES / 1024 / 1024)));
+        return Err(Box::new(Ex::Limit(format!("a value grew past the {} MB output limit", MAX_VALUE_BYTES / 1024 / 1024))));
     }
     Ok(())
 }
@@ -642,7 +642,7 @@ fn string_method(s: &JsStr, name: &str, args: Vec<Value>, cx: &mut Ctx) -> R<Val
                 return js(format!("Invalid count value: {}", num_to_string(n)));
             }
             if (s.len() as f64) * n > MAX_VALUE_BYTES as f64 {
-                return Err(Ex::Limit("repeat() result is past the output limit".into()));
+                return Err(Box::new(Ex::Limit("repeat() result is past the output limit".into())));
             }
             return Ok(strv(s.repeat(n as usize)));
         }
@@ -745,7 +745,7 @@ fn string_method(s: &JsStr, name: &str, args: Vec<Value>, cx: &mut Ctx) -> R<Val
         "padStart" | "padEnd" => {
             let target = int_arg(args.first())?.max(0.0);
             if target > MAX_VALUE_BYTES as f64 {
-                return Err(Ex::Limit("padStart/padEnd target is past the output limit".into()));
+                return Err(Box::new(Ex::Limit("padStart/padEnd target is past the output limit".into())));
             }
             let target = target as usize;
             let fill = match args.get(1) {
