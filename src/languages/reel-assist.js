@@ -1,5 +1,5 @@
 // Reel editing help: tag and attribute completion, value completion, snippets and hover text, from the Reel tag schema
-// (reel-tags.json and reel-snippets.json: copies of reel/editor at 52ef13f, refresh them when Reel adds a tag). The logic
+// (reel-tags.json and reel-snippets.json: copies of reel/editor at 93dcc7e, refresh them when Reel adds a tag). The logic
 // follows reel/editor/lib.js; the pure part is here so node:test can run it, and registerReelAssist wires it to Monaco.
 import data from './reel-tags.json' with { type: 'json' };
 import snippets from './reel-snippets.json' with { type: 'json' };
