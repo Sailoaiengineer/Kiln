@@ -15,8 +15,13 @@ const pathsOf = (files) => (!files ? [] : files instanceof Map ? [...files.keys(
 const isProjectPath = (p) =>
   typeof p === 'string' && p !== '' && !p.startsWith('/') && !p.startsWith('-') && !p.includes('\0') &&
   !p.split('/').some((s) => s === '' || s === '..');
-// The entry first, then every project file with one of the given extensions (no duplicates).
-const sourcesFor = (entry, files, exts) => [...new Set([entry, ...files.filter((f) => exts.includes(ext(f)))])];
+// The entry first, then every project file with one of the given extensions (no duplicates). With contents and an entry that
+// defines a program, other files that define one too are left out: their mains would clash at link time.
+const sourcesFor = (entry, files, exts, contents = null, definesProgram = () => false) => {
+  const exclude = contents !== null && definesProgram(contents.get(entry) ?? '');
+  const keep = (f) => exts.includes(ext(f)) && !(exclude && definesProgram(contents.get(f) ?? ''));
+  return [...new Set([entry, ...files.filter(keep)])];
+};
 // Ruby: $stdout unbuffered so prompts show; $0 is set so `if __FILE__ == $0` guards still hold.
 const RUBY_BOOT = '$stdout.sync = true; $0 = f = File.expand_path(ARGV.shift); load f';
 
@@ -42,6 +47,120 @@ const SQL_RUN = [
   '            for row in cur: print("\\t".join("NULL" if v is None else str(v) for v in row))',
   'if buf.strip(): db.execute(buf)',
 ].join('\n');
+
+// Program entries, for telling apart files that cannot be linked or built together. Matching is on code only: comments,
+// literals (quotes kept), preprocessor lines and `#if 0` groups are blanked first. Each scan is linear on hostile input.
+const blank = (s) => s.replace(/[^\n]/g, ' ');
+
+// Same length as the source, newlines kept. Covers C/C++ comments, strings, char literals (1'000 is a digit separator),
+// raw strings R"d(...)d" and Go's `raw` strings.
+function stripCode(src) {
+  const parts = [];
+  const special = /[/"'`]/g;
+  let i = 0;
+  while (i < src.length) {
+    special.lastIndex = i;
+    const m = special.exec(src);
+    if (!m) { parts.push(src.slice(i)); break; }
+    parts.push(src.slice(i, m.index));
+    i = m.index;
+    const c = src[i];
+    let end;
+    if (c === '/' && src[i + 1] === '/') {
+      const e = src.indexOf('\n', i);
+      end = e < 0 ? src.length : e;
+      parts.push(' '.repeat(end - i));
+    } else if (c === '/' && src[i + 1] === '*') {
+      const e = src.indexOf('*/', i + 2);
+      end = e < 0 ? src.length : e + 2;
+      parts.push(blank(src.slice(i, end)));
+    } else if (c === '/' || (c === "'" && /\d/.test(src[i - 1] ?? ''))) {
+      end = i + 1;
+      parts.push(c);
+    } else {
+      const raw = c === '"' && src[i - 1] === 'R' ? /^([^\s()\\]{0,16})\(/.exec(src.slice(i + 1, i + 18)) : null;
+      if (c === '`' || raw) {
+        const close = c === '`' ? '`' : `)${raw[1]}"`;
+        const at = src.indexOf(close, c === '`' ? i + 1 : i + 1 + raw[0].length);
+        end = at < 0 ? src.length : at + close.length;
+        parts.push(blank(src.slice(i, end)));
+      } else {
+        let j = i + 1;
+        while (j < src.length && src[j] !== c && src[j] !== '\n') j += src[j] === '\\' ? 2 : 1;
+        j = Math.min(j, src.length);
+        const closed = src[j] === c;
+        end = closed ? j + 1 : j;
+        parts.push(c + blank(src.slice(i + 1, j)) + (closed ? c : ''));
+      }
+    }
+    i = end;
+  }
+  return parts.join('');
+}
+
+// Blanks preprocessor lines (and their continuations) and `#if 0` groups, keeping the line count. Expects stripCode output.
+function liveLines(code) {
+  let cont = false;
+  let zero = false;
+  let depth = 0;
+  return code.split('\n').map((line) => {
+    const d = !cont && /^\s*#\s*(\w*)/.exec(line);
+    const drop = zero || cont || !!d;
+    cont = (!!d || cont) && /\\\s*$/.test(line);
+    if (d) {
+      if (zero) {
+        if (d[1].startsWith('if')) depth++;
+        else if (d[1] === 'endif') { if (depth) depth--; else zero = false; }
+        else if ((d[1] === 'else' || d[1] === 'elif') && !depth) zero = false;
+      } else if (/^\s*#\s*if\s+0\s*$/.test(line)) zero = true;
+    }
+    return drop ? '' : line;
+  }).join('\n');
+}
+
+// After `main(...)`: optional attributes, a C++ trailing return type, K&R parameter declarations, then `{`. A prototype ends in `;`.
+// shortcut: the caller cuts the tail at 400 characters so the patterns stay linear; a longer K&R list or trailing type is not seen
+// and such a file is linked as before. Raise the cut when that shows up.
+const C_MAIN_TAIL = /^\s*(?:(?:__attribute__\s*\(\((?:[^()]|\([^()]*\))*\)\)|\[\[[^\]]*\]\])\s*)*(?:->[^;{]*)?(?:[\w*\[\]][\w*\[\]\s]*;\s*)*\{/;
+
+// A `main` at file scope (depth 0) that is not qualified (`Foo::main`) or a member (`x.main`, `p->main`), with a body after it.
+function isCMainDef(code, at) {
+  let p = at - 1;
+  while (p >= 0 && /\s/.test(code[p])) p--;
+  if ([':', '.', '>'].includes(code[p])) return false;
+  let q = at + 4;
+  while (/\s/.test(code.charAt(q))) q++;
+  if (code[q] !== '(') return false;
+  let close = -1;
+  let depth = 0;
+  const parens = /[()]/g;
+  parens.lastIndex = q;
+  for (let m; (m = parens.exec(code)); ) {
+    if (m[0] === '(') depth++;
+    else if (--depth === 0) { close = m.index; break; }
+  }
+  return close >= 0 && C_MAIN_TAIL.test(code.slice(close + 1, close + 401));
+}
+
+// C and C++: a file-scope main with a body. Calls, prototypes, members and methods in a class or namespace (depth > 0) do not match.
+function definesCMain(src) {
+  const code = liveLines(stripCode(src));
+  const token = /[{}()]|\bmain\b/g;
+  let depth = 0;
+  for (let m; (m = token.exec(code)); ) {
+    const t = m[0];
+    if (t === '(' || t === '{') depth++;
+    else if (t === ')' || t === '}') depth = Math.max(0, depth - 1);
+    else if (depth === 0 && isCMainDef(code, m.index)) return true;
+  }
+  return false;
+}
+
+// Go: `package main` with `func main()`. A method (`func (t T) main()`) and a comment or string do not count.
+function definesGoMain(src) {
+  const code = stripCode(src);
+  return /^[ \t]*package[ \t]+main\b/m.test(code) && /\bfunc\s+main\s*\(\s*\)/.test(code);
+}
 
 export const LANGUAGES = [
   {
@@ -75,9 +194,9 @@ export const LANGUAGES = [
   },
   {
     id: 'c', name: 'C', extensions: ['.c'], image: 'gcc:14', probe: ['gcc', '--version'],
-    plan: (entry, files, args) => ({
+    plan: (entry, files, args, contents) => ({
       steps: [
-        step('compile', ['gcc', '-std=c17', '-O1', '-Wall', '-fdiagnostics-color=never', ...sourcesFor(entry, files, ['.c']), '-o', 'main', '-lm'], COMPILE_MS, 1024),
+        step('compile', ['gcc', '-std=c17', '-O1', '-Wall', '-fdiagnostics-color=never', ...sourcesFor(entry, files, ['.c'], contents, definesCMain), '-o', 'main', '-lm'], COMPILE_MS, 1024),
         step('run', ['./main', ...args], RUN_MS, RUN_MB),
       ],
       env: {},
@@ -85,9 +204,9 @@ export const LANGUAGES = [
   },
   {
     id: 'cpp', name: 'C++', extensions: ['.cpp', '.cc', '.cxx'], image: 'gcc:14', probe: ['g++', '--version'],
-    plan: (entry, files, args) => ({
+    plan: (entry, files, args, contents) => ({
       steps: [
-        step('compile', ['g++', '-std=c++20', '-O1', '-Wall', '-fdiagnostics-color=never', ...sourcesFor(entry, files, ['.cpp', '.cc', '.cxx']), '-o', 'main', '-lm'], COMPILE_MS, 1024),
+        step('compile', ['g++', '-std=c++20', '-O1', '-Wall', '-fdiagnostics-color=never', ...sourcesFor(entry, files, ['.cpp', '.cc', '.cxx'], contents, definesCMain), '-o', 'main', '-lm'], COMPILE_MS, 1024),
         step('run', ['./main', ...args], RUN_MS, RUN_MB),
       ],
       env: {},
@@ -95,12 +214,12 @@ export const LANGUAGES = [
   },
   {
     id: 'go', name: 'Go', extensions: ['.go'], image: 'golang:1.24', probe: ['go', 'version'],
-    plan: (entry, files, args) => {
+    plan: (entry, files, args, contents) => {
       const dir = dirname(entry);
       // With go.mod: build the entry's package. Without: build the .go files beside the entry as one package.
       const build = files.includes('go.mod')
         ? ['go', 'build', '-o', 'main', dir === '.' ? '.' : `./${dir}`]
-        : ['go', 'build', '-o', 'main', ...sourcesFor(entry, files.filter((f) => dirname(f) === dir && !f.endsWith('_test.go')), ['.go'])];
+        : ['go', 'build', '-o', 'main', ...sourcesFor(entry, files.filter((f) => dirname(f) === dir && !f.endsWith('_test.go')), ['.go'], contents, definesGoMain)];
       return {
         steps: [step('compile', build, SLOW_COMPILE_MS), step('run', ['./main', ...args], RUN_MS)],
         env: { GOFLAGS: '-mod=mod', GOTOOLCHAIN: 'local', GOPROXY: 'off', CGO_ENABLED: '0' },
@@ -304,7 +423,7 @@ export function planRun(languageId, entry, files, args = []) {
   if (!isProjectPath(entry) || !lang.extensions.includes(ext(entry))) throw new Error(`invalid entry "${entry}" for ${lang.name}`);
   if (!Array.isArray(args) || !args.every((a) => typeof a === 'string' && !a.includes('\0'))) throw new Error('args must be an array of strings');
   const paths = pathsOf(files).filter(isProjectPath);
-  const { steps, env } = lang.plan(entry, paths, args);
+  const { steps, env } = lang.plan(entry, paths, args, files instanceof Map ? files : null);
   return { steps: steps.map((st) => ({ ...st, cmd: [hostCmd(st.cmd[0]), ...st.cmd.slice(1)] })), env, image: lang.image };
 }
 

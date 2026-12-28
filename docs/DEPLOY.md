@@ -201,9 +201,9 @@ The entry file is the file the user runs (Run button). Each language's image is 
 | JavaScript | `node:22-slim` | `.js`, `.mjs`, `.cjs` |
 | TypeScript | `node:22-slim` | `.ts`, `.mts`, run with Node's type stripping |
 | Rust | `rust:1-slim` | `.rs`, built with `rustc` |
-| C | `gcc:14` | `.c`; every `.c` file in the project is compiled together |
-| C++ | `gcc:14` | `.cpp`, `.cc`, `.cxx`; every such file compiled together (C++20) |
-| Go | `golang:1.24` | `.go`; with `go.mod` the entry's package is built, without it the folder's `.go` files |
+| C | `gcc:14` | `.c`; compiled together with the project's other `.c` files, except those that define their own `main` when the entry defines one (so `tools/gen.c` with its own `main` runs by itself). A `main` in a comment, string or `#if 0` block does not count |
+| C++ | `gcc:14` | `.cpp`, `.cc`, `.cxx`; compiled together with the project's other such files (C++20), with the same rule for files that define their own `main` |
+| Go | `golang:1.24` | `.go`; with `go.mod` the entry's package is built. Without it the folder's `.go` files are built together, except `package main` files with their own `func main()` when the entry has one |
 | Java | `eclipse-temurin:21` | `.java`; the class name is the path under `src/` (or `src/main/java/`) without `.java`, so the package must match the folder |
 | Ruby | `ruby:3.3-slim` | `.rb` |
 | PHP | `php:8.3-cli` | `.php` |
