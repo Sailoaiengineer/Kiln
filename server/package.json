@@ -10,7 +10,8 @@
   "scripts": {
     "start": "node --no-warnings=ExperimentalWarning index.js",
     "test": "node --no-warnings=ExperimentalWarning --test --test-concurrency=1 \"test/*.test.js\" \"lib/**/*.test.js\" \"modules/**/*.test.js\"",
-    "test:load": "node --no-warnings=ExperimentalWarning test/load/run.js"
+    "test:load": "node --no-warnings=ExperimentalWarning test/load/run.js",
+    "test:scale": "node --no-warnings=ExperimentalWarning test/load/scale.js"
   },
   "dependencies": {
     "lib0": "^0.2.121",
