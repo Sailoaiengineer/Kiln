@@ -4,7 +4,7 @@ import initSqlJs from 'sql.js/dist/sql-wasm.js';
 import wasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
 import { boot as sqlBoot } from './shims/sqlite.js';
 import { files as memFiles } from './shims/fs.js';
-import { loadSaved, createSaver } from './storage.js';
+import { loadSaved, createSaver, onlyTab } from './storage.js';
 import { installBridge, ensureClaudeSource } from './bridge.js';
 import { claudeFetch } from './claude-ai.js';
 import { setupDesktop } from './desktop.js';
@@ -13,7 +13,20 @@ import { claudeSignIn } from './claude-signin.js';
 const splash = document.getElementById('boot');
 const status = (t) => { const el = document.getElementById('boot-status'); if (el) el.textContent = t; };
 
+// Shown while the workspace cannot be stored: closing the tab then loses work.
+function showSaveState(s) {
+  document.documentElement.dataset.kilnSave = s;
+  const old = document.getElementById('kiln-unsaved');
+  if (s !== 'unsaved') { if (s === 'saved') old?.remove(); return; }
+  if (old) return;
+  const el = Object.assign(document.createElement('div'), { id: 'kiln-unsaved', textContent: 'Kiln cannot save in this browser right now (storage is full or blocked). Copy your work before you close this tab.' });
+  el.setAttribute('role', 'alert');
+  el.style.cssText = 'position:fixed;left:0;right:0;bottom:22px;z-index:1000;padding:8px 16px;background:#5A1D1D;color:#fff;font:13px/18px system-ui,sans-serif;text-align:center';
+  document.body.append(el);
+}
+
 async function start() {
+  await onlyTab(status);
   status('Loading the database engine');
   const SQL = await initSqlJs({ locateFile: () => wasmUrl });
   sqlBoot.SQL = SQL;
@@ -43,11 +56,12 @@ async function start() {
     CREATE TABLE IF NOT EXISTS _app_files (path TEXT PRIMARY KEY, data BLOB);`);
   raw.run("INSERT OR IGNORE INTO _app_meta (k, v) VALUES ('secret', ?)", [secret]);
   const exportBytes = () => {
+    app.ctx.services.sync.flush(); // edits still waiting for the sync module's own timer
     raw.exec('DELETE FROM _app_files');
     for (const [p, b] of memFiles) raw.run('INSERT INTO _app_files (path, data) VALUES (?, ?)', [p, b]);
     return app.db.export();
   };
-  saver = createSaver(exportBytes, cloud, (s) => document.documentElement.dataset.kilnSave = s);
+  saver = createSaver(exportBytes, cloud, showSaveState);
   if (!saved) saver.touch();
 
   if (!localStorage.getItem('kiln.token')) {

@@ -367,6 +367,7 @@ export default {
     ctx.services.sync = {
       getDoc,
       loadedDocs: () => [...rooms.keys()],
+      flush() { for (const room of rooms.values()) persist(room); }, // the browser edition saves its whole database as the page closes
       async previewFiles(projectId) {
         const files = projectFiles(await getDoc(`project:${projectId}`));
         return { keys: () => files.keys(), get: path => {

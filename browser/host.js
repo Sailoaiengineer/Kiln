@@ -6,7 +6,7 @@ import { Buffer } from 'buffer';
 import { loadConfig } from '../server/lib/config.js';
 import { openDb, migrate } from '../server/lib/db.js';
 import { coreMigrations } from '../server/lib/core-schema.js';
-import { createRouter } from '../server/lib/http.js';
+import { createRouter, HttpError } from '../server/lib/http.js';
 import { createHub } from '../server/lib/ws.js';
 import { createMailer } from '../server/lib/mailer.js';
 import { userForToken } from '../server/lib/access.js';
@@ -35,6 +35,9 @@ export async function createBrowserApp({ secretKey, fetch, onWrite, log = (l, ..
   const upgrades = [];
   const ctx = { config, db, router, hub, log, fetch, services: {}, onUpgrade: (prefix, fn) => upgrades.push({ prefix, fn }) };
   ctx.services.mailer = createMailer(config, log);
+  // Registered first, so they answer before the modules' own routes: projects live only in this browser, and there is no run module.
+  router.post('/api/projects/:id/invites', () => { throw new HttpError(400, 'This edition keeps projects in your browser only, so invite links cannot work. Use the Kiln desktop app or a Kiln server to work together.'); });
+  router.get('/api/run/languages', () => []);
   for (const m of modules) migrate(db, m.migrations ?? []);
   for (const m of modules) await m.init?.(ctx);
   router.get('/api/health', () => ({ ok: true, version: '0.4.0', app: true }), { public: true });
