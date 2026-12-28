@@ -124,3 +124,19 @@ test('a page built to be slow is cut off without blocking the server, and the ne
   assert.match(good.html, /<p>hi<\/p>/);
   for (const text of ['one', 'two']) assert.match((await compileReelApart('p3', page(text), 'index.reel')).html, new RegExp(text)); // the same worker again
 });
+
+test('an unchanged page is answered from its last result; an edited import is compiled again', async () => {
+  const files = new Map([['site/index.reel', '<reel title="t"><import src="parts.reel" /><card /></reel>'], ['site/parts.reel', '<reel title="x"><component name="card"><b>one</b></component></reel>']]);
+  const first = await compileReelApart('cache', files, 'site/index.reel');
+  assert.match(first.html, /<b>one<\/b>/);
+  assert.equal((await compileReelApart('cache', new Map(files), 'site/index.reel')).html, first.html);
+  files.set('site/parts.reel', '<reel title="x"><component name="card"><i>two</i></component></reel>');
+  assert.match((await compileReelApart('cache', files, 'site/index.reel')).html, /<i>two<\/i>/);
+});
+
+test('text in the page and in its imports arrives intact, multi-byte characters included', () => {
+  const files = new Map([['index.reel', '<reel title="t"><import src="parts.reel" /><p>ü</p><card /></reel>'], ['parts.reel', '<reel title="x"><component name="card">café € 😀</component></reel>']]);
+  const r = compileReel(files, 'index.reel');
+  assert.equal(r.error, null);
+  assert.match(r.html, /<p>ü<\/p>\s*café € 😀/);
+});

@@ -3,7 +3,8 @@
 // Synchronous and never throws for bad Reel source. A trap (memory or stack exhaustion, a bug) becomes an
 // error and the instance is replaced, so the next compile starts clean.
 import { readFileSync } from 'node:fs';
-import { Worker } from 'node:worker_threads';
+import { Buffer } from 'node:buffer';
+import { Worker, isMainThread } from 'node:worker_threads';
 
 const WASM = new URL('./reelc.wasm', import.meta.url);
 let compiled = null; // WebAssembly.Module, read on first use
@@ -11,70 +12,119 @@ let instance = null; // reused across compiles; dropped after a trap
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-/** Bundle: u32 LE lengths and bytes: root, entry source, file count, then (path, text) pairs. */
-function bundle(root, src, files, entry) {
-  const prefix = root ? `${root}/` : '';
-  const parts = [];
-  const text = s => { const b = enc.encode(s); parts.push(u32(b.length), b); };
-  text(root);
-  text(src);
-  const pairs = [...files.keys()].filter(p => p.startsWith(prefix) && p !== entry);
-  parts.push(u32(pairs.length));
-  for (const p of pairs) { text(p); text(files.get(p)); }
-  const out = new Uint8Array(parts.reduce((n, b) => n + b.length, 0));
-  let at = 0;
-  for (const b of parts) { out.set(b, at); at += b.length; }
-  return out;
-}
-const u32 = n => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n, true); return b; };
-
 const err = (message, line = null, tag = null, fix = null) => ({ html: null, warnings: [], error: { message, line, tag, fix } });
 
-export function compileReel(files, entry) {
-  const src = files.get(entry);
-  if (src === undefined) return err(`${entry} not found`);
+/** The page as the compiler reads it: the Reel root, the entry's source, and the text files under the root (never outside it). */
+function pageInputs(files, entry) {
   const cut = entry.lastIndexOf('/');
   const root = cut < 0 ? '' : entry.slice(0, cut);
-  let res;
+  const prefix = root ? `${root}/` : '';
+  const src = files.get(entry);
+  const pairs = [];
+  for (const [p, text] of files) if (p !== entry && p.startsWith(prefix) && typeof text === 'string') pairs.push([p, text]);
+  return { root, src: typeof src === 'string' ? src : undefined, pairs };
+}
+
+/** The bundle wasm.rs reads: u32 LE lengths and UTF-8 bytes: root, source, file count, then (path, text) pairs. */
+function bundle({ root, src, pairs }) {
+  const strings = [root, src];
+  for (const [p, t] of pairs) strings.push(p, t);
+  const sizes = strings.map(s => Buffer.byteLength(s));
+  const out = new Uint8Array(4 + sizes.reduce((n, b) => n + 4 + b, 0)); // exact size: each string is encoded straight into place
+  const dv = new DataView(out.buffer);
+  let at = 0;
+  const put = i => {
+    dv.setUint32(at, sizes[i], true);
+    enc.encodeInto(strings[i], out.subarray(at + 4, at + 4 + sizes[i]));
+    at += 4 + sizes[i];
+  };
+  put(0);
+  put(1);
+  dv.setUint32(at, pairs.length, true);
+  at += 4;
+  for (let i = 2; i < strings.length; i++) put(i);
+  return out;
+}
+
+/** Runs the compiler on a bundle. Returns its meta (see wasm.rs) and the html bytes: a view into wasm memory, valid until the next compile. */
+export function compileBytes(buf) {
   try {
     compiled ??= new WebAssembly.Module(readFileSync(WASM));
     instance ??= new WebAssembly.Instance(compiled, {});
-    const { exports } = instance;
-    const buf = bundle(root, src, files, entry);
-    const p = exports.reel_alloc(buf.length);
-    new Uint8Array(exports.memory.buffer, p, buf.length).set(buf);
-    const n = exports.reel_run(p, buf.length);
-    const q = exports.reel_out_ptr();
-    res = JSON.parse(dec.decode(new Uint8Array(exports.memory.buffer, q, n)));
+    const x = instance.exports;
+    const p = x.reel_alloc(buf.length);
+    new Uint8Array(x.memory.buffer, p, buf.length).set(buf);
+    const n = x.reel_run(p, buf.length);
+    const meta = JSON.parse(dec.decode(new Uint8Array(x.memory.buffer, x.reel_meta_ptr(), x.reel_meta_len())));
+    return { meta, html: meta.ok ? new Uint8Array(x.memory.buffer, x.reel_out_ptr(), n) : null };
   } catch (e) {
     // a trap: out of wasm memory or stack, or a bug; the page is refused and the next compile starts fresh
     instance = null;
-    return err(e instanceof WebAssembly.RuntimeError ? 'the page is too large or too deeply nested for the Reel compiler' : `the Reel compiler failed: ${e.message}`);
+    const message = e instanceof WebAssembly.RuntimeError ? 'the page is too large or too deeply nested for the Reel compiler' : `the Reel compiler failed: ${e.message}`;
+    return { meta: { ok: false, trap: true, error: { message } }, html: null };
   }
-  if (!res.ok) return err(res.error.message, res.error.line, res.error.tag, res.error.fix);
-  return {
-    html: res.html,
-    warnings: res.warnings.map(w => ({ message: w.message, line: w.line })),
-    error: null,
-  };
 }
 
-// The server compiles pages here: the step limits stop endless pages, but one built to be slow can still take seconds, and
-// on the main thread that would freeze Kiln for everyone. One worker, one page at a time; a page over TIME_MS is refused.
+/** compileBytes's reply as compileReel's result. */
+function result({ meta, html }) {
+  if (!meta.ok) return err(meta.error.message, meta.error.line, meta.error.tag, meta.error.fix);
+  return { html: dec.decode(html), warnings: meta.warnings.map(w => ({ message: w.message, line: w.line })), error: null };
+}
+
+export function compileReel(files, entry) {
+  const page = pageInputs(files, entry);
+  if (page.src === undefined) return err(`${entry} not found`);
+  return result(compileBytes(bundle(page)));
+}
+
+// The server compiles pages in a worker: the step limits stop endless pages, but one built to be slow can still take
+// seconds, and on the main thread that would freeze Kiln for everyone. One worker, one page at a time; a page over TIME_MS is refused.
 const TIME_MS = 2000;
 const MAX_WAITING = 50;
+const RECENT = 16; // unchanged pages: the last results, by project and entry (the least recently used goes first)
+const RECENT_TEXT = 8 << 20; // a page with more text than this is not kept
 // shortcut: one queue for all projects, upgrade: a queue per project if Reel pages have to wait
-const waiting = []; // { key, files, entry, resolve, promise }
-let worker = null;
+const waiting = []; // { key, page, promise, resolve }
+const recent = new Map(); // key -> { page, result }
 let busy = null; // the job in the worker
+// Started when the module loads (the first page would otherwise wait ~25 ms for Node to start it). Not in a worker itself.
+let worker = isMainThread ? spawn() : null;
+
+function spawn() {
+  const w = new Worker(new URL('./worker.js', import.meta.url));
+  w.on('error', () => { if (worker === w) worker = null; }); // an idle worker that dies is replaced by the next page
+  w.unref(); // an idle worker must not hold the process open
+  return w;
+}
+
+/** The last result for this page, when its inputs are the same text as then; null otherwise. */
+function recall(key, page) {
+  const hit = recent.get(key);
+  if (!hit || hit.page.root !== page.root || hit.page.src !== page.src || hit.page.pairs.length !== page.pairs.length) return null;
+  if (!hit.page.pairs.every(([p, t], i) => p === page.pairs[i][0] && t === page.pairs[i][1])) return null;
+  recent.delete(key);
+  recent.set(key, hit);
+  return hit.result;
+}
+
+function remember(key, page, result) {
+  if (page.src.length + page.pairs.reduce((n, [, t]) => n + t.length, 0) > RECENT_TEXT) return;
+  recent.delete(key);
+  recent.set(key, { page, result });
+  if (recent.size > RECENT) recent.delete(recent.keys().next().value);
+}
 
 /** compileReel's result as a promise. Requests for a page that is already waiting share its result. */
 export function compileReelApart(projectId, files, entry) {
+  const page = pageInputs(files, entry);
+  if (page.src === undefined) return Promise.resolve(err(`${entry} not found`));
   const key = `${projectId}:${entry}`;
+  const again = recall(key, page);
+  if (again) return Promise.resolve(again);
   const same = waiting.find((j) => j.key === key);
-  if (same) { same.files = files; return same.promise; }
+  if (same) { same.page = page; return same.promise; }
   if (waiting.length >= MAX_WAITING) return Promise.resolve(err('Too many Reel pages are compiling. Try again in a moment.'));
-  const job = { key, files, entry };
+  const job = { key, page };
   job.promise = new Promise((resolve) => { job.resolve = resolve; });
   waiting.push(job);
   next();
@@ -84,29 +134,23 @@ export function compileReelApart(projectId, files, entry) {
 function next() {
   if (busy || !waiting.length) return;
   const job = busy = waiting.shift();
-  const w = worker ??= new Worker(new URL('./worker.js', import.meta.url));
-  const done = (result, broken) => {
+  const w = worker ??= spawn();
+  // a trap is not kept: its result depends on what the instance compiled before
+  const finish = (result, broken, keep) => {
     clearTimeout(timer);
     w.off('message', onMessage);
-    if (broken) { worker = null; w.terminate(); } else w.off('error', onError);
+    w.off('error', onError);
+    if (broken) { worker = null; w.terminate(); }
     busy = null;
+    if (keep) remember(job.key, job.page, result);
     job.resolve(result);
     next();
   };
-  const onMessage = (result) => done(result, false);
-  const onError = (e) => { if (busy === job) done(err(`the Reel compiler failed: ${e.message}`), true); }; // stays on a terminated worker, so a late error is never unhandled
+  const onMessage = ({ meta, html }) => finish(result({ meta, html }), false, !meta.trap);
+  const onError = (e) => finish(err(`the Reel compiler failed: ${e.message}`), true, false); // a late error is never unhandled: the worker keeps the listener spawn() gave it
+  const timer = setTimeout(() => finish(err(`the page took longer than ${TIME_MS / 1000} seconds to compile`), true, false), TIME_MS);
   w.on('message', onMessage);
   w.on('error', onError);
-  w.unref(); // after the listeners, which would hold the process open: an idle worker must not
-  const timer = setTimeout(() => done(err(`the page took longer than ${TIME_MS / 1000} seconds to compile`), true), TIME_MS);
-  w.postMessage({ files: new Map(textFiles(job.files, job.entry)), entry: job.entry });
-}
-
-// Only what the page can read: the project's text files at or under its folder.
-function* textFiles(files, entry) {
-  const cut = entry.lastIndexOf('/');
-  for (const p of files.keys()) {
-    const text = p.startsWith(entry.slice(0, cut + 1)) ? files.get(p) : undefined;
-    if (text !== undefined) yield [p, text];
-  }
+  const buf = bundle(job.page);
+  w.postMessage(buf, [buf.buffer]); // transferred, not cloned
 }

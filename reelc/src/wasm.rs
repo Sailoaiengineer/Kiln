@@ -1,9 +1,11 @@
 //! wasm32 ABI (no imports, no wasm-bindgen). The host:
 //!   1. p = reel_alloc(n); writes the bundle at p (see `decode`);
-//!   2. n2 = reel_run(p, n) (the result is JSON); reel_out_ptr() gives its address, n2 its length.
+//!   2. h = reel_run(p, n): the length of the html, which is raw UTF-8 at reel_out_ptr() (not JSON-escaped);
+//!   3. reel_meta_ptr() and reel_meta_len() give a small JSON: {"ok":true,"html":"","warnings":[..]} (html is
+//!      empty here; the bytes are in step 2) or {"ok":false,"error":{..}}.
 //! reel_run frees the bundle, so one instance can run many compiles. The host drops the instance after a
 //! trap (out of memory, a stack overflow, a bug) and starts a fresh one.
-use crate::{compile, result_json, Diag, Env};
+use crate::{compile, result_json, Diag, Env, Output};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -12,6 +14,7 @@ static ALLOC: crate::pool::Pool = crate::pool::Pool;
 
 thread_local! {
     static OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static META: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 /// Project files the compiler may read, by normalised project path.
@@ -68,10 +71,17 @@ fn decode(buf: &[u8]) -> Result<(String, String, Table), String> {
     Ok((root, src, Table(files)))
 }
 
-fn run(buf: &[u8]) -> String {
+/// The html bytes and the meta JSON for a bundle.
+fn run(buf: &[u8]) -> (Vec<u8>, String) {
     match decode(buf) {
-        Ok((root, src, table)) => result_json(&compile(&src, &root, &table)),
-        Err(m) => result_json(&Err(Diag { message: m, line: None, tag: None, fix: None })),
+        Ok((root, src, table)) => match compile(&src, &root, &table) {
+            Ok(o) => {
+                let meta = result_json(&Ok(Output { html: String::new(), warnings: o.warnings }));
+                (o.html.into_bytes(), meta)
+            }
+            Err(d) => (Vec::new(), result_json(&Err(d))),
+        },
+        Err(m) => (Vec::new(), result_json(&Err(Diag { message: m, line: None, tag: None, fix: None }))),
     }
 }
 
@@ -89,14 +99,25 @@ pub extern "C" fn reel_alloc(n: usize) -> *mut u8 {
 pub unsafe extern "C" fn reel_run(ptr: *mut u8, len: usize) -> usize {
     // reel_alloc made a buffer of capacity max(len, 1); taking it back frees it when this call ends
     let buf = Vec::from_raw_parts(ptr, len, len.max(1));
-    let json = run(&buf).into_bytes();
+    let (html, meta) = run(&buf);
     drop(buf);
-    let n = json.len();
-    OUT.with(|o| *o.borrow_mut() = json);
+    let n = html.len();
+    OUT.with(|o| *o.borrow_mut() = html);
+    META.with(|m| *m.borrow_mut() = meta);
     n
 }
 
 #[no_mangle]
 pub extern "C" fn reel_out_ptr() -> *const u8 {
     OUT.with(|o| o.borrow().as_ptr())
+}
+
+#[no_mangle]
+pub extern "C" fn reel_meta_ptr() -> *const u8 {
+    META.with(|m| m.borrow().as_ptr())
+}
+
+#[no_mangle]
+pub extern "C" fn reel_meta_len() -> usize {
+    META.with(|m| m.borrow().len())
 }
