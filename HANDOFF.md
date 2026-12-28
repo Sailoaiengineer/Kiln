@@ -13,7 +13,13 @@ Neither branch is merged to `main`, and no pull request is open. Merge the reel 
 
 **Reel compiler.** Kiln compiles `.reel` pages with `reelc`, written in Rust. This round rewrote its parser, output and expression code for speed.
 
-@@TIMES@@
+| Very large test page (1.1 MB) | Before this round | Now |
+| --- | --- | --- |
+| Command line | 58 ms | 21 ms |
+| Inside Kiln (WebAssembly) | 85 ms | 33 ms |
+| Original JavaScript compiler | | about 180 to 220 ms |
+
+Normal pages (1 to 2 KB) compile in 0.01 to 0.03 ms on the command line. The goal for the large page was 8 ms on the command line and 15 ms inside Kiln; it was **not** reached. No single slow spot is left, so going further means redesigning how the compiler stores the page in memory. Pages that used to crash the compiler (endless recursion, 100,000-term sums) now give an error or compile.
 
 **3D scenes in Reel.** `<scene>` draws a real three.js scene inside a page: shapes, materials, lamps, floors, particles, and a camera that moves as you scroll. Guide: `docs/scene.md` in the reel repo. Five finished examples are in `examples/scenes/` (perfume, landscape, field, gallery, night) and two starters in `templates/scene-product` and `templates/scene-landscape`.
 
@@ -75,6 +81,7 @@ node tools/diff.mjs ../../reel --edge --fuzz 2000 --expr 1500 --data 300 --seed 
 ## Known limits
 
 - **Not tested on real phones, Firefox, Safari or a real graphics card.** The 3D work was checked in Chromium with software drawing, so real frame rates are unknown. Open the five example scenes on a phone and a normal PC before showing them to people. `field` is the heaviest.
+- Some hostile pages still take 0.5 to 0.7 seconds inside Kiln before they are refused. They run in a worker, so the server keeps answering.
 - Kiln was never load-tested for 100,000 people. See [docs/LOAD-TEST.md](docs/LOAD-TEST.md) for what was measured.
 - Kiln project names can hold only letters, digits, dot, dash and underscore, so it is `chair-shop`, not `Chair Shop`.
 - An endless loop in a `.model.js` file freezes the tab. Reloading recovers it.

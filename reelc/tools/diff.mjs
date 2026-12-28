@@ -82,8 +82,9 @@ function runRustSafe(dir) {
   try { return { result: runRust(dir) }; } catch (e) { return { died: `${e.signal || 'exit ' + e.status}: ${String(e.stderr || e.message).split('\n')[0].slice(0, 200)}` }; }
 }
 
+// V8 names a stray astral character by its first half, which a Rust string cannot hold; compare them as equal.
 const norm = r => (r.ok ? { ok: true, html: r.html, warnings: r.warnings.map(w => ({ message: w.message, line: w.line ?? null })) }
-  : { ok: false, error: { message: r.error.message, line: r.error.line ?? null, tag: r.error.tag ?? null } });
+  : { ok: false, error: { message: r.error.message.replace(/token '[\ud800-\udbff][\udc00-\udfff]?'/, "token '?'"), line: r.error.line ?? null, tag: r.error.tag ?? null } });
 
 function diffOf(a, b) {
   if (a.ok !== b.ok) return `ok: ref=${a.ok} rust=${b.ok}`;
