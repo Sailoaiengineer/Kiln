@@ -232,6 +232,7 @@ The entry file is the file the user runs (Run button). Each language's image is 
 | Racket | `racket/racket:8.14-full` | `.rkt`, run with `racket` |
 | Prolog | `swipl:10.0.0` | `.prolog`; ends with `:- initialization(main, main).` so it exits after `main/0` |
 | Reel | none: built into the server | `.reel`, compiled in the server process by the Reel compiler (`server/modules/run/reel`). No toolchain, image or sandbox. Run opens the page in the preview after a compile with no errors (warnings still open it). The runtime the page loads is `server/modules/run/reel/runtime`, rebuilt by `build-runtime.js` from a Reel checkout |
+| 3D models | none for `.model.js` and `.model.reel`; the Python sandbox for `.model.py` | `<name>.model.js` runs in the preview frame; `<name>.model.py` runs in the Python image with the `kiln3d` library in the workspace; `<name>.model.reel` compiles in the server like Reel. Each builds a GLB saved to the asset library. See the README, "3D models from code" |
 
 The Problems tab only gets parsed diagnostics for Python, JavaScript, TypeScript, Rust, C, C++, Go, Java, Ruby, PHP, Bash and Reel (the compiler's errors and warnings, with their line).
 Compressed `.glb` models (Draco) do not load in Reel pages: a text project cannot hold the decoder files.
@@ -275,6 +276,11 @@ It skips, with the reason printed, when the daemon is unreachable or an image is
 
 ## Known limits
 
+- **A model or preview page that never ends can freeze the Kiln tab.** Preview frames are sandboxed, but they share the
+  browser process with Kiln, so `while (true) {}` in a model (or any preview page) blocks the tab until it is reloaded.
+  Reloading recovers: a model page builds only when Kiln sends it a model, so nothing runs again on load.
+- **The runtime folder holds `three.js` and `kiln-model.js`** as well as `runtime.js`: the model viewer and model pages
+  import `three` and the engine through the import map. Rebuild them with `build-runtime.js` together with the Reel runtime.
 - **Terminals sync one way.** A terminal starts with the project's files, and every later project edit is copied into
   its `/work` about 300 ms after the last edit. Changes made in the terminal are not copied back. When a project file
   changes, the terminal's copy of that file is overwritten; a file the project deletes is removed from the terminal.

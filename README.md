@@ -78,6 +78,34 @@ Tests: `npm test` (client), `cd server && npm test` (server, several minutes bec
 
 Desktop app in dev: `npm run build && (cd desktop && npm install) && npm run desktop`.
 
+## 3D models from code
+
+A model is a file named `<name>.model.js`, `<name>.model.py` or `<name>.model.reel`. Select it and press Run (F5): the model
+opens in an orbit viewer in the preview pane, and the GLB is saved to the project's asset library as `<name>`. Running it
+again replaces that library entry (scene objects that used it are pointed at the new file). **New 3D Model...** in the
+File menu makes a starter file; **Open 3D Modeler** in the View menu opens the scene modeler.
+
+- **JavaScript** (`.model.js`): `import * as THREE from 'three'` and `export default function () { ... }`. Return a
+  `THREE.Object3D`, or an array of node specs. The code runs only in the sandboxed preview frame, never in Kiln's page.
+  One file: relative imports do not resolve.
+- **Python** (`.model.py`): `import kiln3d as k`, then `k.Scene()`, `k.Mesh(shape, material=..., pos=...)`, `k.Group`,
+  `k.custom(vertices, faces)`, `k.lathe` and `k.extrude`, ending with `scene.export()`. kiln3d is standard-library Python,
+  copied into the run's workspace; it runs in the same sandbox as every Python file, so Viewers cannot run it.
+- **Reel** (`.model.reel`): 3D nodes (`<mesh>`, `<group>`, `<lamp>`, ...), with or without a surrounding `<scene>`.
+
+Viewers can look at JavaScript and Reel models but cannot save them. Models are limited to 20 MB, like uploaded GLB files.
+
+**Using a saved model on a page.** Copy the import line from the modeler's asset library (the copy button on each saved
+model) and paste it on a Reel page, alone on its line:
+
+```
+import from modeler (Project name) (model name)
+```
+
+The model name can be left out when the project has one saved model. A page's import resolves against the projects you can
+open now, so a project you lose access to stops working at once. Run on a `.reel` page reports unresolved imports in
+Problems with their names. Two projects you can open with the same name are an error; rename one.
+
 ## Configuration
 
 | Variable | Default | What it does |
@@ -119,6 +147,9 @@ Desktop app in dev: `npm run build && (cd desktop && npm install) && npm run des
 | `src/chat/` | Chat store, channel list, messages, threads, composer |
 | `src/scene/` | 3D scene sync, presence and locks, asset library |
 | `src/modeler.js` | Three.js viewport, primitives, gizmos, multi-select, snapping, views, shortcuts |
+| `src/run/model.js` | 3D model files: starters, import line, and the viewer protocol (only the preview frame's window may answer) |
+| `server/modules/run/models.js`, `kiln3d.py` | Model files on the server: run kinds, the viewer page, the Python library |
+| `server/modules/scene/modeler.js` | `import from modeler`: resolving a project and a model for the user now |
 | `src/scm/` | Source control page and GitHub import dialog |
 | `src/ai/` | Shared AI panel, streaming, markdown, file edit proposals |
 | `desktop/` | Electron desktop app and installer config |

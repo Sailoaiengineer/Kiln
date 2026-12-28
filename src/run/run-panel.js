@@ -19,7 +19,8 @@ const SEV_ICON = { error: 'circle-alert', warning: 'triangle-alert', info: 'info
 const extOf = (p) => (/\.([^./]+)$/.exec(p)?.[1] ?? '').toLowerCase();
 
 // me() -> { id, role } of the signed-in user in the open project. host is the #panel slot; this module fills it.
-export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocation, onDiagnostics, onPreview, me }) {
+// onModel(entry, model, emit) builds a 3D model (see model.js); it returns cancel() for Stop.
+export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocation, onDiagnostics, onPreview, onModel, me }) {
   const panel = host;
   const main = host.parentElement; // #main: the height of the panel is a share of it
   panel.classList.add('run-panel');
@@ -158,12 +159,23 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     if (!runId) { if (starting) heldRun.push(m); return; } // output can overtake the run.start reply
     if (m.runId !== runId) return;
     if (m.t === 'run.output') out.write(m.stream === 'stderr' ? RED(m.data) : m.stream === 'system' ? DIM(m.data) : m.data);
-    else if (m.t === 'run.exit') finish(m);
+    else if (m.t === 'run.exit') { if (m.model) startModel(m); else finish(m); }
+  }
+
+  // A model run ends when the viewer has built it: onModel gets the model and an emit for the run's own output and exit.
+  // Problems the server found before that (warnings) are kept for the final exit.
+  let modelStop = null, modelDiags = [];
+  function startModel(m) {
+    const id = runId, t0 = Date.now();
+    modelDiags = m.diagnostics ?? [];
+    const emit = (msg) => onRunMsg({ ...msg, runId: id, durationMs: Date.now() - t0 });
+    modelStop = onModel?.(runEntry, m.model, emit) ?? null;
   }
 
   let runEntry = null; // the file of the run in progress
   function finish(m) {
     runId = null;
+    modelStop = null;
     typed = '';
     const secs = ((m.durationMs ?? 0) / 1000).toFixed(1);
     let text, tone;
@@ -175,10 +187,11 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     setRunning(false);
     setStatus(text, tone);
     out.write(`\r\n${DIM(`[${text}]`)}\r\n`);
-    diags = m.diagnostics ?? [];
+    diags = [...modelDiags, ...(m.diagnostics ?? [])];
+    modelDiags = [];
     renderProblems();
     onDiagnostics?.(diags);
-    if (m.code === 0 && /\.reel$/i.test(runEntry ?? '')) onPreview?.(runEntry); // a Reel page opens in the preview
+    if (m.code === 0 && /\.reel$/i.test(runEntry ?? '') && !/\.model\.reel$/i.test(runEntry)) onPreview?.(runEntry); // a Reel page opens in the preview
   }
 
   async function run() {
@@ -207,6 +220,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
       runId = r.runId;
       const held = heldRun;
       heldRun = [];
+      if (r.model) startModel({ model: r.model }); // a JS model: the viewer builds it, no server exit comes
       for (const m of held) onRunMsg(m);
       if (killAfterStart) { killAfterStart = false; stop(); }
     } catch (e) {
@@ -223,6 +237,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     if (!running) return;
     if (!runId) { killAfterStart = true; return; }
     userKilled = true;
+    if (modelStop) { const cancel = modelStop; modelStop = null; cancel(); return onRunMsg({ t: 'run.exit', runId, code: null, signal: null, timedOut: false, diagnostics: [] }); }
     request({ t: 'run.kill', runId }).catch((e) => setStatus(e.message, 'err'));
   }
 
@@ -582,6 +597,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     dispose() {
       offs.forEach((off) => off());
       mainRo.disconnect();
+      modelStop?.();
       if (runId) request({ t: 'run.kill', runId }).catch(() => {});
       if (termId) request({ t: 'term.close', termId }).catch(() => {});
       for (const id of [...watches.keys()]) closeWatchTab(id);

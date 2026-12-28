@@ -123,17 +123,17 @@ export function mountPreview(host, { projectId, doc, onOpenLocation, consoleHost
     return base;
   };
 
-  // Clears the console when the frame loads a new page, unless "Preserve log" is on.
-  const show = async (p) => {
+  // Clears the console when the frame loads a new page, unless "Preserve log" is on. model: the viewer page for 3D models.
+  const show = async (p, { model = false } = {}) => {
     if (disposed) return;
     const seq = ++navSeq;
-    if (!hasHtml()) return setView('empty');
+    if (!model && !hasHtml()) return setView('empty');
     if (view === 'empty' || view === 'error') setView('loading');
     try {
       const url = await ensureBase();
       if (seq === navSeq && !disposed) {
         if (preserveBtn.getAttribute('aria-checked') !== 'true') clearLog();
-        frame.src = `${url}${encodePath(p)}?r=${Date.now()}`;
+        frame.src = `${url}${model ? '__model/' : encodePath(p)}?r=${Date.now()}`;
       }
     } catch (e) {
       if (seq === navSeq && !disposed) setView('error', e.message);
@@ -323,6 +323,8 @@ export function mountPreview(host, { projectId, doc, onOpenLocation, consoleHost
   return {
     reload: () => show(path),
     setPath,
+    showModel: () => show(path, { model: true }),
+    frameWindow: () => frame.contentWindow, // the model viewer's window: the only one its replies come from
     dispose() {
       disposed = true;
       clearTimeout(timer);

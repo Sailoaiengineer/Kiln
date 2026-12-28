@@ -142,7 +142,9 @@ export function languageForPath(path) {
   const name = String(path).split('/').pop();
   const dot = name.lastIndexOf('.');
   const ext = dot > 0 ? name.slice(dot) : '';
-  return BY_FILE.get(name) ?? BY_EXT.get(ext) ?? BY_EXT.get(ext.toLowerCase()) ?? PLAIN;
+  const lang = BY_FILE.get(name) ?? BY_EXT.get(ext) ?? BY_EXT.get(ext.toLowerCase()) ?? PLAIN;
+  // <name>.model.js, .model.py, .model.reel: the highlighting of the last extension, with the 3D model icon.
+  return /\.model\.(js|py|reel)$/i.test(name) ? { ...lang, icon: 'box' } : lang;
 }
 
 // Monaco needs each custom language registered, its brackets and comments set, and its tokenizer, before any model uses it.

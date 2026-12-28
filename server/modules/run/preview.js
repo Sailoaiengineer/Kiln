@@ -2,10 +2,13 @@
 // Iframes cannot send Bearer headers, so the capability id is the credential; membership is re-checked on every request.
 import { randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { requireRole, roleIn, sha256 } from '../../lib/access.js';
 import { HttpError } from '../../lib/http.js';
 import { createLimiter } from '../../lib/ratelimit.js';
 import { compileReelApart } from './reel/index.js';
+import { MODEL_PAGE } from './models.js';
+import { parseModelerSrc, resolveModeler } from '../scene/modeler.js';
 
 const TTL_MS = 60 * 60 * 1000;
 const MINT_WINDOW_MS = 60 * 1000;
@@ -22,10 +25,11 @@ const MIME = {
 };
 const mimeFor = (path) => MIME[path.split('.').pop().toLowerCase()] ?? TEXT;
 
-// The Reel runtime, built by reel/build-runtime.js: runtime.js and looks/<name>.js, served under <capability>/__reel/.
+// The Reel runtime, built by reel/build-runtime.js: runtime.js, looks/<name>.js, three.js (the one three both the runtime and
+// model pages import) and kiln-model.js (the engine calls the model page makes), served under <capability>/__reel/.
 // Module scripts from the sandboxed (opaque-origin) page need CORS, and these files do not change between requests.
 const RUNTIME_DIR = new URL('./reel/runtime/', import.meta.url);
-const RUNTIME_PATH = /^__reel\/(runtime|looks\/[\w-]+)\.js$/;
+const RUNTIME_PATH = /^__reel\/(runtime|three|kiln-model|looks\/[\w-]+)\.js$/;
 const RUNTIME_HEADERS = { 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=3600' };
 const LOOKS = readdirSync(new URL('looks/', RUNTIME_DIR)).filter((f) => f.endsWith('.js')).map((f) => f.slice(0, -3));
 const runtimeFiles = new Map(); // name -> Buffer, read once
@@ -99,7 +103,10 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 // same instance as the compiled page. Only one import map per document is used, so it goes in every page we serve.
 const importMap = (capId) => {
   const base = `/preview/${capId}/__reel/`;
-  const imports = { 'reel/runtime': `${base}runtime.js`, ...Object.fromEntries(LOOKS.map((l) => [`reel/looks/${l}.css`, `${base}looks/${l}.js`])) };
+  const imports = {
+    'reel/runtime': `${base}runtime.js`, three: `${base}three.js`, 'kiln-model': `${base}kiln-model.js`,
+    ...Object.fromEntries(LOOKS.map((l) => [`reel/looks/${l}.css`, `${base}looks/${l}.js`])),
+  };
   return `<script type="importmap">${JSON.stringify({ imports })}</script>`;
 };
 const inject = (html, capId) => {
@@ -156,8 +163,23 @@ export function initPreview(ctx) {
     return { url: `/preview/${capId}/` };
   });
 
+  // A saved model another project of the same user made: `import from modeler` resolves here, against the user's rights now.
+  const modelerAsset = async (res, cap, raw) => {
+    const headers = { 'access-control-allow-origin': '*' };
+    const ref = parseModelerSrc(raw);
+    try {
+      if (!ref) throw new HttpError(404, 'Not a modeler import');
+      const hit = resolveModeler(ctx.db, { userId: cap.userId, currentProjectId: cap.projectId, ...ref });
+      const bytes = await readFile(ctx.services.scene.assetFile(hit.asset.id));
+      return reply(res, 200, 'model/gltf-binary', bytes, headers);
+    } catch (e) {
+      if (!(e instanceof HttpError)) { ctx.log('error', e); return reply(res, 500, TEXT, 'The model could not be loaded', headers); }
+      return reply(res, e.status, TEXT, e.message, headers);
+    }
+  };
+
   // Registered longest-first: the router takes the first match, and '/preview/<id>/' must not fall to the no-slash route.
-  const serve = async ({ params, res }) => {
+  const serve = async ({ req, params, res }) => {
     const cap = caps.get(params.capId);
     if (!cap || cap.expiresAt <= Date.now()) { caps.delete(params.capId); return reply(res, 404, HTML, inject(gone(), params.capId)); }
     if (!reads.take(cap.userId)) return reply(res, 429, HTML, 'Preview rate limit exceeded');
@@ -168,6 +190,10 @@ export function initPreview(ctx) {
     }
     const rel = params.path.replace(/\/+/g, '/').replace(/^\//, '');
     if (rel.split(/[\\/]/).includes('..')) return reply(res, 400, HTML, inject(page('Bad path', '<h1>Bad path</h1><p>Paths may not contain ".." segments.</p>'), params.capId));
+    // The raw path, not params.path: an object name with a slash is %2F and must stay one segment.
+    const raw = new URL(req.url, 'http://x').pathname.slice(`/preview/${params.capId}/`.length);
+    if (raw.startsWith('modeler/')) return modelerAsset(res, cap, raw);
+    if (rel === '__model' || rel === '__model/') return reply(res, 200, HTML, inject(MODEL_PAGE, params.capId));
     if (RUNTIME_PATH.test(rel)) {
       try {
         return reply(res, 200, MIME.js, await runtimeFile(rel.slice(7, -3)), RUNTIME_HEADERS);
