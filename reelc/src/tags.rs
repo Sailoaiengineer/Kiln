@@ -28,7 +28,7 @@ fn defined(a: &Attrs, k: &str) -> bool {
 }
 
 fn v_str(s: &str) -> Value {
-    Value::Str(Rc::from(s))
+    Value::Str(JsStr::from(s))
 }
 
 /// v === '' ? true : v

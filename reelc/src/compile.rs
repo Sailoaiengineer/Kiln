@@ -1,7 +1,7 @@
 //! The compile walk: a port of compile.js (kids, node, element, components, page assembly).
 //! Tag functions live in tags.rs. Evaluation order and warning order follow compile.js.
 use crate::eval::{self, Ctx, Ex, Scope};
-use crate::expr::{self, Expr};
+use crate::expr;
 use crate::html::{self, Doc, ROOT};
 use crate::json;
 use crate::value::*;
@@ -96,7 +96,7 @@ pub struct Compiler<'e> {
     pub rx_budget: u64,
     pub cx: Ctx,
     pub depth: usize,
-    pub expr_cache: std::collections::HashMap<String, Rc<Result<Expr, String>>>,
+    pub expr_cache: expr::ExprCache,
 }
 
 /// Path normalisation like path.join: joins, resolves "." and "..". None when it escapes the root.
@@ -346,7 +346,7 @@ impl<'e> Compiler<'e> {
             }
         });
         match out {
-            Ok(s) => Ok(Value::Str(Rc::from(s.as_str()))),
+            Ok(s) => Ok(Value::Str(JsStr::from(s))),
             Err(d) => Err(err.unwrap_or(d)),
         }
     }
@@ -567,7 +567,7 @@ impl<'e> Compiler<'e> {
         }
         let kids = self.kids_of((doc, n));
         let slot = self.kids(doc, &kids, scope)?;
-        set_scope(&mut inner_scope, "__slot", Value::Str(Rc::from(slot.as_str())));
+        set_scope(&mut inner_scope, "__slot", Value::Str(JsStr::from(slot)));
         let body = self.kids_of((cdoc, cnode));
         self.kids(cdoc, &body, &inner_scope)
     }
@@ -605,6 +605,14 @@ pub fn set_scope(scope: &mut Scope, k: &str, v: Value) {
 /// Why a scope name cannot be a parameter of the JS function compile.js builds (None if it can):
 /// V8's own message for each kind of bad parameter name.
 fn bad_param(k: &str) -> Option<String> {
+    // every scope name is checked for each expression: the usual name (ASCII, not a keyword) is quick
+    if !k.is_empty() && k.bytes().all(|c| c == b'_' || c == b'$' || c.is_ascii_alphanumeric()) && !k.as_bytes()[0].is_ascii_digit() {
+        return match k {
+            "enum" => Some("Unexpected reserved word".into()),
+            "break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" | "default" | "delete" | "do" | "else" | "export" | "extends" | "false" | "finally" | "for" | "function" | "if" | "import" | "in" | "instanceof" | "new" | "null" | "return" | "super" | "switch" | "this" | "throw" | "true" | "try" | "typeof" | "var" | "void" | "while" | "with" => Some(format!("Unexpected token '{}'", k)),
+            _ => None,
+        };
+    }
     const KEYWORDS: &[&str] = &["break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "export", "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof", "new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with"];
     let first = k.chars().next();
     if first.map(|c| c.is_ascii_digit()).unwrap_or(false) {
@@ -756,7 +764,7 @@ impl<'e> Compiler<'e> {
             };
             let seq = to_str(&first.seq)?;
             bg = match self.env.edge_color(&seq) {
-                Ok(c) => Value::Str(Rc::from(c.as_str())),
+                Ok(c) => Value::Str(JsStr::from(c)),
                 Err(m) => return self.fail("reel", &m, Some((doc, reel)), None),
             };
         }

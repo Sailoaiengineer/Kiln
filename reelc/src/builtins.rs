@@ -90,7 +90,7 @@ fn arr_val(v: Vec<Value>) -> Value {
 }
 
 fn strv(s: String) -> Value {
-    Value::Str(Rc::from(s.as_str()))
+    Value::Str(JsStr::from(s))
 }
 
 fn check_len(n: usize) -> R<()> {
@@ -104,7 +104,7 @@ fn check_len(n: usize) -> R<()> {
 pub fn get_prop(v: &Value, name: &str) -> R<Value> {
     match v {
         Value::Undef | Value::Null => js(format!("Cannot read properties of {} (reading '{}')", if matches!(v, Value::Null) { "null" } else { "undefined" }, name)),
-        Value::Str(s) => Ok(if name == "length" { Value::Num(utf16_len(s) as f64) } else { index_or_undef_str(s, name) }),
+        Value::Str(s) => Ok(if name == "length" { Value::Num(s.len16() as f64) } else { index_or_undef_str(s, name) }),
         Value::Arr(a) => {
             if name == "length" {
                 return Ok(Value::Num(a.borrow().len() as f64));
@@ -134,11 +134,13 @@ pub fn get_prop(v: &Value, name: &str) -> R<Value> {
     }
 }
 
-fn index_or_undef_str(s: &str, name: &str) -> Value {
+fn index_or_undef_str(s: &JsStr, name: &str) -> Value {
     match name.parse::<usize>() {
         Ok(i) if i.to_string() == name => {
-            let units: Vec<u16> = s.encode_utf16().collect();
-            units.get(i).map(|u| strv(from_utf16(&[*u]))).unwrap_or(Value::Undef)
+            if s.is_ascii() {
+                return s.as_bytes().get(i).map(|b| strv((*b as char).to_string())).unwrap_or(Value::Undef);
+            }
+            s.units().get(i).map(|u| strv(from_utf16(&[*u]))).unwrap_or(Value::Undef)
         }
         _ => Value::Undef,
     }
@@ -317,18 +319,32 @@ fn math(op: MathOp, args: &[Value]) -> R<Value> {
         Tan => x.tan(),
         Atan => x.atan(),
         Atan2 => x.atan2(y),
-        Hypot => {
-            // an infinite argument wins over NaN
-            if nums.iter().any(|v| v.is_infinite()) {
-                f64::INFINITY
-            } else if nums.iter().any(|v| v.is_nan()) {
-                f64::NAN
-            } else {
-                nums.iter().map(|v| v * v).sum::<f64>().sqrt()
-            }
-        }
+        Hypot => hypot(&nums),
     };
     Ok(Value::Num(r))
+}
+
+/// Math.hypot as V8 computes it: scaled by the largest magnitude, with Kahan summation.
+fn hypot(nums: &[f64]) -> f64 {
+    let max = nums.iter().filter(|v| !v.is_nan()).fold(0f64, |m, v| m.max(v.abs()));
+    if max == f64::INFINITY {
+        return f64::INFINITY;
+    }
+    if nums.iter().any(|v| v.is_nan()) {
+        return f64::NAN;
+    }
+    if max == 0.0 {
+        return 0.0;
+    }
+    let (mut sum, mut comp) = (0f64, 0f64);
+    for v in nums {
+        let n = v.abs() / max;
+        let summand = n * n - comp;
+        let prelim = sum + summand;
+        comp = (prelim - sum) - summand;
+        sum = prelim;
+    }
+    sum.sqrt() * max
 }
 
 pub fn parse_int(s: &str, radix: &Value) -> R<f64> {
@@ -474,12 +490,13 @@ fn array_method(a: &ArrRef, name: &str, args: Vec<Value>, cx: &mut Ctx) -> R<Val
             acc
         }
         "slice" => {
-            let items = snapshot();
-            let s = rel(int_arg(args.first())?, items.len());
+            let len = a.borrow().len();
+            let s = rel(int_arg(args.first())?, len);
             let e = match args.get(1) {
-                None | Some(Value::Undef) => items.len(),
-                Some(v) => rel(to_number(v)?.trunc().max(f64::MIN), items.len()),
+                None | Some(Value::Undef) => len,
+                Some(v) => rel(to_number(v)?.trunc().max(f64::MIN), len),
             };
+            let items = a.borrow();
             arr_val(if s < e { items[s..e].to_vec() } else { vec![] })
         }
         "join" => {
@@ -487,7 +504,8 @@ fn array_method(a: &ArrRef, name: &str, args: Vec<Value>, cx: &mut Ctx) -> R<Val
                 None | Some(Value::Undef) => ",".to_string(),
                 Some(v) => to_string(v)?,
             };
-            let items = snapshot();
+            // no callbacks run while joining, so the array can be read in place
+            let items = a.borrow();
             let mut out = String::new();
             for (i, it) in items.iter().enumerate() {
                 if i > 0 {
@@ -501,8 +519,9 @@ fn array_method(a: &ArrRef, name: &str, args: Vec<Value>, cx: &mut Ctx) -> R<Val
             strv(out)
         }
         "includes" | "indexOf" => {
-            let items = snapshot();
-            let from = rel(int_arg(args.get(1))?, items.len());
+            let len = a.borrow().len();
+            let from = rel(int_arg(args.get(1))?, len);
+            let items = a.borrow();
             let found = items.iter().enumerate().skip(from).position(|(_, v)| {
                 if name == "includes" {
                     strict_eq(v, &f) || matches!((v, &f), (Value::Num(x), Value::Num(y)) if x.is_nan() && y.is_nan())
@@ -517,8 +536,8 @@ fn array_method(a: &ArrRef, name: &str, args: Vec<Value>, cx: &mut Ctx) -> R<Val
             }
         }
         "at" => {
-            let items = snapshot();
             let n = int_arg(args.first())?;
+            let items = a.borrow();
             let i = if n < 0.0 { items.len() as f64 + n } else { n };
             if i < 0.0 || i >= items.len() as f64 { Value::Undef } else { items[i as usize].clone() }
         }
@@ -601,8 +620,55 @@ fn units(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
-fn string_method(s: &Rc<str>, name: &str, args: Vec<Value>, cx: &mut Ctx) -> R<Value> {
-    let u = units(s);
+fn string_method(s: &JsStr, name: &str, args: Vec<Value>, cx: &mut Ctx) -> R<Value> {
+    // these need no code units
+    match name {
+        "toUpperCase" => return Ok(strv(s.to_uppercase())),
+        "toLowerCase" => return Ok(strv(s.to_lowercase())),
+        "trim" => return Ok(strv(trim(s).to_string())),
+        "trimStart" => return Ok(strv(trim_start(s).to_string())),
+        "trimEnd" => return Ok(strv(trim_end(s).to_string())),
+        "concat" => {
+            let mut out = s.to_string();
+            for v in &args {
+                out.push_str(&to_string(v)?);
+            }
+            check_len(out.len())?;
+            return Ok(strv(out));
+        }
+        "repeat" => {
+            let n = int_arg(args.first())?;
+            if n < 0.0 || n.is_infinite() {
+                return js(format!("Invalid count value: {}", num_to_string(n)));
+            }
+            if (s.len() as f64) * n > MAX_VALUE_BYTES as f64 {
+                return Err(Ex::Limit("repeat() result is past the output limit".into()));
+            }
+            return Ok(strv(s.repeat(n as usize)));
+        }
+        _ => {}
+    }
+    // ASCII text: a code unit is a byte, so these need no copy of the text
+    if s.is_ascii() {
+        match name {
+            "length" => return Ok(Value::Num(s.len() as f64)),
+            "charAt" => {
+                let i = int_arg(args.first())?;
+                return Ok(if i < 0.0 || i >= s.len() as f64 { strv(String::new()) } else { strv((s.as_bytes()[i as usize] as char).to_string()) });
+            }
+            "charCodeAt" => {
+                let i = int_arg(args.first())?;
+                return Ok(if i < 0.0 || i >= s.len() as f64 { Value::Num(f64::NAN) } else { Value::Num(s.as_bytes()[i as usize] as f64) });
+            }
+            "at" => {
+                let n = int_arg(args.first())?;
+                let i = if n < 0.0 { s.len() as f64 + n } else { n };
+                return Ok(if i < 0.0 || i >= s.len() as f64 { Value::Undef } else { strv((s.as_bytes()[i as usize] as char).to_string()) });
+            }
+            _ => {}
+        }
+    }
+    let u = s.units();
     let len = u.len();
     let a0 = arg(&args, 0);
     let a1 = arg(&args, 1);
@@ -676,11 +742,6 @@ fn string_method(s: &Rc<str>, name: &str, args: Vec<Value>, cx: &mut Ctx) -> R<V
                 strv(from_utf16(&u[st..en]))
             }
         }
-        "toUpperCase" => strv(s.to_uppercase()),
-        "toLowerCase" => strv(s.to_lowercase()),
-        "trim" => strv(trim(s).to_string()),
-        "trimStart" => strv(trim_start(s).to_string()),
-        "trimEnd" => strv(trim_end(s).to_string()),
         "padStart" | "padEnd" => {
             let target = int_arg(args.first())?.max(0.0);
             if target > MAX_VALUE_BYTES as f64 {
@@ -696,27 +757,9 @@ fn string_method(s: &Rc<str>, name: &str, args: Vec<Value>, cx: &mut Ctx) -> R<V
             } else {
                 let need = target - len;
                 let pad: Vec<u16> = fill.iter().cycle().take(need).copied().collect();
-                let out: Vec<u16> = if name == "padStart" { [pad, u.clone()].concat() } else { [u.clone(), pad].concat() };
+                let out: Vec<u16> = if name == "padStart" { [pad, u.to_vec()].concat() } else { [u.to_vec(), pad].concat() };
                 strv(from_utf16(&out))
             }
-        }
-        "repeat" => {
-            let n = int_arg(args.first())?;
-            if n < 0.0 || n.is_infinite() {
-                return js(format!("Invalid count value: {}", num_to_string(n)));
-            }
-            if (s.len() as f64) * n > MAX_VALUE_BYTES as f64 {
-                return Err(Ex::Limit("repeat() result is past the output limit".into()));
-            }
-            strv(s.repeat(n as usize))
-        }
-        "concat" => {
-            let mut out = s.to_string();
-            for v in &args {
-                out.push_str(&to_string(v)?);
-            }
-            check_len(out.len())?;
-            strv(out)
         }
         "split" => {
             let items: Vec<Value> = match args.first() {
