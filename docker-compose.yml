@@ -26,6 +26,9 @@ services:
       - /tmp
     security_opt:
       - no-new-privileges:true
+    # Each person online holds two or three sockets; the server needs an open file for each.
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
     environment:
       NODE_ENV: production
       PORT: "8787"
@@ -49,6 +52,9 @@ services:
       KILN_RATE_IP_PER_MIN: ${KILN_RATE_IP_PER_MIN:-}
       KILN_RATE_USER_PER_MIN: ${KILN_RATE_USER_PER_MIN:-}
       KILN_RATE_WRITES_PER_MIN: ${KILN_RATE_WRITES_PER_MIN:-}
+      KILN_MAX_RUNS: ${KILN_MAX_RUNS:-}
+      KILN_MAX_TERMINALS: ${KILN_MAX_TERMINALS:-}
+      KILN_MAIL_PER_SEC: ${KILN_MAIL_PER_SEC:-}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}

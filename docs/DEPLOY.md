@@ -74,6 +74,8 @@ Put these in `.env` next to `docker-compose.yml`. `chmod 600 .env`, and never co
 | `KILN_OLLAMA_URL` | no | Base URL of a local Ollama server, e.g. `http://192.168.1.20:11434`. Unset turns Ollama off. Only the server reads it, so no member or request can make Kiln fetch another address. Inside Docker, `localhost` is the container itself: use the host's LAN address. |
 | `KILN_OLLAMA_MODELS` | no | Comma list of Ollama model names to offer, e.g. `llama3.2,qwen2.5`. Empty asks `<KILN_OLLAMA_URL>/api/tags`, at most once a minute. Ollama usage costs nothing, so the monthly USD cap never stops it; the 20 requests a minute per user limit still applies. |
 | `KILN_RATE_IP_PER_MIN`, `KILN_RATE_USER_PER_MIN`, `KILN_RATE_WRITES_PER_MIN` | no | Request limits (600, 600 and 240 per minute by default). |
+| `KILN_MAX_RUNS`, `KILN_MAX_TERMINALS` | no | Programs and terminals running at once for everyone together (2 and 8 per CPU by default). One more gets "try again in a minute". |
+| `KILN_MAIL_PER_SEC` | no | Mails sent per second at most (default 2, Resend's default limit). Raise it if your Resend plan allows more. |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | no | Turn on OAuth sign-in. Step by step: [SIGN-IN-SETUP.md](SIGN-IN-SETUP.md). |
 | `KILN_MAIL_TRANSPORT` | no | `resend` (the default in production) or `console`. `console` (the default elsewhere) writes each mail, links included, to the log and sends nothing. Production with `console` logs a warning at startup. |
 | `KILN_RESEND_API_KEY` | with `resend` | Resend API key. The server refuses to start with `resend` and no key. |

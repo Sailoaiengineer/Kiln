@@ -27,7 +27,9 @@ ENV NODE_ENV=production \
     PORT=8787 \
     KILN_DATA=/var/lib/kiln \
     KILN_DB=/var/lib/kiln/kiln.db \
-    KILN_SANDBOX=docker
+    KILN_SANDBOX=docker \
+    UV_THREADPOOL_SIZE=16
+# UV_THREADPOOL_SIZE: password checks (scrypt) and file reads share these threads; 4 (Node's default) lets a burst of sign-ins slow file serving.
 
 WORKDIR /app/server
 COPY server ./
