@@ -29,6 +29,8 @@
     "lucide": "^1.93.0",
     "monaco-editor": "^0.58.0",
     "three": "^0.187.0",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.4.1",
     "y-monaco": "^0.1.6",
     "y-protocols": "^1.0.7",
     "yjs": "^13.6.33"

@@ -18,9 +18,8 @@ import history from '../server/modules/history/index.js';
 import ai from '../server/modules/ai/index.js';
 import chat from '../server/modules/chat/index.js';
 import scene from '../server/modules/scene/index.js';
-import extensions from '../server/modules/extensions/index.js';
 
-const modules = [auth, projects, sync, history, ai, chat, scene, extensions];
+const modules = [auth, projects, sync, history, ai, chat, scene]; // extensions need node:zlib and the network: left out
 
 export async function createBrowserApp({ secretKey, fetch, onWrite, log = (l, ...a) => console[l === 'error' ? 'error' : 'log']('[kiln]', ...a) }) {
   const config = loadConfig({

@@ -34,7 +34,7 @@ registerFormatters(monaco, () => projectId);
 // VS Code Dark Modern colours on the vs-dark base; token colours follow Dark+.
 const EDITOR_FONT = "Menlo, Monaco, Consolas, 'Droid Sans Mono', 'Courier New', monospace";
 
-monaco.editor.defineTheme('kiln-dark', {
+const KILN_DARK = {
   base: 'vs-dark', inherit: true,
   rules: [
     { token: '', foreground: 'CCCCCC' },
@@ -73,11 +73,21 @@ monaco.editor.defineTheme('kiln-dark', {
     'scrollbarSlider.hoverBackground': '#646464B3',
     'scrollbarSlider.activeBackground': '#BFBFBF66',
   },
-});
+};
+monaco.editor.defineTheme('kiln-dark', KILN_DARK);
+// An extension's colour theme takes the 'kiln-dark' name, so every editor (diff views too) follows it. null restores Kiln's.
+export function defineEditorTheme(data) {
+  monaco.editor.defineTheme('kiln-dark', data ?? KILN_DARK);
+  monaco.editor.setTheme('kiln-dark');
+}
 
 registerLanguages(monaco);
 registerReelAssist(monaco);
 export const langOf = (p) => languageForPath(p).id;
+// After extensions add languages: open files take the language their name now maps to.
+export function refreshLanguages() {
+  for (const [path, m] of models) if (m.getLanguageId() !== langOf(path)) monaco.editor.setModelLanguage(m, langOf(path));
+}
 
 let lastDiags = []; // the last run's problems, so a file opened later is marked too
 const markModel = (path, m) => monaco.editor.setModelMarkers(m, 'kiln-run', toMonacoMarkers(lastDiags, path, monaco.MarkerSeverity));

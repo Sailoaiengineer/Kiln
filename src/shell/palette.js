@@ -8,8 +8,8 @@ import { THEMES, getTheme, setTheme } from '../theme.js';
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '');
 
-// Set once by main.js: files() lists project paths, openFile(path), ext.list()/ext.run(id) for extension commands.
-let deps = { files: () => [], openFile() {}, ext: { list: () => [], run: () => false } };
+// Set once by main.js: files() lists project paths, openFile(path).
+let deps = { files: () => [], openFile() {} };
 export function initPalette(d) { deps = { ...deps, ...d }; }
 
 const RECENT_KEY = 'kiln.commandsRecent';
@@ -36,8 +36,8 @@ const keyCaps = (keys) => {
 // Rows are { label, positions, desc, descPositions, keys, iconHtml, id, run }.
 function commandRows(query) {
   const all = [
-    ...listCommands().filter((c) => !/\.f1$/.test(c.id)).map((c) => ({ kind: 'command', id: c.id, label: commandLabel(c), keys: c.keys, run: () => runCommand(c.id) })),
-    ...deps.ext.list().map((c) => ({ kind: 'command', id: 'ext:' + c.id, label: c.label, keys: '', run: () => deps.ext.run(c.id) })),
+    // hidden: commands an extension registers without listing them in its package.json, as VS Code hides them.
+    ...listCommands().filter((c) => !c.hidden && !/\.f1$/.test(c.id)).map((c) => ({ kind: 'command', id: c.id, label: commandLabel(c), keys: c.keys, run: () => runCommand(c.id) })),
   ];
   return rankItems(all, query, { key: (c) => c.label, idOf: (c) => c.id, recent }).map(({ item, positions }) => ({ ...item, positions }));
 }

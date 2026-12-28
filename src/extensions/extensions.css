@@ -1,0 +1,25 @@
+/* Extensions view (src/extensions/view.js), laid out like VS Code's. */
+#view-ext { overflow: hidden; }
+.ext-search { padding: 0 12px 8px 20px; flex: none; }
+.ext-search .input { height: 26px; }
+.ext-body { flex: 1; min-height: 0; overflow-y: auto; }
+.ext-count { margin-left: 6px; height: 16px; min-width: 16px; font-size: 10px; line-height: 16px; padding: 0 5px; }
+.ext-card { display: flex; gap: 10px; padding: 8px 12px 8px 20px; border-bottom: 1px solid transparent; }
+.ext-card:hover { background: var(--list-hover); }
+.ext-card.off { opacity: .6; }
+.ext-ic { flex: none; width: 36px; height: 36px; display: grid; place-items: center; object-fit: contain; color: var(--text-2); }
+.ext-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ext-title { display: flex; align-items: baseline; gap: 6px; }
+.ext-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ext-ver { color: var(--text-2); font-size: 11px; }
+.ext-desc { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ext-foot { display: flex; gap: 8px; align-items: center; color: var(--text-2); font-size: 12px; }
+.ext-pub { flex: none; font-weight: 600; color: var(--text); opacity: .8; }
+.ext-dl { display: inline-flex; align-items: center; gap: 3px; }
+.ext-adds { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ext-note { color: var(--text-2); font-size: 12px; line-height: 16px; }
+.ext-err { color: var(--danger); font-size: 12px; line-height: 16px; display: flex; gap: 4px; align-items: flex-start; word-break: break-word; }
+.ext-acts { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; margin-top: 4px; }
+.ext-acts .btn.sm { height: 22px; padding: 0 8px; font-size: 12px; }
+.ext-empty { padding: 10px 20px; color: var(--text-2); line-height: 16px; }
+.ext-sb .codicon { font-size: 14px; vertical-align: -2px; }

@@ -137,12 +137,25 @@ for (const l of LANGUAGES) {
   for (const e of l.extensions) BY_EXT.set(e, l);
 }
 
+// Languages from extensions ({ id, name, extensions, filenames }). They win over Kiln's own matches, as installing a
+// language extension in VS Code does. Returns an undo.
+const EXTRA_FILE = new Map(), EXTRA_EXT = new Map();
+export function addLanguages(rows) {
+  const added = [];
+  for (const r of rows) {
+    const l = { family: 'code', ...r, filenames: r.filenames ?? [], extensions: r.extensions ?? [], icon: 'file-code', color: '' };
+    for (const f of l.filenames) { EXTRA_FILE.set(f, l); added.push([EXTRA_FILE, f]); }
+    for (const e of l.extensions) { EXTRA_EXT.set(e.toLowerCase(), l); added.push([EXTRA_EXT, e.toLowerCase()]); }
+  }
+  return () => added.forEach(([m, k]) => m.delete(k));
+}
+
 // Exact file name first (Dockerfile, .bashrc), then the extension. The exact-case extension wins, so .P and .p differ; otherwise the match ignores case (.R is R).
 export function languageForPath(path) {
   const name = String(path).split('/').pop();
   const dot = name.lastIndexOf('.');
   const ext = dot > 0 ? name.slice(dot) : '';
-  const lang = BY_FILE.get(name) ?? BY_EXT.get(ext) ?? BY_EXT.get(ext.toLowerCase()) ?? PLAIN;
+  const lang = EXTRA_FILE.get(name) ?? EXTRA_EXT.get(ext.toLowerCase()) ?? BY_FILE.get(name) ?? BY_EXT.get(ext) ?? BY_EXT.get(ext.toLowerCase()) ?? PLAIN;
   // <name>.model.js, .model.py, .model.reel: the highlighting of the last extension, with the 3D model icon.
   return /\.model\.(js|py|reel)$/i.test(name) ? { ...lang, icon: 'box' } : lang;
 }

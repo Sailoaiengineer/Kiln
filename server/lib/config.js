@@ -58,6 +58,8 @@ export function loadConfig(overrides = {}) {
       // Mutating requests (POST, PUT, PATCH, DELETE) per minute per signed-in user.
       writesPerMin: intEnv('KILN_RATE_WRITES_PER_MIN', 240, 10, 1_000_000),
     },
+    // Extension registry (Open VSX API). Empty turns off search and install by name; .vsix upload still works.
+    openVsxUrl: (env.KILN_OPENVSX_URL ?? 'https://open-vsx.org').replace(/\/+$/, ''),
     ...overrides,
   };
 }

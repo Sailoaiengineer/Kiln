@@ -29,12 +29,13 @@ import { initSideSash } from './shell/layout.js';
 import { renderScmPage } from './scm/scm-page.js';
 import { searchFiles, previewOf, replaceInText, changeSpan } from './search-model.js';
 import './search-view.css';
+import './extensions/extensions.css';
 import { openImportDialog } from './scm/import-dialog.js';
 import { mountHistory } from './history/panel.js';
 import { desktopSignIn, startDesktopSignIn, cancelDesktopSignIn, showSignInSetup } from './account/oauth-desktop.js';
 import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink, noteAccount, loadAccount, noticeHtml, clearNotice } from './account/email.js';
 import { takeEmailLink } from './account/email-model.js';
-import { closeQuick, initPalette, openPalette, quickOpen, registerPaletteCommands } from './shell/palette.js';
+import { closeQuick, initPalette, openPalette, quickOpen, quickPick, registerPaletteCommands } from './shell/palette.js';
 import { getTheme, setTheme, THEMES } from './theme.js';
 import { PERSONAL_MSG, projectLabel, sortProjects, pickStartProject } from './solo.js';
 
@@ -82,16 +83,16 @@ let P = null; // { id, proj: handle of project doc, scene: handle|null, chat, of
 
 // ---------- Rail & routes ----------
 // Plain VS Code activity bar. Projects and the shared AI only appear once the person has a real project.
-const RAIL_BASE = [['code', 'files', 'Explorer'], ['search', 'search', 'Search'], ['scm', 'git-branch', 'Source Control']];
+const RAIL_BASE = [['code', 'files', 'Explorer'], ['search', 'search', 'Search'], ['scm', 'git-branch', 'Source Control'], ['extensions', 'blocks', 'Extensions']];
 const RAIL_PROJECT = [['hub', 'layout-grid', 'Projects']];
 const railHtml = () => railItems().map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 24)}<span class="tip">${t}</span></a>`).join('');
 const railItems = () => (D.projects.some((p) => !p.personal) ? [...RAIL_BASE, ...RAIL_PROJECT] : RAIL_BASE);
-const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'prefs', 'members']);
-const NEEDS_PROJECT = new Set(['code', 'search', 'scm', 'members']);
+const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'extensions', 'prefs', 'members']);
+const NEEDS_PROJECT = new Set(['code', 'search', 'scm', 'extensions', 'members']);
 
 // VS Code-style shell. Slots (stable ids other modules rely on):
 // #titlebar (.tb-left #tb-menu, .tb-center #tb-command, .tb-right #online)
-// .rail#activitybar | aside#sidebar (views #explorer-pane #view-search #view-scm #ai-ext)
+// .rail#activitybar | aside#sidebar (views #explorer-pane #view-search #view-scm #view-ext)
 // main#main (#verify-banner, #v-work editor area, #v-page page editor, #panel bottom panel) | aside#side secondary side bar
 // footer#statusbar (#sb-left, #sb-right)
 function shellHtml() {
@@ -144,6 +145,7 @@ function sidebarViewsHtml() {
     </div>
     <div class="sb-view" id="view-search" hidden></div>
     <div class="sb-view" id="view-scm" hidden data-own-events></div>
+    <div class="sb-view" id="view-ext" hidden data-own-events></div>
   `;
 }
 
@@ -296,8 +298,50 @@ async function loadEditor() {
   if (P) ed.attachProject(P.proj.doc, P.proj.awareness, P.id);
   ed.setReadOnly(!canEdit());
   ed.onCursorChange?.((p) => setCursor(p.lineNumber, p.column));
+  import('./extensions/host.js').then((h) => h.startExtensions(extDeps)).catch((e) => console.warn('Extensions did not start', e));
   return ed;
 }
+
+// ---------- Extensions: what host.js and view.js may use ----------
+// Files are the open project's. Writes go through the project doc, so collaborators see them, and need an Editor role.
+const extDeps = {
+  files: {
+    list: () => (P ? [...filesMap(P.proj.doc).keys()] : []),
+    read: (path) => (P ? filesMap(P.proj.doc).get(path)?.toString() ?? null : null),
+    write: (path, text) => {
+      const y = P && filesMap(P.proj.doc).get(path); if (!y) throw new Error(`No file named ${path}`);
+      const old = y.toString();
+      let a = 0; while (a < old.length && a < text.length && old[a] === text[a]) a++;
+      let b = 0; while (b < old.length - a && b < text.length - a && old[old.length - 1 - b] === text[text.length - 1 - b]) b++;
+      P.proj.doc.transact(() => { y.delete(a, old.length - a - b); y.insert(a, text.slice(a, text.length - b)); });
+    },
+    create: (path, text) => { if (!P) throw new Error('Open a project first'); createFile(P.proj.doc, path, text); },
+    remove: (path) => { if (P) deleteFile(P.proj.doc, path); },
+    canEdit: () => !!P && canEdit(),
+    open: (path) => openFile(path),
+  },
+  toast: (msg, ic) => toast(msg, ic),
+  ui: {
+    message: (level, msg, items) => new Promise((resolve) => {
+      const ic = { error: 'circle-alert', warning: 'triangle-alert' }[level] ?? 'info';
+      const t = toast(msg, ic, items.map((label, i) => ({ label, run: () => resolve(i) })), { sticky: items.length > 0 });
+      if (!t || !items.length) return resolve(-1);
+      const iv = setInterval(() => { if (!t.isConnected) { clearInterval(iv); resolve(-1); } }, 400);
+    }),
+    input: (o) => new Promise((resolve) => {
+      let done = false;
+      promptDialog(o.title || 'Extension', o.prompt || o.placeHolder || 'Value', o.value || '', 'OK', (v) => { done = true; resolve(v); });
+      if (o.password) $('#pd')?.setAttribute('type', 'password');
+      const iv = setInterval(() => { if (!$('#pd')) { clearInterval(iv); if (!done) resolve(undefined); } }, 300);
+    }),
+    confirm: (title, text, ok) => new Promise((resolve) => {
+      let done = false;
+      confirmDialog(title, text, ok, () => { done = true; resolve(true); });
+      const iv = setInterval(() => { if (!$('#dlg-ok')) { clearInterval(iv); if (!done) resolve(false); } }, 300);
+    }),
+  },
+  pickTheme: (items, after) => quickPick({ placeholder: 'Select Color Theme', items: items.map((t) => ({ label: t.label, desc: t.id === getTheme() ? 'Current' : '', run: () => { setTheme(t.id); after?.(); } })) }),
+};
 async function openFile(path) {
   if (!P || !filesMap(P.proj.doc).has(path)) { toast('That file no longer exists', 'info'); return; }
   if (!S.openTabs.includes(path)) S.openTabs.push(path);
@@ -703,11 +747,13 @@ function initDivider() {
 function renderLeftPane() {
   const exp = $('#explorer-pane');
   if (!exp) return;
-  const showSearch = S.leftPane === 'search', showScm = S.leftPane === 'scm';
-  exp.hidden = showSearch || showScm;
+  const showSearch = S.leftPane === 'search', showScm = S.leftPane === 'scm', showExt = S.leftPane === 'extensions';
+  exp.hidden = showSearch || showScm || showExt;
   $('#view-search').hidden = !showSearch;
   $('#view-scm').hidden = !showScm;
+  $('#view-ext').hidden = !showExt;
   if (showSearch) renderSearch();
+  if (showExt) import('./extensions/view.js').then((v) => v.mountExtensionsView($('#view-ext'), extDeps));
   if (showScm) renderScm(); else disposeScm();
   markRail();
 }
@@ -1115,7 +1161,7 @@ function openFirstFile() {
   if (first) openFile(first);
 }
 // ---------- Router ----------
-const isWork = () => ['code', 'search', 'scm'].includes(S.route);
+const isWork = () => ['code', 'search', 'scm', 'extensions'].includes(S.route);
 function route() {
   const link = takeEmailLink(location, history); // strips the token from the URL at once
   if (link && handleEmailLink(link)) return;
@@ -1139,7 +1185,7 @@ function route() {
   applySideVisibility();
   markRail();
   if (work) {
-    if (r === 'search' || r === 'scm') S.leftPane = r;
+    if (r === 'search' || r === 'scm' || r === 'extensions') S.leftPane = r;
     else if (r === 'code') S.leftPane = 'explorer';
     ensureBg3d();
     ensureEditor().then(() => { if (S.active) ed.openInEditor(S.active); });
@@ -1153,7 +1199,7 @@ function route() {
 function markRail() {
   const items = $('#rail-items'); if (items) { const h = railHtml(); if (items.dataset.h !== h) { items.innerHTML = h; items.dataset.h = h; } }
   let k = S.route === 'prefs' ? (S.settingsTab === 'profile' ? 'profile' : 'prefs') : S.route;
-  if (isWork()) k = ['search', 'scm'].includes(S.leftPane) ? S.leftPane : 'code';
+  if (isWork()) k = ['search', 'scm', 'extensions'].includes(S.leftPane) ? S.leftPane : 'code';
   $$('.rail a').forEach((a) => { const on = a.dataset.r === k; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
 }
 // Side bar (primary) visibility: hidden by Ctrl+B or by clicking the active activity bar icon; always hidden where there is no side bar.
@@ -1164,10 +1210,10 @@ function applySideVisibility() {
 }
 // The side bar belongs to the project views; the Welcome and Settings pages have none, so say so instead of doing nothing.
 function toggleSideBar() {
-  if (!isWork()) return toast('The side bar opens in Explorer, Search and Source Control.', 'info');
+  if (!isWork()) return toast('The side bar opens in Explorer, Search, Source Control and Extensions.', 'info');
   S.sideHidden = !S.sideHidden; applySideVisibility();
 }
-// Shows one activity view: code | search | scm.
+// Shows one activity view: code | search | scm | extensions.
 function showView(view) {
   if (!P) return;
   S.sideHidden = false;
@@ -1572,6 +1618,7 @@ function registerShellCommands() {
     { id: 'workbench.view.explorer', title: 'Show Explorer', category: 'View', keys: 'Ctrl+Shift+E', when: () => !!P, run: () => showView('code') },
     { id: 'workbench.view.search', title: 'Show Search', category: 'View', keys: 'Ctrl+Shift+F', when: () => !!P, run: () => showView('search') },
     { id: 'workbench.view.scm', title: 'Show Source Control', category: 'View', keys: 'Ctrl+Shift+G', when: () => !!P, run: () => showView('scm') },
+    { id: 'workbench.view.extensions', title: 'Show Extensions', category: 'View', keys: 'Ctrl+Shift+X', when: () => !!P, run: () => showView('extensions') },
     { id: 'kiln.signOut', title: 'Sign Out', category: 'File', run: () => A['sign-out']() },
     { id: 'kiln.help.shortcuts', title: 'Keyboard Shortcuts', category: 'Help', keys: 'Ctrl+K Ctrl+S', run: showShortcuts },
     { id: 'kiln.help.about', title: 'About Kiln', category: 'Help', run: showAbout },
