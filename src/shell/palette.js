@@ -25,11 +25,11 @@ const hl = (text, positions = [], offset = 0) => {
   const hit = new Set(positions.map((p) => p - offset));
   return [...String(text)].map((ch, i) => (hit.has(i) ? `<b class="qi-hl">${esc(ch)}</b>` : esc(ch))).join('');
 };
-// Key caps: 'Ctrl+Shift+P' becomes three caps.
+// Key caps: 'Ctrl+Shift+P' becomes three caps, a chord 'Ctrl+K Ctrl+S' four (on a Mac one cap per part).
 const keyCaps = (keys) => {
   const label = keyLabel(keys, isMac);
   if (!label) return '';
-  const caps = isMac ? [label] : label.split('+');
+  const caps = label.split(' ').flatMap((part) => (isMac ? [part] : part.split('+')));
   return `<span class="qi-keys" aria-hidden="true">${caps.map((k) => `<kbd class="kbd">${esc(k)}</kbd>`).join('')}</span>`;
 };
 
@@ -147,7 +147,7 @@ export function registerPaletteCommands() {
     { id: 'workbench.action.showCommands', title: 'Show All Commands', keys: 'Ctrl+Shift+P', run: () => openPalette('>') },
     { id: 'workbench.action.showCommands.f1', title: 'Show All Commands (F1)', keys: 'F1', run: () => openPalette('>') },
     {
-      id: 'workbench.action.selectTheme', title: 'Color Theme', category: 'Preferences', run: () => {
+      id: 'workbench.action.selectTheme', title: 'Color Theme', category: 'Preferences', keys: 'Ctrl+K Ctrl+T', run: () => {
         const cur = getTheme();
         quickPick({ placeholder: 'Select Color Theme', items: THEMES.map((t) => ({ label: t.label, desc: t.id === cur ? 'Current' : '', run: () => setTheme(t.id) })) });
       },

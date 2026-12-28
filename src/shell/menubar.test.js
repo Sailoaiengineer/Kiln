@@ -20,3 +20,10 @@ test('submenus are always open and menu bar has the expected top-level menus', (
   assert.equal(itemState({ label: 'Pref', sub: [] }).enabled, true);
   assert.deepEqual(MENUS.map((m) => m.label), ['File', 'Edit', 'Selection', 'View', 'Go', 'Run', 'Terminal', 'Help']);
 });
+
+test('a chord shows VS Code style in the menu', () => {
+  _reset();
+  registerCommand({ id: 'x.theme', title: 'Color Theme', keys: 'Ctrl+K Ctrl+T', run() {} });
+  assert.equal(itemState({ cmd: 'x.theme' }, { isMac: false }).hint, 'Ctrl+K Ctrl+T');
+  assert.equal(itemState({ cmd: 'x.theme' }, { isMac: true }).hint, '⌘K ⌘T');
+});

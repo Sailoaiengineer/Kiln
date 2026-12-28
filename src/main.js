@@ -1356,7 +1356,7 @@ function signOutLocal() {
 registerCommands([
   { id: 'workbench.action.files.newFile', title: 'New Untitled File', category: 'File', keys: 'Ctrl+N', when: () => !!P, run: newUntitled },
   { id: 'workbench.action.files.openFile', title: 'Open File...', category: 'File', when: () => !!P, run: () => pickFromPc(false) },
-  { id: 'workbench.action.files.openFolder', title: 'Open Folder...', category: 'File', when: () => !!P, run: () => pickFromPc(true) },
+  { id: 'workbench.action.files.openFolder', title: 'Open Folder...', category: 'File', keys: 'Ctrl+K Ctrl+O', when: () => !!P, run: () => pickFromPc(true) },
   { id: 'workbench.action.files.save', title: 'Save', category: 'File', keys: 'Ctrl+S', when: () => !!P, run: saveFile },
   { id: 'workbench.action.files.saveAs', title: 'Save As...', category: 'File', keys: 'Ctrl+Shift+S', when: () => !!P && !!S.active, run: () => saveAs() },
   { id: 'workbench.action.closeActiveEditor', title: 'Close Editor', category: 'View', keys: 'Ctrl+W', when: () => !!S.active, run: () => closeTab(S.active) },
@@ -1573,7 +1573,7 @@ function registerShellCommands() {
     { id: 'workbench.view.search', title: 'Show Search', category: 'View', keys: 'Ctrl+Shift+F', when: () => !!P, run: () => showView('search') },
     { id: 'workbench.view.scm', title: 'Show Source Control', category: 'View', keys: 'Ctrl+Shift+G', when: () => !!P, run: () => showView('scm') },
     { id: 'kiln.signOut', title: 'Sign Out', category: 'File', run: () => A['sign-out']() },
-    { id: 'kiln.help.shortcuts', title: 'Keyboard Shortcuts', category: 'Help', run: showShortcuts },
+    { id: 'kiln.help.shortcuts', title: 'Keyboard Shortcuts', category: 'Help', keys: 'Ctrl+K Ctrl+S', run: showShortcuts },
     { id: 'kiln.help.about', title: 'About Kiln', category: 'Help', run: showAbout },
   ]);
   // Fallbacks for the old Ctrl+Shift+A / Ctrl+Shift+P handlers; the owning feature registers its own command and replaces these.

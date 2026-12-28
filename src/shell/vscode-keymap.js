@@ -2,16 +2,21 @@
 // Kiln does not implement yet (the test lists those, it does not fail on them). Ctrl is Cmd on macOS.
 // Rows: id = the Kiln command id (VS Code's when they match); vscodeId = VS Code's id when they differ;
 // native = the key is handled by Monaco or the browser, so Kiln registers no command for it.
+// keys may be a two-step chord, 'Ctrl+K Ctrl+S' (press Ctrl+K, then Ctrl+S).
 // Extensions are left out on purpose: they were removed from the plain edition.
 export const VSCODE_KEYMAP = [
   // File
   { id: 'workbench.action.files.newFile', vscodeId: 'workbench.action.files.newUntitledFile', keys: 'Ctrl+N', label: 'File: New Untitled Text File' },
   { id: 'workbench.action.files.openFile', keys: 'Ctrl+O', label: 'File: Open File...' },
+  { id: 'workbench.action.files.openFolder', keys: 'Ctrl+K Ctrl+O', label: 'File: Open Folder...' },
   { id: 'workbench.action.files.save', keys: 'Ctrl+S', label: 'File: Save' },
   { id: 'workbench.action.files.saveAs', keys: 'Ctrl+Shift+S', label: 'File: Save As...' },
   { id: 'workbench.action.reopenClosedEditor', keys: 'Ctrl+Shift+T', label: 'View: Reopen Closed Editor' },
   // Preferences
   { id: 'workbench.action.openSettings', keys: 'Ctrl+,', label: 'Preferences: Open Settings' },
+  { id: 'workbench.action.selectTheme', keys: 'Ctrl+K Ctrl+T', label: 'Preferences: Color Theme' },
+  // Kiln's Keyboard Shortcuts is a read-only list, not VS Code's editor, but it answers the same key
+  { id: 'kiln.help.shortcuts', vscodeId: 'workbench.action.openGlobalKeybindings', keys: 'Ctrl+K Ctrl+S', label: 'Preferences: Open Keyboard Shortcuts' },
   // Quick open, commands and navigation
   { id: 'workbench.action.quickOpen', keys: 'Ctrl+P', label: 'Go to File...' },
   { id: 'workbench.action.showCommands', keys: 'Ctrl+Shift+P', label: 'Show All Commands' },
@@ -22,6 +27,7 @@ export const VSCODE_KEYMAP = [
   { id: 'workbench.action.navigateForward', keys: 'Ctrl+Shift+-', label: 'Go Forward' },
   // Editor tabs
   { id: 'workbench.action.closeActiveEditor', keys: 'Ctrl+W', label: 'View: Close Editor' },
+  { id: 'workbench.action.closeAllEditors', keys: 'Ctrl+K Ctrl+W', label: 'View: Close All Editors' },
   { id: 'workbench.action.nextEditor', keys: 'Ctrl+PageDown', label: 'View: Open Next Editor' },
   { id: 'workbench.action.previousEditor', keys: 'Ctrl+PageUp', label: 'View: Open Previous Editor' },
   // Edit (native: Monaco handles these keys itself)
@@ -34,6 +40,10 @@ export const VSCODE_KEYMAP = [
   { id: 'editor.action.startFindReplaceAction', keys: 'Ctrl+H', label: 'Replace', native: true },
   { id: 'editor.action.selectAll', keys: 'Ctrl+A', label: 'Select All', native: true },
   { id: 'editor.action.commentLine', keys: 'Ctrl+/', label: 'Toggle Line Comment', native: true },
+  { id: 'editor.action.addCommentLine', keys: 'Ctrl+K Ctrl+C', label: 'Add Line Comment', native: true },
+  { id: 'editor.action.removeCommentLine', keys: 'Ctrl+K Ctrl+U', label: 'Remove Line Comment', native: true },
+  { id: 'editor.foldAll', keys: 'Ctrl+K Ctrl+0', label: 'Fold All', native: true },
+  { id: 'editor.unfoldAll', keys: 'Ctrl+K Ctrl+J', label: 'Unfold All', native: true },
   { id: 'editor.action.deleteLines', keys: 'Ctrl+Shift+K', label: 'Delete Line', native: true },
   { id: 'editor.action.moveLinesUpAction', keys: 'Alt+Up', label: 'Move Line Up', native: true },
   { id: 'editor.action.moveLinesDownAction', keys: 'Alt+Down', label: 'Move Line Down', native: true },

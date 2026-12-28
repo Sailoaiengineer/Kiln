@@ -35,6 +35,11 @@ test('New Untitled File is Ctrl+N, as in VS Code', () => {
   assert.equal(registered.find((c) => c.id === 'workbench.action.files.newFile')?.keys, 'Ctrl+N');
 });
 
+test('no Kiln binding takes a key or chord Monaco handles itself', () => {
+  const native = new Set(VSCODE_KEYMAP.filter((r) => r.native).map((r) => r.keys));
+  assert.deepEqual(withKeys.filter((c) => native.has(c.keys)).map((c) => `${c.id} (${c.keys})`), []);
+});
+
 test('menu hints show the same keys as the table', () => {
   const hints = [];
   const walk = (items) => items.forEach((it) => {

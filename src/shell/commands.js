@@ -1,7 +1,7 @@
 // VS Code-style command registry. Every feature registers its commands here; the menu bar, keybindings
 // and the command palette all read from it, so a command only needs to be declared once.
 // A command: { id, title, category?, keys?, when?, run }. keys use VS Code notation, e.g. 'Ctrl+Shift+P', 'Ctrl+`',
-// 'Ctrl+K Ctrl+T' is not supported (single chords only). 'Ctrl' means Cmd on macOS.
+// or a two-step chord 'Ctrl+K Ctrl+T' (keybindings.js handles the wait for the second part). 'Ctrl' means Cmd on macOS.
 const cmds = new Map();
 const subs = new Set();
 
@@ -23,7 +23,7 @@ export function runCommand(id, ...args) {
 }
 export const onCommandsChanged = (f) => { subs.add(f); return () => subs.delete(f); };
 
-// 'Ctrl+Shift+P' -> matches a KeyboardEvent. isMac swaps Ctrl for Meta.
+// 'Ctrl+Shift+P' -> matches a KeyboardEvent (one part of a chord at a time). isMac swaps Ctrl for Meta.
 export function matchesKeys(keys, e, isMac = false) {
   if (!keys) return false;
   const parts = keys.split('+'); const key = parts.pop().toLowerCase();
@@ -42,7 +42,7 @@ export function matchesKeys(keys, e, isMac = false) {
   const altGr = !isMac && e.ctrlKey && e.altKey;
   return !/^[\x20-\x7e]$/.test(k) && !altGr && code.toLowerCase() === 'key' + key;
 }
-// Label for menus/palette: 'Ctrl+Shift+P' -> '⇧⌘P' on Mac.
+// Label for menus/palette: 'Ctrl+Shift+P' -> '⇧⌘P' on Mac, 'Ctrl+K Ctrl+S' -> '⌘K ⌘S'.
 export const keyLabel = (keys, isMac = false) => !keys ? '' : isMac
   ? keys.replace(/Ctrl\+/g, '⌘').replace(/Shift\+/g, '⇧').replace(/Alt\+/g, '⌥')
   : keys;
