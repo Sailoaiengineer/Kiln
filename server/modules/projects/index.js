@@ -104,6 +104,14 @@ export default {
     id: 'projects-004',
     sql: `ALTER TABLE projects ADD COLUMN personal INTEGER NOT NULL DEFAULT 0;
     CREATE UNIQUE INDEX projects_one_personal ON projects (owner_id) WHERE personal = 1;`,
+  }, {
+    id: 'projects-005', // people removed by an Admin: links made before the removal no longer let them back in
+    sql: `CREATE TABLE removed_members (
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      removed_at INTEGER NOT NULL,
+      PRIMARY KEY (project_id, user_id)
+    );`,
   }],
 
   init(ctx) {
@@ -161,7 +169,7 @@ export default {
       return rank(inv.role) <= rank(ceiling) ? inv.role : ceiling;
     };
     const findInvite = (token) => db.prepare(`SELECT i.id, i.project_id AS projectId, i.role, i.max_uses AS maxUses, i.uses,
-      i.expires_at AS expiresAt, i.revoked_at AS revokedAt, i.created_by AS createdBy, p.name AS projectName, u.name AS inviterName
+      i.expires_at AS expiresAt, i.revoked_at AS revokedAt, i.created_at AS createdAt, i.created_by AS createdBy, p.name AS projectName, u.name AS inviterName
       FROM invites i JOIN projects p ON p.id = i.project_id JOIN users u ON u.id = i.created_by WHERE i.token_hash = ?`).get(sha256(token));
 
     ctx.services.projects = {
@@ -264,6 +272,7 @@ export default {
       db.prepare('DELETE FROM members WHERE project_id = ? AND user_id = ?').run(params.id, params.userId);
       if (self) logActivity(params.id, user.id, 'Left the project');
       else {
+        db.prepare('INSERT OR REPLACE INTO removed_members (project_id, user_id, removed_at) VALUES (?,?,?)').run(params.id, params.userId, Date.now());
         logActivity(params.id, user.id, 'Removed a member', userName(params.userId));
         notify(params.userId, { icon: 'user-minus', type: 'member', text: `You were removed from ${project.name}` });
       }
@@ -348,6 +357,9 @@ export default {
       if (status !== 'active') throw new HttpError(410, `This invite is ${status}`);
       const role = inviteRole(inv);
       if (!role) throw new HttpError(410, 'This invite is no longer valid');
+      if (db.prepare('SELECT 1 FROM removed_members WHERE project_id = ? AND user_id = ? AND removed_at >= ?').get(inv.projectId, user.id, inv.createdAt)) {
+        throw new HttpError(403, 'You were removed from this project. Ask an Admin for a new invite link.');
+      }
       const current = roleIn(db, inv.projectId, user.id);
       if (current && rank(current) >= rank(role)) return { projectId: inv.projectId, role: current };
       const at = Date.now();

@@ -607,6 +607,17 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .45; cu
   .set-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .topbar .center { display: none; }
 }
+@media (max-width: 700px) {
+  .tb-menu { max-width: 34vw; overflow-x: auto; scrollbar-width: none; }
+  .statusbar #sb-branch, .statusbar #sb-problems, .statusbar #sb-online, .statusbar .sb-right span.sb-item { display: none; }
+  .shell #sidebar { width: calc(100vw - 48px); }
+  .settings { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .set-nav { display: flex; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+  .set-in { padding: 16px 16px 48px; }
+  .set-sec { min-width: 0; overflow-x: auto; }
+  .invite-box { grid-template-columns: minmax(0, 1fr) auto; }
+  .invite-box .input:first-child { grid-column: 1 / -1; }
+}
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
 /* ---------- v2 layout pieces ---------- */

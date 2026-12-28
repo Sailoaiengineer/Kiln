@@ -36,6 +36,13 @@ const set = (id, text) => { const el = document.getElementById(id); if (el) el.t
 
 export function setProject(name) { set('sb-remote-name', `Kiln: ${name || 'no project'}`); }
 export function setOnline(n) { set('sb-online-text', onlineLabel(n)); }
+// status comes from the project's sync connection; 'connecting' is skipped because it alternates with 'offline' while retrying.
+export function setSync(status) {
+  const el = document.getElementById('sb-sync'); if (!el || status === 'connecting') return;
+  const on = status === 'connected';
+  el.innerHTML = icon('sync', 14) + (on ? '' : '<span>Offline</span>');
+  el.title = on ? 'Changes sync live with your team' : 'Not connected. Keep this tab open: your edits are saved when Kiln reconnects.';
+}
 export function setCursor(line, col) {
   const el = document.getElementById('sb-cursor'); if (!el) return;
   el.textContent = cursorLabel(line, col); el.hidden = false;

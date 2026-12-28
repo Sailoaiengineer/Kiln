@@ -22,7 +22,7 @@ import { shouldShowToast, isDnd, setDnd, setQuiet } from './shell/notify.js';
 import { mountMenuBar } from './shell/menubar.js';
 import { registerEditCommands } from './shell/edit-commands.js';
 import { initKeybindings, IS_MAC } from './shell/keybindings.js';
-import { statusBarHtml, initStatusBar, setProject, setOnline, setCursor } from './shell/statusbar.js';
+import { statusBarHtml, initStatusBar, setProject, setOnline, setSync, setCursor } from './shell/statusbar.js';
 import { initSideSash } from './shell/layout.js';
 import { renderScmPage } from './scm/scm-page.js';
 import { searchFiles, previewOf, replaceInText, changeSpan } from './search-model.js';
@@ -39,7 +39,7 @@ import { PERSONAL_MSG, projectLabel, sortProjects, pickStartProject } from './so
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const initials = (n) => String(n || '?').split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
+const initials = (n) => String(n || '?').split(/\s+/).slice(0, 2).map((w) => [...w][0] ?? '').join('').toUpperCase();
 const nowTime = () => new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 // ---------- Data from the server ----------
@@ -302,6 +302,7 @@ async function openFile(path) {
   S.active = path;
   for (let i = path.indexOf('/'); i > 0; i = path.indexOf('/', i + 1)) S.openDirs.add(path.slice(0, i));
   if (S.model === 'full') setModel('split');
+  if (narrow()) { S.sideHidden = true; if (isWork()) applySideVisibility(); }
   if (location.hash !== '#code' && location.hash !== '#modeler') location.hash = 'code';
   renderTabs(); renderTree(); updateStatusBar();
   $('#ed-empty')?.remove();
@@ -354,7 +355,7 @@ function saveAs(path = S.active) {
 function saveFile() {
   if (!S.active) return;
   if (UNTITLED.test(S.active)) return saveAs();
-  toast('Saved. Kiln saves as you type.', 'info');
+  toast(P.proj.status() === 'connected' ? 'Saved. Kiln saves as you type.' : 'You are offline. Kiln saves your edits when it reconnects, so keep this tab open.', 'info');
 }
 // Imports a copy of picked files or a whole folder from this PC into the open project (text files only, no .git or node_modules).
 function pickFromPc(folder) {
@@ -1002,7 +1003,7 @@ async function connectProject(id) {
   }));
   const onAware = () => syncViewers();
   proj.awareness.on('change', onAware); P.offs.push(() => proj.awareness.off('change', onAware));
-  P.offs.push(proj.onStatus((st) => { if (st === 'rejected') toast('Sync stopped. Copy unsaved edits before reloading.', 'triangle-alert'); if (st === 'denied') toast('You no longer have access to this project', 'triangle-alert'); }));
+  P.offs.push(proj.onStatus((st) => { setSync(st); if (st === 'rejected') toast('Sync stopped. Copy unsaved edits before reloading.', 'triangle-alert'); if (st === 'denied') toast('You no longer have access to this project', 'triangle-alert'); }));
   rt.send({ t: 'presence.join', projectId: id });
   ed?.attachProject(proj.doc, proj.awareness, id);
   ed?.setReadOnly(!canEdit());
@@ -1061,6 +1062,7 @@ function markRail() {
   $$('.rail a').forEach((a) => { const on = a.dataset.r === k; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
 }
 // Side bar (primary) visibility: hidden by Ctrl+B or by clicking the active activity bar icon; always hidden where there is no side bar.
+const narrow = () => innerWidth <= 700; // phones: the side bar and the editor take turns
 function applySideVisibility() {
   const show = isWork() && !S.sideHidden;
   $('#sidebar').hidden = !show; $('#sash-side').hidden = !show;
@@ -1208,7 +1210,7 @@ const A = {
   copy: async (b) => { try { await navigator.clipboard.writeText(b.dataset.code); toast('Copied'); } catch { toast('Copy is blocked here, select the text instead', 'info'); } },
   'open-project': async (b) => { closeLayer(); try { await connectProject(b.dataset.id); location.hash = 'code'; route(); } catch (e) { toast(e.message, 'triangle-alert'); } },
   'gh-import': () => openImportDialog({ api: { get, post, put, del }, toast, onCreated: async (id) => { await connectProject(id); location.hash = 'code'; route(); } }),
-  'new-project': () => promptDialog('New project', 'Name', '', 'Create', async (name) => {
+  'new-project': () => promptDialog('New project', 'Name (letters, digits, dots and dashes, no spaces)', '', 'Create', async (name) => {
     const p = await post('/api/projects', { name });
     await connectProject(p.id); location.hash = 'code'; route();
     toast(`${p.name} created with starter files`);

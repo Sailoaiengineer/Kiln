@@ -128,3 +128,15 @@ test('preview: the injected hook is one line of valid script', () => {
   assert.doesNotThrow(() => new Function(`(${oneLine})`));
   assert.ok(oneLine.includes('kilnPreviewEval'));
 });
+
+test('a removed member cannot return through an old invite link, only a newer one', () => using({}, async (t) => {
+  const owner = makeUser(t.ctx.db, 'Owner'), mate = makeUser(t.ctx.db, 'Mate'); const pid = makeProject(t.ctx.db, owner.user.id);
+  const invite = async () => (await t.api('POST', `/api/projects/${pid}/invites`, {}, owner.token)).data.token;
+  const accept = async (token) => (await t.api('POST', `/api/invites/${token}/accept`, {}, mate.token)).status;
+  const old = await invite();
+  assert.equal(await accept(old), 200);
+  await t.api('DELETE', `/api/projects/${pid}/members/${mate.user.id}`, undefined, owner.token);
+  assert.equal(await accept(old), 403);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(await accept(await invite()), 200);
+}));
