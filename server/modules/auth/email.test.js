@@ -272,3 +272,19 @@ test('auth-002 marks existing OAuth-only accounts verified and leaves password a
   assert.deepEqual(flags, { u_oauth: 1, u_pw: 0 });
   db.close();
 });
+
+test('the resend transport sends at most perSec mails a second and tries a 429 again', async (nt) => {
+  const times = []; let first = true;
+  nt.mock.method(globalThis, 'fetch', async () => {
+    times.push(Date.now());
+    if (first) { first = false; return new Response('{}', { status: 429, headers: { 'retry-after': '1' } }); }
+    return new Response('{}', { status: 200 });
+  });
+  const m = createMailer({ mail: { transport: 'resend', from: 'Kiln <no-reply@kiln.test>', resendApiKey: 'k', perSec: 10 } }, () => {});
+  const t0 = Date.now();
+  await Promise.all([1, 2, 3].map((i) => m.send({ to: `a${i}@x.test`, subject: 's', text: 't' })));
+  assert.equal(times.length, 4, 'three mails, the first one twice');
+  const [a, b, c] = times.slice(0, 3).map((t) => t - t0);
+  assert.ok(a < 50 && b >= 90 && c >= 190, `spaced 100 ms apart: ${a}, ${b}, ${c}`);
+  assert.ok(times[3] - times[0] >= 990, 'the 429 waited its Retry-After');
+});
