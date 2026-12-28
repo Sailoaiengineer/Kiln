@@ -1,15 +1,13 @@
 # Kiln
 
-Kiln is a code editor that looks and works like VS Code. On its own it is plain: Explorer, Search, Source Control, terminal, run. Once you create a project you can invite members (live cursors) and share your AI API key with them under per-member caps. (The chat, built-in extensions and 3D modeler UI were removed from the app in the plain-VS-Code edition; some server endpoints for them remain.)
+Kiln is a code editor that looks and works like VS Code. On its own it is plain: Explorer, Search, Source Control, Extensions, terminal, run. Once you create a project you can invite members (live cursors) and share your AI API key with them under per-member caps. (The chat and the old 3D modeler entry points were removed from the app in the plain-VS-Code edition; some server endpoints for them remain.)
 
 **This is v4:** complete team channels, shared two-way terminals, automatic version history and rollback, email verification and password reset, Google Gemini, Mistral and Ollama AI providers, and preview console debugging — built on top of the v3 GitHub sync, desktop app, 50-member scaling, shared AI edits and 3D modeler.
 
 ![Code, run output and the chat panel](docs/run.png)
 ![3D modeler beside the code, synced live between two browsers](docs/modeler.png)
-![Channels and threads](docs/chat.png)
 ![Live preview of the project's index.html](docs/preview.png)
 ![Source control: connect GitHub with a fine-grained token](docs/scm.png)
-![Shared AI with file context and edit proposals](docs/ai.png)
 
 ## What works
 
@@ -32,7 +30,6 @@ Kiln is a code editor that looks and works like VS Code. On its own it is plain:
 - **Email verification and password reset:** verification links on sign-up, unverified banner, forgot-password flow that signs out existing sessions on reset, and verified-email OAuth account linking.
 - **More AI providers:** Google Gemini, Mistral (BYOK with the same grants and caps), and local Ollama models via `KILN_OLLAMA_URL`.
 - **Preview debugging:** interactive console input, clickable `file:line` error links, level filters, repeat grouping, failed `fetch`/XHR logging, device sizes and Preserve log.
-- See [docs/V4-NOTES.md](docs/V4-NOTES.md) for upgrade notes and known limits.
 
 ## New in v3
 
@@ -53,7 +50,7 @@ Kiln works with Anthropic (Claude), OpenAI (GPT), Google Gemini, and Mistral thr
 
 Kiln's editor is meant to look and behave exactly like VS Code (Dark Modern theme, same menus, labels, shortcuts and dialogs). The only differences are Kiln's own features.
 
-- **Removed:** the team chat and channels, the Kiln AI panel, the Run and Preview buttons on the run bar, the 3D modeler entry points, and the built-in extensions (Blender excepted).
+- **Removed:** the team chat and channels, the Kiln AI panel, the Run and Preview buttons on the run bar, and the 3D modeler entry points.
 - **Kiln adds, only inside a created project:** project members with live cursors and project chat, and shared AI (each member connects their own API key and grants teammates a monthly cap). The automatic Personal workspace has none of these.
 - **Brand:** a flame watermark in the empty editor.
 - **Features added in this edition:** _to be filled in by the integrator._
@@ -61,6 +58,25 @@ Kiln's editor is meant to look and behave exactly like VS Code (Dark Modern them
 Keyboard shortcuts are declared in [src/shell/vscode-keymap.js](src/shell/vscode-keymap.js) (VS Code's Windows defaults). `node --test src/shell/vscode-keymap.test.js` fails if a registered command's keys differ from that table, and prints the VS Code shortcuts Kiln does not implement yet. `node --test src/shell/menus-audit.test.js` checks the menu bar (top-level menus, registered commands, separators). `npm run test:desktop` checks that the installer excludes tests, data, databases and screenshots.
 
 Known gaps: the Edit shortcuts (undo, copy, find and so on) are handled by Monaco, not by the registry; the list of unimplemented shortcuts is printed by the keymap test.
+
+## Extensions
+
+Kiln installs VS Code extensions from [Open VSX](https://open-vsx.org), the open extension registry, or from a `.vsix` file.
+Open the Extensions view (Ctrl+Shift+X), search, and press Install. The upload button at the top of the view installs a
+`.vsix` file. Extensions belong to each person and follow them into every project.
+
+- **Works:** colour themes (the editor and Kiln's own colours), snippets, languages (file names, comments, brackets,
+  indenting) and their TextMate grammars (syntax colours), and web extensions, the ones whose `package.json` has a
+  `browser` entry. Web extension code runs in a sandboxed worker with no network, no access to Kiln's page or session,
+  and a part of the VS Code API: commands, messages, input boxes, quick picks, status bar items, the active editor and
+  its edits, completion, hover, formatting and go-to-definition providers, problems (squiggles), settings, saved state,
+  and the project's files.
+- **Does not work:** extensions that need VS Code's Node.js extension host (most linters, formatters and language
+  servers, such as ESLint, Prettier and Python), webviews, tree views, terminals, debugging and tasks. Kiln says so when
+  you install one, and keeps any theme, snippet or language part that still works.
+- **Registry:** `KILN_OPENVSX_URL` (default `https://open-vsx.org`). Set it to another Open VSX server, or to an empty
+  value to turn search and install by name off; `.vsix` upload still works. Microsoft's Marketplace is not used: its terms
+  allow it only in Microsoft's own products.
 
 ## Run it
 

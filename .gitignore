@@ -3,5 +3,4 @@ dist
 *.db
 *.db-*
 server/data
-node_modules
 dist-app/

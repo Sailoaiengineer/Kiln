@@ -27,12 +27,9 @@ export default defineConfig({
     transform(code, id) { if (id.includes('/server/') && code.includes('.unref()')) return code.replaceAll('.unref()', '.unref?.()'); },
   }, {
     // The app's only AI source is Claude, reached through the server's Ollama slot (browser/claude-ai.js). Provider APIs
-    // are unreachable from an artifact page, so their key forms are hidden.
+    // are unreachable from an artifact page, so the local slot is named Claude.
     name: 'kiln-claude-labels',
     transform(code, id) {
-      if (id.endsWith('/src/ai/model-catalog.js')) return code
-        .replace(/export const PROVIDERS = \[[\s\S]*?\];/, "export const PROVIDERS = [['ollama', 'Claude (built into the app)']];")
-        .replace('`${m.id} · Local model, no cost`', "'Claude · uses the Claude plan of whoever is signed in'");
       if (id.endsWith('/server/modules/ai/index.js') || id.endsWith('/server/modules/ai/providers.js')) return code.replace("ollama: 'Ollama' }", "ollama: 'Claude' }");
     },
   }],

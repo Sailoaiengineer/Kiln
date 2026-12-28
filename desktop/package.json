@@ -93,7 +93,9 @@
           "!**/*.test.js",
           "!**/*.db",
           "!**/*.db-*",
-          "!**/screenshots/**"
+          "!**/screenshots/**",
+          "!**/fixtures/**",
+          "!modules/github/fake-*.js"
         ]
       },
       {

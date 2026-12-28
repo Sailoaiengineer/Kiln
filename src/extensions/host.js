@@ -168,7 +168,8 @@ async function applyGrammars(on) {
 }
 
 // ---------- Web extensions ----------
-const pathOfModel = (m) => (m.uri.scheme === 'file' ? decodeURIComponent(m.uri.path.slice(1)) : null);
+// Project files only: the diff views' own models (file:///__scm/..., __history/...) are not documents for extensions.
+const pathOfModel = (m) => { const p = m.uri.scheme === 'file' ? decodeURIComponent(m.uri.path.slice(1)) : null; return p && !p.startsWith('__') ? p : null; };
 const modelOf = (path) => monaco.editor.getModels().find((m) => pathOfModel(m) === path) ?? null;
 const activeEditor = () => monaco.editor.getEditors().find((ed) => ed.getModel() && pathOfModel(ed.getModel()) && ed.hasTextFocus?.()) ?? monaco.editor.getEditors().find((ed) => ed.getModel() && pathOfModel(ed.getModel()));
 const toPos = (p) => ({ lineNumber: p.line + 1, column: p.character + 1 });

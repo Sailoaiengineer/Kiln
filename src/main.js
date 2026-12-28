@@ -1274,7 +1274,6 @@ const A = {
   'bg3d-reset': () => bg3d?.reset(),
   update: () => badgeClick(),
   'sync-status': () => toast(rt.connected() ? 'Live. Edits reach everyone in the project as you type.' : 'Offline. Edits stay here and sync when you reconnect.', rt.connected() ? 'circle-check' : 'triangle-alert'),
-  'ai-ext-history': () => runCommand('kiln.history.open'),
   'sign-mode': () => { signMode = signMode === 'in' ? 'up' : 'in'; $('#app').innerHTML = signinHtml(); initSigninArt(); loadProviders(); },
   oauth: (b) => {
     const p = b.dataset.v;

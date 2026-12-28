@@ -102,7 +102,8 @@ node tools/diff.mjs ../../reel --edge --fuzz 2000 --expr 1500 --data 300 --seed 
 
 Kiln's editor is meant to look and behave exactly like VS Code (Dark Modern theme, same menus, labels, shortcuts and dialogs). The only differences are Kiln's own features.
 
-- **Removed:** the team chat and channels, the Kiln AI panel, the Run and Preview buttons on the run bar, and the built-in extensions (Blender excepted).
+- **Removed:** the team chat and channels, the Kiln AI panel, and the Run and Preview buttons on the run bar.
+- **Extensions:** VS Code extensions from Open VSX or a `.vsix` file (themes, snippets, languages, grammars, web extensions). See "Extensions" in [README.md](README.md).
 - **Kiln adds, only inside a created project:** project members with live cursors and project chat, and shared AI (each member connects their own API key and grants teammates a monthly cap). The automatic Personal workspace has none of these.
 - **Brand:** a flame watermark in the empty editor.
 
