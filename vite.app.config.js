@@ -20,7 +20,7 @@ export default defineConfig({
       { find: /^ws$/, replacement: shim('ws.js') },
     ],
   },
-  define: { 'process.env.NODE_ENV': '"development"' },
+  define: { 'process.env.NODE_ENV': '"development"', 'import.meta.env.KILN_IN_PAGE': 'true' }, // no deployed server to check for updates (src/shell/update.js)
   plugins: [{
     // Node timers have unref(); browser timers are numbers.
     name: 'kiln-unref',

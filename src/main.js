@@ -23,6 +23,7 @@ import { mountMenuBar } from './shell/menubar.js';
 import { registerEditCommands } from './shell/edit-commands.js';
 import { initKeybindings, IS_MAC } from './shell/keybindings.js';
 import { statusBarHtml, initStatusBar, setProject, setOnline, setCursor } from './shell/statusbar.js';
+import { initUpdates, repaintUpdates, badgeClick, currentVersion } from './shell/update.js';
 import { initSideSash } from './shell/layout.js';
 import { renderScmPage } from './scm/scm-page.js';
 import { searchFiles, previewOf, replaceInText, changeSpan } from './search-model.js';
@@ -863,8 +864,9 @@ async function loadSettingsData() {
 let lastFocus;
 // Toasts sit bottom-right above the status bar. ic is the icon; triangle-alert and circle-alert are errors (red), the rest info (blue).
 const TOAST_TONE = { 'triangle-alert': 'err', 'circle-alert': 'err' };
-// action: optional { label, run } for a blue button, such as Undo; it stays a little longer.
-// opts: { progress: true (endless bar) or 0-100 (set with t.querySelector('.toast-bar').style.width), key: a "Do Not Show Again" id }.
+// action: optional { label, run } for a blue button, such as Undo, or an array of them (the first is blue, the rest ghost); it stays a little longer.
+// opts: { progress: true (endless bar) or 0-100 (set with t.querySelector('.toast-bar').style.width), key: a "Do Not Show Again" id,
+// sticky: stays until dismissed }.
 // A long task keeps its toast until the caller removes it. Returns the element (null when hidden by Do Not Disturb).
 function toast(msg, ic = 'circle-check', action, opts = {}) {
   const host = $('#toasts'); if (!host) return null;
@@ -873,11 +875,11 @@ function toast(msg, ic = 'circle-check', action, opts = {}) {
   t.className = `toast ${TOAST_TONE[ic] ?? 'info'}`; t.setAttribute('role', 'status');
   t.innerHTML = `<span class="toast-ic">${icon(ic, 16)}</span><div class="toast-body"><span class="toast-msg">${esc(msg)}</span><span class="toast-acts"></span></div>`;
   const acts = $('.toast-acts', t);
-  if (action) {
-    const b = Object.assign(document.createElement('button'), { className: 'btn primary', type: 'button', textContent: action.label });
-    b.onclick = () => { t.remove(); action.run(); };
+  [].concat(action ?? []).forEach((a, i) => {
+    const b = Object.assign(document.createElement('button'), { className: i ? 'btn ghost' : 'btn primary', type: 'button', textContent: a.label });
+    b.onclick = () => { t.remove(); a.run(); };
     acts.appendChild(b);
-  }
+  });
   if (opts.key) {
     const q = Object.assign(document.createElement('button'), { className: 'btn ghost', type: 'button', textContent: 'Do Not Show Again' });
     q.onclick = () => { setQuiet(opts.key); t.remove(); };
@@ -893,7 +895,7 @@ function toast(msg, ic = 'circle-check', action, opts = {}) {
     t.insertAdjacentHTML('beforeend', `<div class="toast-prog"><div class="toast-bar${endless ? ' endless' : ''}"${endless ? '' : ` style="width:${Math.max(0, Math.min(100, +opts.progress || 0))}%"`}></div></div>`);
   }
   host.appendChild(t);
-  if (!long) setTimeout(() => t.remove(), action || opts.key ? 8000 : 3600);
+  if (!long && !opts.sticky) setTimeout(() => t.remove(), action || opts.key ? 8000 : 3600);
   return t;
 }
 function closeLayer() { if ($('#layer')) $('#layer').innerHTML = ''; lastFocus?.focus?.(); }
@@ -1056,7 +1058,7 @@ function route() {
   S.route = r;
   const app = $('#app');
   if (r === 'signin') { disconnectProject(); bg3d?.dispose(); bg3d = null; runPanel?.dispose(); runPanel = null; historyPanel?.dispose(); historyPanel = null; M?.dispose(); M = mP = assetClient = null; app.innerHTML = signinHtml(); initSigninArt(); loadProviders(); return; }
-  if (!$('.shell')) { signinBg3d?.dispose(); signinBg3d = null; app.innerHTML = shellHtml(); ensureBg3d(); initDivider(); initShell(); renderNotifs(); renderOnline(); }
+  if (!$('.shell')) { signinBg3d?.dispose(); signinBg3d = null; app.innerHTML = shellHtml(); ensureBg3d(); initDivider(); initShell(); renderNotifs(); renderOnline(); repaintUpdates(); }
   closeLayer();
   const work = isWork();
   $('#v-work').hidden = !work; $('#v-page').hidden = work;
@@ -1151,6 +1153,7 @@ function initSigninArt() {}
 const A = {
   ...emailActions,
   'bg3d-reset': () => bg3d?.reset(),
+  update: () => badgeClick(),
   'sync-status': () => toast(rt.connected() ? 'Live. Edits reach everyone in the project as you type.' : 'Offline. Edits stay here and sync when you reconnect.', rt.connected() ? 'circle-check' : 'triangle-alert'),
   'ai-ext-history': () => runCommand('kiln.history.open'),
   'sign-mode': () => { signMode = signMode === 'in' ? 'up' : 'in'; $('#app').innerHTML = signinHtml(); initSigninArt(); loadProviders(); },
@@ -1456,7 +1459,7 @@ async function boot() {
     await loadBootstrap(null);
     const personal = await ensurePersonal(); // every user has one, so the switcher always lists it
     target = pickStartProject(D.projects, target) ?? personal;
-    if (!$('.shell')) { $('#app').innerHTML = shellHtml(); initDivider(); initShell(); }
+    if (!$('.shell')) { $('#app').innerHTML = shellHtml(); initDivider(); initShell(); repaintUpdates(); }
     if (target) await connectProject(target);
     renderNotifs(); renderOnline();
     // Welcome opens at start while "Show welcome page on startup" is on (the default, as in VS Code); otherwise straight to the editor.
@@ -1472,6 +1475,7 @@ async function boot() {
 addEventListener('hashchange', route);
 // Desktop: a kiln:// link while the app is open arrives as '#invite=…' or '#open=…', the same as typing it in the address bar.
 window.kilnDesktop?.onDeepLink((r) => { location.hash = r; });
+initUpdates({ toast, hasUnsent, onReconnect: rt.onReconnect, dev: import.meta.env.DEV, inPage: import.meta.env.KILN_IN_PAGE });
 initEmail({ toast, showSignIn: () => { $('#app').innerHTML = signinHtml(); initSigninArt(); loadProviders(); }, signOut: () => signOutLocal() });
 boot();
 
@@ -1481,7 +1485,8 @@ function showShortcuts() {
   dialog('Keyboard Shortcuts', `<table class="kbd-table">${rows}</table>`, '', true);
 }
 function showAbout() {
-  dialog('About Kiln', `<div style="display:flex;gap:12px;align-items:center">${brandMark(40)}<div><div class="title">Kiln</div><div class="muted">A code editor like VS Code, with shared projects.</div></div></div>`);
+  dialog('About Kiln', `<div style="display:flex;gap:12px;align-items:center">${brandMark(40)}<div><div class="title">Kiln</div><div class="muted">A code editor like VS Code, with shared projects.</div><div class="muted" id="about-ver"></div></div></div>`);
+  currentVersion().then((v) => { const el = $('#about-ver'); if (el && v) el.textContent = `Version ${v}`; });
 }
 function registerShellCommands() {
   registerCommands([

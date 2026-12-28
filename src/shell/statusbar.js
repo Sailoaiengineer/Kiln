@@ -2,6 +2,7 @@
 import { icon } from '../icons.js';
 import { brandMark } from '../brand.js';
 import { runCommand } from './commands.js';
+import { updateItemHtml } from './update.js';
 
 // Pure text for the live items.
 export const cursorLabel = (line, col) => `Ln ${line}, Col ${col}`;
@@ -22,6 +23,7 @@ export function statusBarHtml() {
       <span class="sb-item">UTF-8</span>
       <span class="sb-item">LF</span>
       <span class="mono sb-item" id="sb-lang">Plain text</span>
+      ${updateItemHtml()}
       <button class="sb-item" data-act="notifs" aria-label="Notifications" title="Notifications">${icon('bell', 14)}</button>
     </div>`;
 }
