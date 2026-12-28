@@ -1,0 +1,13 @@
+{
+ "name": "edge clip errors",
+ "files": {
+  "index.reel": "<reel title=\"t\"><clip frames=\"2\" /></reel>"
+ },
+ "expect": {
+  "error": {
+   "message": "<clip>: needs id or seq — fix: add id=\"hero\" or seq=\"hero\"",
+   "line": 1,
+   "tag": "clip"
+  }
+ }
+}

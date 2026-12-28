@@ -61,7 +61,7 @@ test('index.html is served with the console hook injected after <head> and all s
   assert.equal(r.headers.get('content-type'), 'text/html; charset=utf-8');
   assertSecure(r); // proves /preview/ reaches the router, not the static SPA fallback
   assert.ok(text.includes('<head><script>') && text.includes('kilnPreview:true'));
-  assert.equal(text.replace(/<script>[\s\S]*?<\/script>/, ''), FILES.get('index.html'));
+  assert.equal(text.replace(/<script>[\s\S]*?<\/script>/, '').replace(/<script type="importmap">[\s\S]*?<\/script>/, ''), FILES.get('index.html'));
 });
 
 test('a capability URL without the trailing slash redirects to it', async (t) => {
@@ -153,7 +153,72 @@ test('a project without index.html lists its HTML files; with none, says so', as
   s.app.ctx.services.sync = { getProjectFiles: async () => new Map([['app.js', '1']]) };
   url = await s.mint();
   text = await (await s.get(url)).text();
-  assert.ok(text.includes('no HTML files yet'));
+  assert.ok(text.includes('no HTML or Reel files yet'));
+});
+
+test('a .reel page compiles on request, and a folder without index.html serves its index.reel', async (t) => {
+  const reel = '<reel title="Reel home" look="none">\n  <section>\n    <p>Hello from Reel</p>\n  </section>\n</reel>\n';
+  const s = await setup(t, new Map([['site/index.reel', reel], ['index.reel', reel]]));
+  const url = await s.mint();
+  for (const path of ['', 'site/', 'site/index.reel']) {
+    const r = await s.get(url + path);
+    const text = await r.text();
+    assert.equal(r.status, 200, path);
+    assertSecure(r);
+    assert.ok(text.includes('<title>Reel home</title>') && text.includes("from 'reel/runtime'"), path);
+    assert.ok(text.includes('<head><script>'), 'hook injected');
+  }
+});
+
+test('a Reel compile error is a readable page with the file and line, and its text is escaped', async (t) => {
+  const s = await setup(t, new Map([['index.reel', '<reel title="Bad" bg="auto">\n  <section>\n    <p>Hi</p>\n  </section>\n</reel>\n']]));
+  const url = await s.mint();
+  const r = await s.get(url + 'index.reel');
+  const text = await r.text();
+  assert.equal(r.status, 200);
+  assertSecure(r);
+  assert.match(text, /Reel error in index\.reel, line \d+/);
+  assert.ok(text.includes('&lt;reel&gt;'), 'message is escaped');
+  assert.ok(!/<reel>/.test(text.replace(/<script[\s\S]*?<\/script>/g, '')), 'no raw tag from the message');
+});
+
+test('root-relative URLs in a Reel page resolve under public/ inside the preview; a missing one is a 404 there', async (t) => {
+  const reel = '<reel title="Img" look="none" description="d" bg="#000000">\n  <section>\n    <image src="/photo.jpg" alt="A photo" />\n  </section>\n</reel>\n';
+  const s = await setup(t, new Map([['index.reel', reel], ['public/ok.txt', 'hi']]));
+  const url = await s.mint();
+  const text = await (await s.get(url + 'index.reel')).text();
+  assert.ok(text.includes('src="./public/photo.jpg"'), text.slice(0, 300));
+  assert.ok(!text.includes('src="/photo.jpg"'));
+  const missing = await s.get(url + 'public/photo.jpg');
+  assert.equal(missing.status, 404);
+  assertSecure(missing);
+  assert.equal((await s.get(url + 'public/ok.txt')).status, 200);
+});
+
+test('the Reel runtime is served under the capability with CORS and caching; nothing else under __reel/', async (t) => {
+  const s = await setup(t);
+  const url = await s.mint();
+  for (const file of ['__reel/runtime.js', '__reel/looks/house.js']) {
+    const r = await s.get(url + file);
+    const body = Buffer.from(await r.arrayBuffer());
+    assert.equal(r.status, 200, file);
+    assert.equal(r.headers.get('access-control-allow-origin'), '*');
+    assert.equal(r.headers.get('cache-control'), 'public, max-age=3600');
+    assert.equal(r.headers.get('content-type'), 'text/javascript; charset=utf-8');
+    assert.ok(body.length > 1000, file);
+  }
+  assert.equal((await s.get(url + '__reel/nope.js')).status, 404);
+  assert.equal((await s.get(url + 'app.js')).headers.get('access-control-allow-origin'), null);
+});
+
+test('pages import reel/runtime and reel/looks/house.css through one import map that points at the capability', async (t) => {
+  const s = await setup(t, new Map([['index.html', '<html><head></head><body></body></html>']]));
+  const url = await s.mint();
+  const text = await (await s.get(url)).text();
+  const map = JSON.parse(/<script type="importmap">([\s\S]*?)<\/script>/.exec(text)[1]);
+  const base = url + '__reel/';
+  assert.equal(map.imports['reel/runtime'], base + 'runtime.js');
+  assert.equal(map.imports['reel/looks/house.css'], base + 'looks/house.js');
 });
 
 test('a failing file load returns a styled 500 with the security headers', async (t) => {

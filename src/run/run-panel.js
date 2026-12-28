@@ -161,6 +161,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     else if (m.t === 'run.exit') finish(m);
   }
 
+  let runEntry = null; // the file of the run in progress
   function finish(m) {
     runId = null;
     typed = '';
@@ -177,6 +178,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     diags = m.diagnostics ?? [];
     renderProblems();
     onDiagnostics?.(diags);
+    if (m.code === 0 && /\.reel$/i.test(runEntry ?? '')) onPreview?.(runEntry); // a Reel page opens in the preview
   }
 
   async function run() {
@@ -197,6 +199,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     out.write(`${DIM(`$ ${[entry, ...args].join(' ')}`)}\r\n`);
     setRunning(true);
     starting = true;
+    runEntry = entry;
     setStatus('Running…', 'busy');
     try {
       const r = await request({ t: 'run.start', projectId, entry, args });

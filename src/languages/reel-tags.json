@@ -1,0 +1,542 @@
+{
+  "_note": "Editor data for completion + hover. Keep in step with compiler/compile.js: test/editor.test.js fails if a tag there is missing here. In attrs, a trailing ! on the name means required.",
+  "common": {
+    "class": "Extra CSS classes, added to what the tag emits.",
+    "data-*": "Any data- attribute passes through.",
+    "from": "Start state, like opacity:0 y:40. Plays on scroll.",
+    "to": "End state, like opacity:1 y:0.",
+    "ease": "GSAP ease for the motion.",
+    "stagger": "Delay between children, in seconds.",
+    "dur": "Length of the motion, as a fraction of the pin.",
+    "parallax": "Moves at a different speed than the scroll. 0.3 is gentle.",
+    "split": "Splits text into spans: lines, words or chars."
+  },
+  "values": {
+    "pos": [
+      "bottom-left",
+      "right"
+    ],
+    "split": [
+      "lines",
+      "words",
+      "chars"
+    ],
+    "look": [
+      "house",
+      "none"
+    ],
+    "for": [
+      "page"
+    ]
+  },
+  "tags": {
+    "reel": {
+      "doc": "Root tag. One per file. Everything else goes inside.",
+      "attrs": {
+        "title!": "Page title.",
+        "description": "Meta description.",
+        "bg": "Page colour, or auto to sample it from the first clip edge.",
+        "ink": "Text colour.",
+        "dim": "Muted text colour.",
+        "accent": "Accent colour.",
+        "display": "Display font stack.",
+        "mono": "Mono font stack.",
+        "fonts": "Google Fonts css URL.",
+        "lang": "Page language, default en.",
+        "look": "Stylesheet from runtime/looks, or none.",
+        "css": "Your own stylesheet, relative to the project."
+      }
+    },
+    "theme": {
+      "doc": "Colour and type tokens as CSS variables.",
+      "attrs": {}
+    },
+    "font": {
+      "doc": "Self-hosted font, preloaded.",
+      "attrs": {
+        "src!": "Font file path (woff2 best).",
+        "weight": "Font weight.",
+        "family": "Font family name.",
+        "style": "normal or italic."
+      }
+    },
+    "meta": {
+      "doc": "SEO: description, OG image, canonical link, JSON-LD.",
+      "attrs": {
+        "description": "Meta description.",
+        "image": "Open Graph image.",
+        "og-image": "Open Graph image.",
+        "url": "Canonical URL.",
+        "canonical": "Canonical URL.",
+        "title": "OG title.",
+        "jsonld": "JSON-LD block."
+      }
+    },
+    "seo": {
+      "doc": "Same as meta.",
+      "attrs": {
+        "description": "Meta description.",
+        "image": "Open Graph image.",
+        "og-image": "Open Graph image.",
+        "url": "Canonical URL.",
+        "canonical": "Canonical URL.",
+        "title": "OG title.",
+        "jsonld": "JSON-LD block."
+      }
+    },
+    "import": {
+      "doc": "Pull in components from another .reel file.",
+      "attrs": {
+        "src!": "Path to the .reel file."
+      }
+    },
+    "let": {
+      "doc": "Compile-time variable. Use as {name} below it.",
+      "attrs": {
+        "name!": "Variable name.",
+        "value": "Value or {expression}."
+      }
+    },
+    "data": {
+      "doc": "Load a JSON file at build time.",
+      "attrs": {
+        "src!": "JSON file path.",
+        "as!": "Name to use it by."
+      }
+    },
+    "each": {
+      "doc": "Loop over a list.",
+      "attrs": {
+        "in!": "Expression that gives a list.",
+        "as!": "Name for each item.",
+        "index": "Name for the index, default index."
+      }
+    },
+    "if": {
+      "doc": "Show the children when the test is true. Follow with else.",
+      "attrs": {
+        "test!": "Expression."
+      }
+    },
+    "else": {
+      "doc": "Shown when the previous if was false.",
+      "attrs": {}
+    },
+    "component": {
+      "doc": "Your own reusable tag. Put <slot /> where children go.",
+      "attrs": {
+        "name!": "Tag name to use it by.",
+        "props": "Comma-separated prop names."
+      }
+    },
+    "slot": {
+      "doc": "Where a component's children appear.",
+      "attrs": {}
+    },
+    "when": {
+      "doc": "Show only on phone, desktop, with motion, or with reduced motion.",
+      "attrs": {
+        "phone": "Phone width only.",
+        "desktop": "Desktop width only.",
+        "motion": "Normal motion only.",
+        "reduced": "Reduced motion only."
+      }
+    },
+    "section": {
+      "doc": "A section. Add pin to pin it and run a scroll timeline.",
+      "attrs": {
+        "id": "Anchor id.",
+        "pin": "Pin while scrolling.",
+        "length": "Scroll length, in % of a screen.",
+        "snap": "Snap to this section.",
+        "scrub": "Seconds the picture trails the scroll, 0 to 3, or instant.",
+        "out": "Hand-off to the next section: fade, wipe, scale or none.",
+        "bg": "Page colour this section blends to, #hex."
+      }
+    },
+    "step": {
+      "doc": "A point on the pin's 0 to 1 timeline. Children come in there.",
+      "attrs": {
+        "at!": "0 to 1."
+      }
+    },
+    "horizontal": {
+      "doc": "A row that moves sideways while its section is pinned.",
+      "attrs": {
+        "tilt": "Panels turn toward the middle and lean with scroll speed.",
+        "scrub": "Seconds the picture trails the scroll, 0 to 3, or instant."
+      }
+    },
+    "stack": {
+      "doc": "Cards that stack and scale as you scroll.",
+      "attrs": {}
+    },
+    "snap": {
+      "doc": "Scroll snap points for the nearest section.",
+      "attrs": {
+        "points": "List of 0 to 1 points."
+      }
+    },
+    "progress": {
+      "doc": "A progress bar for the page or one section.",
+      "attrs": {
+        "for!": "page or #id."
+      }
+    },
+    "clip": {
+      "doc": "A pinned video turned into WebP frames, scrubbed on a canvas.",
+      "attrs": {
+        "id": "Section id.",
+        "seq": "Frames folder name, default the id.",
+        "frames": "Frame count (found from the folder if left out).",
+        "src": "Source video, for the length check.",
+        "alt!": "What the clip shows.",
+        "length": "Scroll length, % of a screen.",
+        "fx": "Which part of the frame stays in view on a narrow crop, 0 to 1.",
+        "phone-scale": "Zoom on phones.",
+        "cue": "Show a scroll cue.",
+        "snap": "Snap to this clip.",
+        "fy": "Subject height in the footage, 0 (top) to 1 (bottom).",
+        "phone-fx": "Subject x on phones, 0 to 1.",
+        "phone-fy": "Subject y on phones, 0 to 1.",
+        "feather": "Fade the clip edges into the page, 0 to 0.5 (bare = 0.05).",
+        "grade": "warm or cool colour grade.",
+        "blend": "off to stop blending between frames.",
+        "bloom": "Glow on bright parts of the frame, 0 to 2 (bare = default).",
+        "bloom-threshold": "How bright a pixel must be to glow, 0 to 1.",
+        "scrub": "Seconds the picture trails the scroll, 0 to 3, or instant.",
+        "out": "Hand-off to the next section: fade, wipe, scale or none.",
+        "bg": "Page colour this section blends to, #hex.",
+        "halation": "Warm film glow around highlights. Bare = 0.35, up to 1.5.",
+        "grain": "Film grain on the clip, new each frame. Bare = 0.06, up to 0.3.",
+        "blur": "Motion blur on fast scrolls (slow scrolls stay sharp)."
+      }
+    },
+    "ride": {
+      "doc": "One long film on one canvas, with 3D anchor data.",
+      "attrs": {
+        "id": "Section id.",
+        "seq": "Frames folder name.",
+        "frames": "Frame count.",
+        "src": "Source video.",
+        "alt!": "What the film shows.",
+        "anchors": "Anchors JSON file.",
+        "length": "Scroll length, % of a screen.",
+        "fx": "Crop focus, 0 to 1.",
+        "phone-scale": "Zoom on phones.",
+        "cue": "Show a scroll cue.",
+        "snap": "Snap to this section.",
+        "fy": "Subject height in the footage, 0 (top) to 1 (bottom).",
+        "phone-fx": "Subject x on phones, 0 to 1.",
+        "phone-fy": "Subject y on phones, 0 to 1.",
+        "feather": "Fade the clip edges into the page, 0 to 0.5 (bare = 0.05).",
+        "grade": "warm or cool colour grade.",
+        "blend": "off to stop blending between frames.",
+        "bloom": "Glow on bright parts of the frame, 0 to 2 (bare = default).",
+        "bloom-threshold": "How bright a pixel must be to glow, 0 to 1.",
+        "scrub": "Seconds the picture trails the scroll, 0 to 3, or instant.",
+        "out": "Hand-off to the next section: fade, wipe, scale or none.",
+        "bg": "Page colour this section blends to, #hex.",
+        "halation": "Warm film glow around highlights. Bare = 0.35, up to 1.5.",
+        "grain": "Film grain on the clip, new each frame. Bare = 0.06, up to 0.3.",
+        "blur": "Motion blur on fast scrolls (slow scrolls stay sharp)."
+      }
+    },
+    "beat": {
+      "doc": "A text block that comes in and goes out at a point in the pin.",
+      "attrs": {
+        "pos": "bottom-left or right.",
+        "at": "0 (start) to 1 (end of pin). Leave it off every beat to share the pin evenly.",
+        "split": "lines: each line rises out of a mask."
+      }
+    },
+    "video": {
+      "doc": "A video. With scrub, scroll drives currentTime.",
+      "attrs": {
+        "src!": "Video file.",
+        "scrub": "Scroll controls playback.",
+        "muted": "No sound.",
+        "loop": "Repeat.",
+        "playsinline": "Play inline on phones."
+      }
+    },
+    "still": {
+      "doc": "Two stills that cross over on scroll.",
+      "attrs": {
+        "start!": "First image.",
+        "end!": "Last image."
+      }
+    },
+    "image": {
+      "doc": "An image with optional parallax or depth.",
+      "attrs": {
+        "src!": "Image file.",
+        "alt!": "Description.",
+        "parallax": "Parallax speed.",
+        "depth": "Depth movement."
+      }
+    },
+    "audio": {
+      "doc": "Sound, muted until the visitor allows it.",
+      "attrs": {
+        "src!": "Audio file.",
+        "scroll": "Tie volume or seek to scroll."
+      }
+    },
+    "model": {
+      "doc": "A glTF model from Blender, lit with an HDRI. Never modelled in code.",
+      "attrs": {
+        "src!": ".glb file.",
+        "hdri": "HDRI lighting file.",
+        "auto-rotate": "Slow turn.",
+        "shadow": "soft or contact.",
+        "clip": "Animation clip name to scrub with scroll.",
+        "exposure": "Tone mapping exposure, default 1.",
+        "tone": "neutral, agx, aces or none.",
+        "env-intensity": "Environment light strength.",
+        "poster": "Image shown until the model is ready.",
+        "bloom": "Glow on bright parts, 0 to 2 (bare = default).",
+        "ao": "Ambient occlusion: soft shading in creases and contact points. Bare = 1, 0..1."
+      }
+    },
+    "camera": {
+      "doc": "A camera path. Only inside model.",
+      "attrs": {
+        "path!": "JSON array of points, or a file.",
+        "target": "Point the camera looks at, [x,y,z].",
+        "fov": "Lens field of view in degrees."
+      }
+    },
+    "scramble": {
+      "doc": "Text that scrambles into place on scroll.",
+      "attrs": {
+        "at": "Point in the pin.",
+        "chars": "Glyphs to scramble with.",
+        "dur": "Length."
+      }
+    },
+    "count": {
+      "doc": "A number that counts up on scroll. Real numbers only.",
+      "attrs": {
+        "to!": "Final value.",
+        "from": "Start value.",
+        "source": "Where the number comes from.",
+        "dur": "Length.",
+        "at": "Point in the pin."
+      }
+    },
+    "marquee": {
+      "doc": "A looping strip; speed follows scroll velocity.",
+      "attrs": {
+        "speed": "Loop speed.",
+        "reverse": "Run the other way."
+      }
+    },
+    "light": {
+      "doc": "A line that lights up word by word.",
+      "attrs": {
+        "as": "Tag to emit, default p."
+      }
+    },
+    "haze": {
+      "doc": "Volumetric haze layer.",
+      "attrs": {
+        "color": "Haze colour, #hex."
+      }
+    },
+    "fog": {
+      "doc": "Fog layer.",
+      "attrs": {
+        "color": "Haze colour, #hex."
+      }
+    },
+    "lightrays": {
+      "doc": "God-rays layer.",
+      "attrs": {
+        "source": "Where the light comes from, \"x y\" in 0 to 1.",
+        "color": "Ray colour, #hex.",
+        "intensity": "Brightness, 0 to 2.",
+        "light": "clip: the rays take their colour and brightness from the clip they sit on."
+      }
+    },
+    "grain": {
+      "doc": "Film grain layer.",
+      "attrs": {
+        "amount": "Grain strength, 0 to 1."
+      }
+    },
+    "bloom": {
+      "doc": "Bloom layer.",
+      "attrs": {}
+    },
+    "vignette": {
+      "doc": "Dark edges layer.",
+      "attrs": {
+        "amount": "Darkness at the edges, 0 to 1.",
+        "soft": "Edge softness, 0 to 1.",
+        "warm": "Warm tint, 0 to 1."
+      }
+    },
+    "shader": {
+      "doc": "Custom fragment shader with uProgress, uTime, uMouse.",
+      "attrs": {
+        "src!": ".glsl or .frag file."
+      }
+    },
+    "dust": {
+      "doc": "Particles that drift and follow page scroll (three.js).",
+      "attrs": {
+        "color": "Particle colour.",
+        "count": "Particle count.",
+        "focus": "Focal distance: particles away from it blur into bokeh.",
+        "light": "clip: the dust takes its colour and brightness from the clip on screen."
+      }
+    },
+    "bars": {
+      "doc": "Flat bars that rise on scroll, with counters.",
+      "attrs": {
+        "id": "Section id.",
+        "max!": "Value of a full-height bar.",
+        "unit": "Unit shown after numbers.",
+        "kicker": "Small label above.",
+        "title": "Heading.",
+        "label": "Screen-reader description.",
+        "length": "Scroll length."
+      }
+    },
+    "bar": {
+      "doc": "One bar. Inside bars.",
+      "attrs": {
+        "value!": "The real number.",
+        "now": "Highlight this bar."
+      }
+    },
+    "facts": {
+      "doc": "A row of facts under a chart.",
+      "attrs": {}
+    },
+    "fact": {
+      "doc": "One fact.",
+      "attrs": {
+        "value!": "The number or figure."
+      }
+    },
+    "line": {
+      "doc": "A line chart that draws on scroll.",
+      "attrs": {
+        "id": "Section id.",
+        "max!": "Value at the top.",
+        "unit": "Unit.",
+        "label": "Screen-reader description.",
+        "length": "Scroll length."
+      }
+    },
+    "point": {
+      "doc": "One point. Inside line.",
+      "attrs": {
+        "value!": "The real number."
+      }
+    },
+    "compare": {
+      "doc": "Two values side by side.",
+      "attrs": {
+        "id": "Section id.",
+        "max!": "Value of a full-height side.",
+        "unit": "Unit.",
+        "label": "Screen-reader description.",
+        "length": "Scroll length."
+      }
+    },
+    "side": {
+      "doc": "One side. Inside compare.",
+      "attrs": {
+        "value!": "The real number."
+      }
+    },
+    "nav": {
+      "doc": "Top navigation. Give brand, or a <logo> child.",
+      "attrs": {
+        "brand": "Brand name.",
+        "mark": "Accent part of the brand.",
+        "href": "Logo link, default #top.",
+        "label": "Logo aria-label."
+      }
+    },
+    "logo": {
+      "doc": "Custom logo markup inside nav.",
+      "attrs": {}
+    },
+    "menu": {
+      "doc": "Mobile menu.",
+      "attrs": {
+        "id": "Menu id.",
+        "label": "Button label."
+      }
+    },
+    "end": {
+      "doc": "The closing section.",
+      "attrs": {
+        "id": "Section id."
+      }
+    },
+    "cta": {
+      "doc": "Call to action link. WhatsApp is the contact.",
+      "attrs": {
+        "href": "Link.",
+        "whatsapp": "Phone number with country code."
+      }
+    },
+    "fine": {
+      "doc": "Small print.",
+      "attrs": {}
+    },
+    "footer": {
+      "doc": "Page footer.",
+      "attrs": {}
+    },
+    "loader": {
+      "doc": "Shown until the first frame is ready.",
+      "attrs": {}
+    },
+    "intro": {
+      "doc": "The choreographed opening.",
+      "attrs": {}
+    },
+    "cursor": {
+      "doc": "Custom cursor.",
+      "attrs": {}
+    },
+    "magnetic": {
+      "doc": "Children pull toward the pointer.",
+      "attrs": {
+        "strength": "Pull strength."
+      }
+    },
+    "hover": {
+      "doc": "Hover effect on children.",
+      "attrs": {
+        "scale": "Scale on hover."
+      }
+    },
+    "form": {
+      "doc": "Contact form that opens WhatsApp with the fields as the message. Without whatsapp it stays a plain HTML form.",
+      "attrs": {
+        "whatsapp!": "Phone number with country code.",
+        "submit": "Button text, default \"Send on WhatsApp\"."
+      }
+    },
+    "field": {
+      "doc": "A labelled input inside form.",
+      "attrs": {
+        "name!": "Field name.",
+        "label": "Label text, defaults to the name.",
+        "type": "text, email, tel or textarea.",
+        "required": "Must be filled in.",
+        "placeholder": "Hint text.",
+        "value": "Starting value.",
+        "rows": "Rows for a textarea.",
+        "id": "Input id."
+      }
+    }
+  }
+}

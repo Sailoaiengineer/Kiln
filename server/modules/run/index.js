@@ -12,6 +12,7 @@ import { createSandbox, blockedAncestor, missingImages } from './sandbox.js';
 import { initPreview } from './preview.js';
 import { initFormat } from './format.js';
 import { initTerminal } from './terminal.js';
+import { compileReel } from './reel/index.js';
 
 const MAX_RUNS_PER_USER = 2;
 const MAX_RUNS_PER_PROJECT = 6;
@@ -40,16 +41,21 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
   requireRole(ctx.db, projectId, user.id, 'Editor');
   const files = await ctx.services.sync.getProjectFiles(projectId);
   if (!files.has(entry)) throw new HttpError(400, `No such file: ${entry}`);
-  const language = detectLanguage(entry, files);
+  const reel = isReel(entry);
+  const language = reel ? REEL.id : detectLanguage(entry, files);
   if (!language) throw new HttpError(400, `${entry} is not a file in a language Kiln can run`);
-  const toolchain = (await languages(ctx, sandbox)).find((l) => l.id === language);
-  if (!toolchain?.available) throw new HttpError(400, `${toolchain?.name ?? language} is not installed on this computer (or not on PATH). Install it, restart Kiln, and run again.`);
+  if (!reel) {
+    const toolchain = (await toolchains(ctx, sandbox)).find((l) => l.id === language);
+    if (!toolchain?.available) throw new HttpError(400, `${toolchain?.name ?? language} is not installed on this computer (or not on PATH). Install it, restart Kiln, and run again.`);
+  }
   if ([...runs.values()].filter((r) => r.userId === user.id).length >= MAX_RUNS_PER_USER) {
     throw new HttpError(429, `You already have ${MAX_RUNS_PER_USER} runs going. Wait for one to finish or stop it.`);
   }
   if ([...runs.values()].filter((r) => r.projectId === projectId).length >= MAX_RUNS_PER_PROJECT) {
     throw new HttpError(429, `This project already has ${MAX_RUNS_PER_PROJECT} runs going. Wait for one to finish.`);
   }
+
+  if (reel) return runReel(ctx, { user, projectId, entry, files, listener });
 
   // From the limit checks to runs.set nothing awaits, so concurrent starts cannot both pass.
   const runId = newId('r_');
@@ -80,6 +86,24 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
   return { runId, language, handle };
 }
 
+// A Reel page compiles synchronously, so the run is over before the reply: warnings go to Output and Problems, and exit 0 or 1.
+function runReel(ctx, { user, projectId, entry, files, listener }) {
+  const runId = newId('r_');
+  const started = Date.now();
+  ctx.hub.publish(`project:${projectId}`, { t: 'run.started', projectId, userId: user.id, runId, entry });
+  const { error, warnings } = compileReel(files, entry);
+  const found = [...warnings.map((w) => ({ ...w, severity: 'warning' })), ...(error ? [{ ...error, severity: 'error' }] : [])];
+  const diagnostics = found.map((d) => ({
+    file: entry, line: d.line ?? 1, column: 1, severity: d.severity,
+    message: d.fix ? `${d.message} (${d.fix})` : d.message,
+  }));
+  for (const d of diagnostics) listener.output(runId, d.severity === 'error' ? 'stderr' : 'stdout', `${d.file}:${d.line}: ${d.severity}: ${d.message}\n`);
+  const code = error ? 1 : 0;
+  listener.exit(runId, { code, signal: null, timedOut: false, durationMs: Date.now() - started, diagnostics });
+  ctx.hub.publish(`project:${projectId}`, { t: 'run.finished', projectId, userId: user.id, runId, entry, code, signal: null, timedOut: false });
+  return { runId, language: REEL.id };
+}
+
 // Docker: a shell in the image of the project's first runnable language (bash when there is none), one container per terminal.
 async function startShell(ctx, sandbox, { user, projectId, cols, rows, listener }) {
   requireRole(ctx.db, projectId, user.id, 'Editor');
@@ -99,6 +123,10 @@ async function startShell(ctx, sandbox, { user, projectId, cols, rows, listener 
   return handle;
 }
 
+// Reel pages compile in this process (server/modules/run/reel): no toolchain, image or sandbox, so the row is not in LANGUAGES.
+const REEL = { id: 'reel', name: 'Reel', extensions: ['.reel'], available: true, version: 'built in' };
+const isReel = (path) => /\.reel$/i.test(path);
+
 const SANDBOX_UID = 65534;
 let sandboxReadable; // process driver as root: language id -> whether the sandbox user can run its probe (cached)
 
@@ -117,7 +145,7 @@ export function toolchainsFromImages(present, daemonError) {
   });
 }
 
-async function languages(ctx, sandbox) {
+async function toolchains(ctx, sandbox) {
   if (ctx.config.sandbox === 'docker') {
     const { daemonError, present } = await sandbox.imageStatus();
     return toolchainsFromImages(present, daemonError);
@@ -127,6 +155,10 @@ async function languages(ctx, sandbox) {
   sandboxReadable ??= Promise.all(LANGUAGES.map(async (l) => [l.id, await probeAsSandboxUser(l.probe)])).then((e) => new Map(e));
   const readable = await sandboxReadable;
   return list.map((l) => (l.available && !readable.get(l.id) ? { ...l, available: false, version: 'toolchain not readable by sandbox user' } : l));
+}
+
+async function languages(ctx, sandbox) {
+  return [...await toolchains(ctx, sandbox), REEL];
 }
 
 function hostEnv(ctx) {

@@ -414,17 +414,19 @@ function ensureRunPanel() {
     getActivePath: () => S.active,
     onOpenLocation: openLocation,
     onDiagnostics: (diags) => ed?.setDiagnostics(diags),
-    onPreview: () => openPreview(),
+    onPreview: (page) => openPreview(page),
     me: () => ME(),
   });
   return runPanel;
 }
 let preview = null;
-function openPreview() {
+// page: a project path to show (a .reel page after a successful run); default is the current path.
+function openPreview(page) {
   if (!P) return;
   S.pane = 'preview';
   const run = ensureRunPanel();
   if (!preview) preview = mountPreview($('#m-prev'), { projectId: P.id, doc: P.proj.doc, onOpenLocation: openLocation, consoleHost: run.debugHost });
+  if (page) preview.setPath(page);
   run.show('debug'); // the preview's console lives in the Debug Console tab
   if (S.model === 'off') setModel('split'); else showPane();
   if (location.hash !== '#code') location.hash = 'code';

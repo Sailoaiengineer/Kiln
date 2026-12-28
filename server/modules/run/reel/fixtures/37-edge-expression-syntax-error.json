@@ -1,0 +1,14 @@
+{
+ "name": "edge expression syntax error",
+ "files": {
+  "d.json": "{\"x\": 1, \"y\": \"b\", \"2\": \"two\", \"1\": \"one\", \"__proto__\": 5, \"list\": [1, 2.5, \"s\"], \"nested\": {\"deep\": [true, null]}}",
+  "index.reel": "<reel title=\"t\"><data src=\"d.json\" as=\"o\" /><let name=\"a\" value=\"{[1, 'x', null, [2, 3]]}\" /><let name=\"s\" value=\"hé llo\" /><let name=\"n\" value=\"{2.5}\" /><p>{1 +}</p></reel>"
+ },
+ "expect": {
+  "error": {
+   "message": "{1 +}: Unexpected token ')'",
+   "line": null,
+   "tag": null
+  }
+ }
+}

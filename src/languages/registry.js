@@ -11,6 +11,7 @@ import groovy from './grammars/groovy.js';
 import prolog from './grammars/prolog.js';
 import toml from './grammars/toml.js';
 import makefile from './grammars/makefile.js';
+import reel from './grammars/reel.js';
 
 // Icon and colour class per family (the `fi` classes in style.css). A family groups languages that share a look.
 const FAMILY = {
@@ -121,12 +122,13 @@ const ROWS = [
   { id: 'toml', name: 'TOML', family: 'cfg', extensions: ['.toml'], filenames: ['Cargo.lock', 'Pipfile'] },
   // CMake has no grammar of its own; the makefile one is the closest fit.
   { id: 'makefile', name: 'Makefile / CMake', family: 'build', extensions: ['.mk', '.mak', '.cmake'], filenames: ['Makefile', 'makefile', 'GNUmakefile', 'CMakeLists.txt'] },
+  { id: 'reel', name: 'Reel', family: 'html', extensions: ['.reel'] },
 ];
 
 const withIcon = (r) => ({ ...r, filenames: r.filenames ?? [], icon: FAMILY[r.family][0], color: FAMILY[r.family][1] });
 export const LANGUAGES = ROWS.map(withIcon);
 export const PLAIN = { id: 'plaintext', name: 'Plain Text', family: 'code', extensions: [], filenames: [], icon: 'file', color: '' };
-export const GRAMMARS = [haskell, zig, nim, ocaml, erlang, fortran, crystal, groovy, prolog, toml, makefile];
+export const GRAMMARS = [haskell, zig, nim, ocaml, erlang, fortran, crystal, groovy, prolog, toml, makefile, reel];
 
 const BY_FILE = new Map();
 const BY_EXT = new Map();

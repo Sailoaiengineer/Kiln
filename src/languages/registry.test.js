@@ -77,6 +77,8 @@ test('languageForPath: common names and extensions', () => {
   assert.equal(id('deploy/Makefile'), 'makefile');
   assert.equal(id('Jenkinsfile'), 'groovy');
   assert.equal(id('a.hs'), 'haskell');
+  assert.equal(id('site/index.reel'), 'reel');
+  assert.equal(id('Home.REEL'), 'reel');
   assert.equal(id('b.zig'), 'zig');
   assert.equal(id('c.ex'), 'elixir');
   assert.equal(id('d.jl'), 'julia');

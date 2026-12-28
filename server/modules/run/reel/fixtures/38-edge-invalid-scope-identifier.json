@@ -1,0 +1,14 @@
+{
+ "name": "edge invalid scope identifier",
+ "files": {
+  "d.json": "{\"x\": 1, \"y\": \"b\", \"2\": \"two\", \"1\": \"one\", \"__proto__\": 5, \"list\": [1, 2.5, \"s\"], \"nested\": {\"deep\": [true, null]}}",
+  "index.reel": "<reel title=\"t\"><data src=\"d.json\" as=\"o\" /><let name=\"a\" value=\"{[1, 'x', null, [2, 3]]}\" /><let name=\"s\" value=\"hé llo\" /><let name=\"n\" value=\"{2.5}\" /><let name=\"my-var\" value=\"1\" /><p>{n}</p></reel>"
+ },
+ "expect": {
+  "error": {
+   "message": "{n}: Arg string terminates parameters early",
+   "line": null,
+   "tag": null
+  }
+ }
+}

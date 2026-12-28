@@ -1,0 +1,14 @@
+{
+ "name": "edge if else chain",
+ "files": {
+  "d.json": "{\"x\": 1, \"y\": \"b\", \"2\": \"two\", \"1\": \"one\", \"__proto__\": 5, \"list\": [1, 2.5, \"s\"], \"nested\": {\"deep\": [true, null]}}",
+  "index.reel": "<reel title=\"t\"><data src=\"d.json\" as=\"o\" /><let name=\"a\" value=\"{[1, 'x', null, [2, 3]]}\" /><let name=\"s\" value=\"hé llo\" /><let name=\"n\" value=\"{2.5}\" /><if test=\"n > 3\"><p>a</p></if><else><p>b</p></else><p>c</p><else><p>d</p></else></reel>"
+ },
+ "expect": {
+  "error": {
+   "message": "<else>: must come right after an <if>",
+   "line": 1,
+   "tag": "else"
+  }
+ }
+}

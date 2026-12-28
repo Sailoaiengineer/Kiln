@@ -231,8 +231,10 @@ The entry file is the file the user runs (Run button). Each language's image is 
 | PowerShell | `mcr.microsoft.com/powershell:lts-7.4-debian-12` | `.ps1`, run with `pwsh -File` |
 | Racket | `racket/racket:8.14-full` | `.rkt`, run with `racket` |
 | Prolog | `swipl:10.0.0` | `.prolog`; ends with `:- initialization(main, main).` so it exits after `main/0` |
+| Reel | none: built into the server | `.reel`, compiled in the server process by the Reel compiler (`server/modules/run/reel`). No toolchain, image or sandbox. Run opens the page in the preview after a compile with no errors (warnings still open it). The runtime the page loads is `server/modules/run/reel/runtime`, rebuilt by `build-runtime.js` from a Reel checkout |
 
-The Problems tab only gets parsed diagnostics for Python, JavaScript, TypeScript, Rust, C, C++, Go, Java, Ruby, PHP and Bash.
+The Problems tab only gets parsed diagnostics for Python, JavaScript, TypeScript, Rust, C, C++, Go, Java, Ruby, PHP, Bash and Reel (the compiler's errors and warnings, with their line).
+Compressed `.glb` models (Draco) do not load in Reel pages: a text project cannot hold the decoder files.
 The other languages show their compiler and runtime output as it is.
 
 ## Limits

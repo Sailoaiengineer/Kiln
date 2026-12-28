@@ -8,6 +8,7 @@ import { filesMap } from './sync/files.js';
 import { bindEditor } from './sync/monaco-binding.js';
 import { toMonacoMarkers } from './run/diagnostics.js';
 import { languageForPath, registerLanguages } from './languages/registry.js';
+import { registerReelAssist } from './languages/reel-assist.js';
 import { registerFormatters } from './run/format.js';
 import { BASE_CPS, typeStep, minimalEdit, liveRegion } from './ai/typing.js';
 
@@ -75,6 +76,7 @@ monaco.editor.defineTheme('kiln-dark', {
 });
 
 registerLanguages(monaco);
+registerReelAssist(monaco);
 export const langOf = (p) => languageForPath(p).id;
 
 let lastDiags = []; // the last run's problems, so a file opened later is marked too

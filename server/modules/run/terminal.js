@@ -119,7 +119,8 @@ export function initTerminal(ctx, runner) {
     async run(term, [file, ...args]) {
       if (!file) throw new Error('usage: run <file> [args...]');
       if (term.run) throw new Error('a program is already running; press Ctrl+C to stop it');
-      term.run = await runner.start({ user: term.user, client: term.client, projectId: term.projectId, entry: normalize(file), args, listener: programListener(term) });
+      const run = await runner.start({ user: term.user, client: term.client, projectId: term.projectId, entry: normalize(file), args, listener: programListener(term) });
+      if (run.handle) term.run = run; // a Reel page is over before start returns, and its exit has already cleared term.run
     },
   };
 
