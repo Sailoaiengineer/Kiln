@@ -192,7 +192,8 @@ export function initPreview(ctx) {
     if (rel.split(/[\\/]/).includes('..')) return reply(res, 400, HTML, inject(page('Bad path', '<h1>Bad path</h1><p>Paths may not contain ".." segments.</p>'), params.capId));
     // The raw path, not params.path: an object name with a slash is %2F and must stay one segment.
     const raw = new URL(req.url, 'http://x').pathname.slice(`/preview/${params.capId}/`.length);
-    if (raw.startsWith('modeler/')) return modelerAsset(res, cap, raw);
+    const model = /(?:^|\/)(modeler\/[^/]+\/[^/]+)$/.exec(raw); // relative to the page, which may be in a folder
+    if (model) return modelerAsset(res, cap, model[1]);
     if (rel === '__model' || rel === '__model/') return reply(res, 200, HTML, inject(MODEL_PAGE, params.capId));
     if (RUNTIME_PATH.test(rel)) {
       try {

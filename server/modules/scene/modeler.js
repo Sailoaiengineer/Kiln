@@ -23,7 +23,7 @@ export const modelerImportsIn = (html) => [...String(html).matchAll(/\s(?:data-)
 
 // Finds the project and asset an import means, for the user. Throws HttpError with a message that names the choices.
 // Projects: the user's memberships now, by name (case-insensitive); the current project wins when it matches.
-// Objects: the project's library by exact name, or the only one for "_".
+// Objects: the project's library by exact name (.glb may be left out), or the only one for "_".
 export function resolveModeler(db, { userId, currentProjectId, project, object }) {
   const want = norm(project).toLowerCase();
   const mine = db.prepare('SELECT p.id, p.name FROM projects p JOIN members m ON m.project_id = p.id WHERE m.user_id = ?').all(userId)
@@ -40,7 +40,8 @@ export function resolveModeler(db, { userId, currentProjectId, project, object }
     if (assets.length === 1) return { projectId: hit.id, asset: assets[0] };
     throw new HttpError(404, `"${hit.name}" has ${assets.length} saved models (${names}); name one in the import: import from modeler (${hit.name}) (name)`);
   }
-  const found = assets.filter((a) => norm(a.name) === norm(object));
+  const exact = assets.filter((a) => norm(a.name) === norm(object));
+  const found = exact.length ? exact : assets.filter((a) => norm(a.name) === `${norm(object)}.glb`); // an uploaded file keeps its .glb
   if (found.length === 1) return { projectId: hit.id, asset: found[0] };
   if (found.length > 1) throw new HttpError(409, `"${hit.name}" has ${found.length} saved models named "${object}"; rename one in the asset library`);
   throw new HttpError(404, `"${hit.name}" has no saved model named "${object}" (saved: ${names})`);

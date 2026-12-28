@@ -57,6 +57,8 @@ test('a modeler import is served as a GLB with CORS, to a member of the page pro
   assert.equal(r.headers.get('content-type'), 'model/gltf-binary');
   assert.equal(r.headers.get('access-control-allow-origin'), '*');
   assert.deepEqual(Buffer.from(await r.arrayBuffer()), GLB);
+  const nested = await fetch(`${s.app.base}${url}site/pages/modeler/Lamps/lamp`); // from a page in a folder
+  assert.equal(nested.status, 200);
   const own = await fetch(`${s.app.base}${url}modeler/Lamps/_`);
   assert.equal(own.status, 200, 'the current project wins, and _ is its only model');
 });

@@ -96,3 +96,12 @@ test('removing a membership takes the project out of the choices at once', async
     assert.equal(resolveModeler(w.t.ctx.db, { userId: w.me.user.id, currentProjectId: w.desk, project: 'chair', object: 'oak' }).projectId, w.current);
   } finally { await w.t.close(); }
 });
+
+test('an uploaded file is found without its .glb, and an exact name wins over it', () => {
+  const rows = [{ id: 'a1', name: 'chair.glb' }];
+  const db = { prepare: (sql) => ({ all: () => (sql.includes('FROM projects') ? [{ id: 'p1', name: 'shop' }] : rows) }) };
+  const find = () => resolveModeler(db, { userId: 'u', currentProjectId: 'p1', project: 'shop', object: 'chair' }).asset.id;
+  assert.equal(find(), 'a1');
+  rows.push({ id: 'a2', name: 'chair' });
+  assert.equal(find(), 'a2');
+});
