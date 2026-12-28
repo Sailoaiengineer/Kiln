@@ -84,7 +84,7 @@ node tools/diff.mjs ../../reel --edge --fuzz 2000 --expr 1500 --data 300 --seed 
 - Some hostile pages still take 0.5 to 0.7 seconds inside Kiln before they are refused. They run in a worker, so the server keeps answering.
 - Kiln was never load-tested for 100,000 people. See [docs/LOAD-TEST.md](docs/LOAD-TEST.md) for what was measured.
 - Kiln project names can hold only letters, digits, dot, dash and underscore, so it is `chair-shop`, not `Chair Shop`.
-- An endless loop in a `.model.js` file freezes the tab. Reloading recovers it.
+- A `.model.js` file's code runs in a Web Worker and is stopped after 10 seconds (an endless loop shows as a Problem). It has no `document` or `window` there, so it cannot draw on a page canvas or load image textures; use geometry, materials and `DataTexture`. The worker was checked in node only, not in a real browser.
 - Google Fonts are blocked in the live preview by its security policy, so pages show a fallback font there. They load on the published page.
 - Glass, ice and gem are the least convincing materials.
 - Each `<scene>` uses one of the browser's limited WebGL slots. Keep a page to a few.

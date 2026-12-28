@@ -4,8 +4,9 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Worker as NodeWorker } from 'node:worker_threads';
 import { boot, makeUser, makeProject, addMember, wsClient } from '../../test/helpers.js';
-import { modelKind, modelName, specsFromOutput, reelModelSource, KILN3D_SOURCE, MODEL_PAGE } from './models.js';
+import { modelKind, modelName, specsFromOutput, reelModelSource, KILN3D_SOURCE, MODEL_PAGE, MODEL_SECONDS, modelWorker, buildInWorker } from './models.js';
 
 test('model files are recognised by their double extension, whatever the case', () => {
   assert.equal(modelKind('chair.model.js'), 'js');
@@ -38,6 +39,87 @@ test('the viewer page is inline and imports only the shared engine and three thr
   assert.doesNotMatch(MODEL_PAGE, /<script[^>]+src=/, 'no fetched scripts: the model code arrives by message');
   assert.match(MODEL_PAGE, /e\.source !== parent/, 'only the parent window may send a build');
   assert.match(MODEL_PAGE, /MAX_BYTES = 20971520/);
+  assert.match(MODEL_PAGE, new RegExp(`buildInWorker\\(workerUrl, d\\.code, import\\.meta\\.resolve\\('three'\\), ${MODEL_SECONDS}\\)`), 'the model code runs only in the worker');
+  const dir = mkdtempSync(join(tmpdir(), 'model-page-'));
+  writeFileSync(join(dir, 'page.mjs'), /<script type="module">([\s\S]*?)<\/script>/.exec(MODEL_PAGE)[1]);
+  execFileSync(process.execPath, ['--check', join(dir, 'page.mjs')]); // the embedded functions are valid where they land
+});
+
+// The worker in node: the exact modelWorker source, with node's worker thread standing in for a Web Worker. Node cannot
+// import blob: URLs, so a blob becomes a data: URL with the same text (lines stay the same).
+const THREE_URL = new URL('./reel/runtime/three.js', import.meta.url).href; // the three the preview serves
+const WORKER_URL = 'data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+globalThis.self = globalThis;
+globalThis.postMessage = (m) => parentPort.postMessage(m);
+globalThis.Blob = class { constructor(parts) { this.text = parts.join(''); } };
+URL.createObjectURL = (b) => 'data:text/javascript;base64,' + Buffer.from(b.text).toString('base64');
+URL.revokeObjectURL = () => {};
+(${modelWorker})();
+parentPort.on('message', (data) => self.onmessage({ data }));
+`);
+class FakeWebWorker {
+  constructor(url) {
+    this.w = new NodeWorker(new URL(url));
+    this.w.on('message', (data) => this.onmessage?.({ data }));
+    this.w.on('error', (err) => this.onerror?.({ message: err.message }));
+  }
+  postMessage(m) { this.w.postMessage(m); }
+  terminate() { this.w.terminate(); }
+}
+const build = async (code, seconds = MODEL_SECONDS) => {
+  globalThis.Worker = FakeWebWorker;
+  try { return await buildInWorker(WORKER_URL, code, THREE_URL, seconds); } finally { delete globalThis.Worker; }
+};
+
+test('a normal model builds in the worker and comes back as the same object', async () => {
+  const out = await build(`import * as THREE from 'three';
+export default function () {
+  const group = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.8, 48, 32), new THREE.MeshStandardMaterial({ color: '#F97316', roughness: 0.4 }));
+  body.position.y = 0.8;
+  body.rotation.set(0.1, 0.2, 0.3);
+  group.scale.setScalar(2);
+  group.add(body);
+  return group;
+}`);
+  const THREE = await import(THREE_URL);
+  const group = await new THREE.ObjectLoader().parseAsync(out.json); // what the viewer page does with the answer
+  const body = group.children[0];
+  assert.equal(group.type, 'Group');
+  assert.equal(body.geometry.type, 'SphereGeometry');
+  assert.equal(body.geometry.parameters.widthSegments, 48);
+  assert.equal(body.material.color.getHexString(), 'f97316');
+  assert.equal(body.material.roughness, 0.4);
+  assert.ok(Math.abs(body.position.y - 0.8) < 1e-9 && Math.abs(body.rotation.z - 0.3) < 1e-9 && Math.abs(group.scale.x - 2) < 1e-9, 'where it was put');
+  assert.deepEqual(await build('export default () => [{ node: "mesh", shape: "box" }]'), { specs: [{ node: 'mesh', shape: 'box' }] });
+});
+
+test("the model's console lines reach the page's console, capped", async (t) => {
+  const seen = [];
+  t.mock.method(console, 'log', (...a) => seen.push(a));
+  await build('console.log("hi", { a: 1 });\nexport default () => { for (let i = 0; i < 2000; i++) console.log(i); return [{ node: "group" }]; }');
+  assert.deepEqual(seen[0], ['hi', '{"a":1}']);
+  assert.equal(seen.length, 500);
+});
+
+test('an endless loop is stopped after the time limit and reported; the next model still builds', async () => {
+  for (const code of ['export default function () { while (true) {} }', 'while (true) {}\nexport default () => null', 'export default () => new Promise(() => {})']) {
+    const started = Date.now();
+    await assert.rejects(build(code, 1), { message: 'The model took longer than 1 seconds to build and was stopped' });
+    assert.ok(Date.now() - started < 5000, 'stopped at the limit, not later');
+  }
+  assert.deepEqual(await build('export default () => ({ node: "group" })'), { specs: [{ node: 'group' }] });
+});
+
+test('a model error comes back with the line of the file', async () => {
+  await assert.rejects(build("import * as THREE from 'three';\nexport default function () {\n  throw new Error('no legs');\n}"), (err) => {
+    assert.equal(err.message, 'no legs');
+    assert.equal(err.line, 3);
+    return true;
+  });
+  await assert.rejects(build('export const x = 1;'), { message: 'The model must export a default function' });
+  await assert.rejects(build('export default () => 42'), { message: /must return a THREE\.Object3D or an array of node specs/ });
 });
 
 test('kiln3d prints the node specs Reel expects, on one marked line', { skip: !hasPython() }, () => {
