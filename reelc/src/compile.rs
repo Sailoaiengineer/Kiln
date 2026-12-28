@@ -82,7 +82,7 @@ pub fn attr_has(a: &Attrs, k: &str) -> bool {
 pub struct Compiler<'e> {
     pub env: &'e dyn Env,
     pub root: String,
-    /// char indexes of the newlines of the main source (for error lines)
+    /// UTF-16 indexes of the newlines of the main source (for error lines)
     pub nl: Vec<usize>,
     pub docs: Vec<Doc>,
     pub components: BTreeMap<String, Comp>,
@@ -663,7 +663,8 @@ pub fn text_of_el(c: &Compiler, el: (usize, usize)) -> String {
 }
 
 pub fn run(src: &str, root: &str, env: &dyn Env) -> Result<Output, Diag> {
-    let nl: Vec<usize> = src.chars().enumerate().filter(|(_, c)| *c == '\n').map(|(i, _)| i).collect();
+    // UTF-16 units, as lineAt counts them: Doc::start is a UTF-16 index too
+    let nl: Vec<usize> = src.chars().scan(0usize, |u, c| { let at = *u; *u += c.len_utf16(); Some((at, c)) }).filter(|(_, c)| *c == '\n').map(|(i, _)| i).collect();
     let mut c = Compiler {
         env,
         root: normalize(root).unwrap_or_default(),

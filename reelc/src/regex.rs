@@ -1,8 +1,9 @@
-//! A small backtracking regex VM with JS (non-unicode-sets) semantics for the handful of
-//! node-html-parser patterns Reel depends on. Explicit stack (no recursion) and a step budget,
-//! so hostile input becomes an error instead of a hang or a stack overflow.
+//! A small backtracking regex VM with JS (non-unicode-sets) semantics. html.rs keeps it for the one tag
+//! shape its scanner cannot decide, so the VM is rarely run. Explicit stack (no recursion) and a step
+//! budget, so hostile input becomes an error instead of a hang or a stack overflow. Positions are byte
+//! offsets into a UTF-8 str; a Char or Set instruction decodes the char at its position.
 
-/// Buffers for Regex::exec_with, kept between calls.
+/// Buffers for Regex::match_at, kept between calls.
 #[derive(Default)]
 pub struct Scratch {
     caps: Vec<Option<usize>>,
@@ -69,24 +70,8 @@ enum Inst {
 pub struct Regex {
     prog: Vec<Inst>,
     sets: Vec<Set>,
-    pub ngroups: usize,
-    /// the character every match must start with, when there is one (a scan prefilter)
-    first: Option<char>,
-}
-
-/// The literal every match of `n` starts with, if it has one.
-fn first_char(n: &Node) -> Option<char> {
-    match n {
-        Node::Char(c) => Some(*c),
-        Node::Seq(v) => v.first().and_then(first_char),
-        Node::Alt(v) => {
-            let f = first_char(v.first()?)?;
-            v.iter().all(|a| first_char(a) == Some(f)).then_some(f)
-        }
-        Node::Group(inner, _) => first_char(inner),
-        Node::Rep(inner, min, _, _) if *min >= 1 => first_char(inner),
-        _ => None,
-    }
+    /// number of capture groups, group 0 (the whole match) included
+    ngroups: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -161,6 +146,11 @@ fn emit_node(n: &Node, prog: &mut Vec<Inst>, sets: &mut Vec<Set>) {
     }
 }
 
+/// The char at byte position `pos`, if there is one.
+fn char_at(input: &str, pos: usize) -> Option<char> {
+    input.get(pos..)?.chars().next()
+}
+
 impl Regex {
     /// `root` is the whole pattern; capture group 0 is added around it.
     pub fn new(root: Node, ngroups: usize) -> Regex {
@@ -170,99 +160,109 @@ impl Regex {
         emit_node(&root, &mut prog, &mut sets);
         prog.push(Inst::Save(1));
         prog.push(Inst::Match);
-        Regex { prog, sets, ngroups: ngroups + 1, first: first_char(&root) }
+        Regex { prog, sets, ngroups: ngroups + 1 }
     }
 
-    /// First match at or after `from` (like RegExp.prototype.exec with the g flag). Returns the capture
-    /// slots as (start, end) char indexes; group 0 is the whole match.
-    pub fn exec_at(&self, input: &[char], from: usize, budget: &mut u64) -> Result<Option<Vec<Option<(usize, usize)>>>, RegexError> {
-        self.exec_with(input, from, budget, &mut Scratch::default())
-    }
-
-    /// exec_at with buffers the caller reuses across calls.
-    pub fn exec_with(&self, input: &[char], from: usize, budget: &mut u64, scratch: &mut Scratch) -> Result<Option<Vec<Option<(usize, usize)>>>, RegexError> {
-        for s in from..=input.len() {
-            if let Some(f) = self.first {
-                if s >= input.len() || input[s] != f {
-                    continue;
-                }
-            }
-            if let Some(m) = self.run_from(input, s, budget, scratch)? {
-                return Ok(Some(m));
-            }
-        }
-        Ok(None)
-    }
-
-    /// A match that starts exactly at `s` (None when there is none there).
-    pub fn match_at(&self, input: &[char], s: usize, budget: &mut u64, scratch: &mut Scratch) -> Result<Option<Vec<Option<(usize, usize)>>>, RegexError> {
-        self.run_from(input, s, budget, scratch)
-    }
-
-    fn run_from(&self, input: &[char], s: usize, budget: &mut u64, scratch: &mut Scratch) -> Result<Option<Vec<Option<(usize, usize)>>>, RegexError> {
+    /// A match that starts exactly at byte `s`: the capture slots as (start, end) byte positions, group 0
+    /// being the whole match; None when there is no match there.
+    pub fn match_at(&self, input: &str, s: usize, budget: &mut u64, scratch: &mut Scratch) -> Result<Option<Vec<Option<(usize, usize)>>>, RegexError> {
         let nslots = self.ngroups * 2;
         scratch.caps.clear();
         scratch.caps.resize(nslots, None);
         let caps = &mut scratch.caps;
         let stack = &mut scratch.stack;
         // a frame is (pc, pos, is_restore, slot, old)
-        {
-            caps.iter_mut().for_each(|c| *c = None);
-            stack.clear();
-            stack.push((0, s, false, 0, None));
-            while let Some((pc0, pos0, restore, slot, old)) = stack.pop() {
-                if restore {
-                    caps[slot] = old;
-                    continue;
+        caps.iter_mut().for_each(|c| *c = None);
+        stack.clear();
+        stack.push((0, s, false, 0, None));
+        while let Some((pc0, pos0, restore, slot, old)) = stack.pop() {
+            if restore {
+                caps[slot] = old;
+                continue;
+            }
+            let (mut pc, mut pos) = (pc0, pos0);
+            loop {
+                if *budget == 0 {
+                    return Err(RegexError::Budget);
                 }
-                let (mut pc, mut pos) = (pc0, pos0);
-                loop {
-                    if *budget == 0 {
-                        return Err(RegexError::Budget);
-                    }
-                    *budget -= 1;
-                    let ok = match &self.prog[pc] {
-                        Inst::Char(c) => {
-                            if pos < input.len() && input[pos] == *c { pos += 1; pc += 1; true } else { false }
-                        }
-                        Inst::Set(i) => {
-                            if pos < input.len() && self.sets[*i].matches(input[pos]) { pos += 1; pc += 1; true } else { false }
-                        }
-                        Inst::Split(a, b) => {
-                            stack.push((*b, pos, false, 0, None));
-                            pc = *a;
-                            true
-                        }
-                        Inst::Jmp(a) => {
-                            pc = *a;
-                            true
-                        }
-                        Inst::Save(slot) => {
-                            stack.push((0, 0, true, *slot, caps[*slot]));
-                            caps[*slot] = Some(pos);
+                *budget -= 1;
+                let ok = match &self.prog[pc] {
+                    Inst::Char(c) => match char_at(input, pos) {
+                        Some(x) if x == *c => {
+                            pos += x.len_utf8();
                             pc += 1;
                             true
                         }
-                        Inst::Start => { if pos == 0 { pc += 1; true } else { false } }
-                        Inst::End => { if pos == input.len() { pc += 1; true } else { false } }
-                        Inst::Match => {
-                            let out = (0..self.ngroups)
-                                .map(|g| match (caps[g * 2], caps[g * 2 + 1]) {
-                                    (Some(a), Some(b)) => Some((a, b)),
-                                    _ => None,
-                                })
-                                .collect();
-                            return Ok(Some(out));
+                        _ => false,
+                    },
+                    Inst::Set(i) => match char_at(input, pos) {
+                        Some(x) if self.sets[*i].matches(x) => {
+                            pos += x.len_utf8();
+                            pc += 1;
+                            true
                         }
-                    };
-                    if !ok {
-                        break;
+                        _ => false,
+                    },
+                    Inst::Split(a, b) => {
+                        stack.push((*b, pos, false, 0, None));
+                        pc = *a;
+                        true
                     }
-                    if stack.len() > 4_000_000 {
-                        return Err(RegexError::Budget);
+                    Inst::Jmp(a) => {
+                        pc = *a;
+                        true
                     }
+                    Inst::Save(slot) => {
+                        stack.push((0, 0, true, *slot, caps[*slot]));
+                        caps[*slot] = Some(pos);
+                        pc += 1;
+                        true
+                    }
+                    Inst::Start => {
+                        if pos == 0 {
+                            pc += 1;
+                        }
+                        pos == 0
+                    }
+                    Inst::End => {
+                        if pos == input.len() {
+                            pc += 1;
+                        }
+                        pos == input.len()
+                    }
+                    Inst::Match => {
+                        let out = (0..self.ngroups)
+                            .map(|g| match (caps[g * 2], caps[g * 2 + 1]) {
+                                (Some(a), Some(b)) => Some((a, b)),
+                                _ => None,
+                            })
+                            .collect();
+                        return Ok(Some(out));
+                    }
+                };
+                if !ok {
+                    break;
+                }
+                if stack.len() > 4_000_000 {
+                    return Err(RegexError::Budget);
                 }
             }
+        }
+        Ok(None)
+    }
+
+    /// The first match at or after byte `from`, for tests: the reference for the hand-written scanners.
+    #[cfg(test)]
+    pub fn search(&self, input: &str, from: usize, budget: &mut u64) -> Result<Option<Vec<Option<(usize, usize)>>>, RegexError> {
+        let mut scratch = Scratch::default();
+        let mut s = from;
+        while s <= input.len() {
+            if input.is_char_boundary(s) {
+                if let Some(m) = self.match_at(input, s, budget, &mut scratch)? {
+                    return Ok(Some(m));
+                }
+            }
+            s += 1;
         }
         Ok(None)
     }
@@ -299,7 +299,4 @@ pub fn alt(v: Vec<Node>) -> Node {
 }
 pub fn group(n: Node, idx: usize) -> Node {
     Node::Group(Box::new(n), idx)
-}
-pub fn text(s: &str) -> Node {
-    Node::Seq(s.chars().map(Node::Char).collect())
 }
