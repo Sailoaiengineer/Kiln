@@ -198,6 +198,7 @@ export function initTerminal(ctx, runner) {
     requireRole(ctx.db, projectId, user.id, 'Editor');
     const cols = size(msg.cols), rows = size(msg.rows);
     if ([...terms.values()].filter((t) => t.userId === user.id).length >= MAX_TERMS) throw new HttpError(429, `At most ${MAX_TERMS} terminals per user`);
+    if (terms.size >= ctx.config.maxTerminals) throw new HttpError(503, 'Kiln has as many terminals open as it can right now. Try again in a minute.');
     const term = { termId: newId('t_'), userId: user.id, user, projectId, client, title: docker ? 'Shell' : 'Kiln shell', mode: 'off', watchers: new Map(), scrollback: '', line: '', history: [], hist: 0, pending: '', run: null, shell: null, exited: false, chain: Promise.resolve(), ended: null };
     terms.set(term.termId, term);
     if (docker) {

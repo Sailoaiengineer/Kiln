@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { boot, makeUser, makeProject, addMember, wsClient } from '../../test/helpers.js';
 
 // Boots the app with project files stubbed in place of the sync module (group 2 owns the real store).
-async function setup(files) {
-  const t = await boot();
+async function setup(files, overrides = {}) {
+  const t = await boot(overrides);
   const owner = makeUser(t.ctx.db, 'Owner');
   const projectId = makeProject(t.ctx.db, owner.user.id);
   t.ctx.services.sync = { getProjectFiles: async () => new Map(Object.entries(files)) };
@@ -161,6 +161,26 @@ test('at most 2 runs per user and 6 per project, then 429', async () => {
     for (const c of clients) c.close();
     await t.close();
   }
+});
+
+test('the server-wide cap on running programs answers 503 until one ends', async () => {
+  const { t, owner, projectId } = await setup({ 'slow.py': SLOW }, { maxRuns: 1 });
+  const other = makeUser(t.ctx.db, 'Other');
+  const otherProject = makeProject(t.ctx.db, other.user.id);
+  const a = wsClient(t.port, owner.token); const b = wsClient(t.port, other.token);
+  try {
+    await a.opened; await b.opened;
+    const first = await a.request({ t: 'run.start', projectId, entry: 'slow.py' });
+    assert.equal(first.t, 'run.start.ok');
+    const busy = await b.request({ t: 'run.start', projectId: otherProject, entry: 'slow.py' });
+    assert.equal(busy.status, 503);
+    assert.match(busy.error, /Try again in a minute/);
+    await a.request({ t: 'run.kill', runId: first.runId });
+    await a.next((m) => m.t === 'run.exit' && m.runId === first.runId, 15000);
+    const after = await b.request({ t: 'run.start', projectId: otherProject, entry: 'slow.py' });
+    assert.equal(after.t, 'run.start.ok');
+    await b.request({ t: 'run.kill', runId: after.runId });
+  } finally { a.close(); b.close(); await t.close(); }
 });
 
 test('closing the socket kills its run and announces run.started and run.finished to the project', async () => {

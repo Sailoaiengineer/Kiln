@@ -2,6 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { availableParallelism } from 'node:os';
 
 const env = process.env;
 // Whole-number env value in [min, max]; an invalid value stops the server at boot instead of silently using a default.
@@ -37,9 +38,15 @@ export function loadConfig(overrides = {}) {
       transport: env.KILN_MAIL_TRANSPORT || (env.NODE_ENV === 'production' ? 'resend' : 'console'),
       from: env.KILN_MAIL_FROM || 'Kiln <no-reply@localhost>',
       resendApiKey: env.KILN_RESEND_API_KEY ?? '',
+      // Mails sent per second at most. Resend allows 2 a second unless the account has a higher limit.
+      perSec: intEnv('KILN_MAIL_PER_SEC', 2, 1, 1000),
     },
     // Members per project, Owner included. Accepting an invite or adding a member past this cap is refused with 409. Integer 2..500.
     maxMembers: intEnv('KILN_MAX_MEMBERS', 50, 2, 500),
+    // Programs (each its own container, one CPU) and terminals running at once on this server, for everyone together.
+    // One more is refused with 503 until one ends. Defaults follow the CPU count; raise them on a separate runner host.
+    maxRuns: intEnv('KILN_MAX_RUNS', availableParallelism() * 2, 1, 10_000),
+    maxTerminals: intEnv('KILN_MAX_TERMINALS', availableParallelism() * 8, 1, 10_000),
     // Set KILN_TRUST_PROXY=1 only when exactly one reverse proxy that appends to X-Forwarded-For sits in front of Kiln.
     // Otherwise clients can send their own X-Forwarded-For and dodge the per-IP limits.
     trustProxy: env.KILN_TRUST_PROXY === '1' || env.KILN_TRUST_PROXY === 'true',

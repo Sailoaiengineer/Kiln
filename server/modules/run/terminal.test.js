@@ -8,8 +8,8 @@ const FILES = {
   'README.md': '# demo\n',
 };
 
-async function setup(files = FILES) {
-  const t = await boot();
+async function setup(files = FILES, overrides = {}) {
+  const t = await boot(overrides);
   const owner = makeUser(t.ctx.db, 'Owner');
   const projectId = makeProject(t.ctx.db, owner.user.id);
   t.ctx.services.sync = { getProjectFiles: async () => new Map(Object.entries(files)) };
@@ -46,6 +46,20 @@ async function type(c, termId, data, screenText, expect, ms) {
   c.send({ t: 'term.input', termId, data });
   await until(() => screenText().slice(before).includes(expect), ms);
 }
+
+test('the server-wide cap on open terminals answers 503 to the next person', async () => {
+  const { t, owner, projectId } = await setup(FILES, { maxTerminals: 1 });
+  const other = makeUser(t.ctx.db, 'Other');
+  addMember(t.ctx.db, projectId, other.user.id, 'Editor');
+  const a = connect(t.port, owner.token); const b = connect(t.port, other.token);
+  try {
+    await a.opened; await b.opened;
+    assert.equal((await a.request({ t: 'term.open', projectId, cols: 80, rows: 24 })).t, 'term.open.ok');
+    const busy = await b.request({ t: 'term.open', projectId, cols: 80, rows: 24 });
+    assert.equal(busy.status, 503);
+    assert.match(busy.error, /Try again in a minute/);
+  } finally { a.close(); b.close(); await t.close(); }
+});
 
 test('ls lists the project files and tree shows the folders', async () => {
   const { t, owner, projectId } = await setup();

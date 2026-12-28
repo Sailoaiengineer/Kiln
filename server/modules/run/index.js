@@ -62,6 +62,7 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
   }
 
   if (reel) return runReel(ctx, { user, projectId, entry, files, listener });
+  if (runs.size >= ctx.config.maxRuns) throw new HttpError(503, 'Kiln is running as many programs as it can right now. Try again in a minute.');
 
   // From the limit checks to runs.set nothing awaits, so concurrent starts cannot both pass.
   const runId = newId('r_');
