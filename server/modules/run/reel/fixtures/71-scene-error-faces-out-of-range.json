@@ -1,0 +1,13 @@
+{
+ "name": "scene error-faces-out-of-range",
+ "files": {
+  "index.reel": "<reel title=\"Scene\">\n<scene alt=\"x\"><mesh shape=\"custom\" points=\"[[0,0,0],[1,0,0]]\" faces=\"[[0,1,5]]\" /></scene>\n</reel>\n"
+ },
+ "expect": {
+  "error": {
+   "message": "<mesh>: faces must list point numbers 0 to 1 — fix: write faces=\"[[0,1,2]]\"",
+   "line": 2,
+   "tag": "mesh"
+  }
+ }
+}

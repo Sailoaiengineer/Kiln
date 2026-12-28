@@ -1,0 +1,13 @@
+{
+ "name": "scene error-mesh-outside-scene",
+ "files": {
+  "index.reel": "<reel title=\"Scene\">\n<mesh shape=\"box\" />\n</reel>\n"
+ },
+ "expect": {
+  "error": {
+   "message": "<mesh>: must be inside <scene> — fix: wrap it: <scene alt=\"what the picture shows\">…</scene>",
+   "line": 2,
+   "tag": "mesh"
+  }
+ }
+}

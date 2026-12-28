@@ -1,5 +1,5 @@
 // Reel editing help: tag and attribute completion, value completion, snippets and hover text, from the Reel tag schema
-// (reel-tags.json and reel-snippets.json: copies of reel/editor at 070ff99, refresh them when Reel adds a tag). The logic
+// (reel-tags.json and reel-snippets.json: copies of reel/editor at 52ef13f, refresh them when Reel adds a tag). The logic
 // follows reel/editor/lib.js; the pure part is here so node:test can run it, and registerReelAssist wires it to Monaco.
 import data from './reel-tags.json' with { type: 'json' };
 import snippets from './reel-snippets.json' with { type: 'json' };
@@ -54,7 +54,8 @@ export function completionsAt(text, offset) {
       ...Object.entries(data.common).filter(([k]) => k !== 'data-*').map(([label, detail]) => ({ label, detail, kind: 'attr', insert: `${label}="$1"`, prefix: ctx.prefix })),
     ].filter((c) => !have.has(c.label));
   }
-  if (ctx.kind === 'value') return (data.values[ctx.attr] ?? []).map((label) => ({ label, kind: 'value', prefix: ctx.prefix }));
+  // values are keyed "tag.attr" (mesh.shape, beat.pos); a common attribute like split has no tag part
+  if (ctx.kind === 'value') return (data.values[`${ctx.tag}.${ctx.attr}`] ?? data.values[ctx.attr] ?? []).map((label) => ({ label, kind: 'value', prefix: ctx.prefix }));
   return [];
 }
 

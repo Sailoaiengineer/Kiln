@@ -1,0 +1,13 @@
+{
+ "name": "scene error-shape-unknown",
+ "files": {
+  "index.reel": "<reel title=\"Scene\">\n<scene alt=\"x\"><mesh shape=\"blobby\" /></scene>\n</reel>\n"
+ },
+ "expect": {
+  "error": {
+   "message": "<mesh>: shape=\"blobby\" is not a known shape — fix: use shape=\"blob\"",
+   "line": 2,
+   "tag": "mesh"
+  }
+ }
+}

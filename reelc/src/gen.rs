@@ -830,7 +830,7 @@ pub static CLOSED_BY_CLOSE_EXCEPT: &[(&str, &[&str])] = &[
 pub static TAG_NAME_CHARS: &[(u32, u32)] = &[(0x002D, 0x002D), (0x002E, 0x002E), (0x003A, 0x003A), (0x0030, 0x0039), (0x005F, 0x005F), (0x0061, 0x007A), (0x0041, 0x005A), (0x0040, 0x0040), (0x00B7, 0x00B7), (0x00C0, 0x00D6), (0x00D8, 0x00F6), (0x00F8, 0x03A1), (0x03A3, 0x03D9), (0x03DB, 0x03EF), (0x03F7, 0x03FF), (0x0400, 0x04FF), (0x0500, 0x052F), (0x1D00, 0x1D2B), (0x1D6B, 0x1D77), (0x1D79, 0x1D9A), (0x1E00, 0x1E9B), (0x1F00, 0x1F15), (0x1F18, 0x1F1D), (0x1F20, 0x1F45), (0x1F48, 0x1F4D), (0x1F50, 0x1F57), (0x1F59, 0x1F59), (0x1F5B, 0x1F5B), (0x1F5D, 0x1F5D), (0x1F5F, 0x1F7D), (0x1F80, 0x1FB4), (0x1FB6, 0x1FBC), (0x1FBE, 0x1FBE), (0x1FC2, 0x1FC4), (0x1FC6, 0x1FCC), (0x1FD0, 0x1FD3), (0x1FD6, 0x1FDB), (0x1FE0, 0x1FEC), (0x1FF2, 0x1FF4), (0x1FF6, 0x1FFC), (0x2126, 0x2126), (0x212A, 0x212B), (0x2132, 0x2132), (0x214E, 0x214E), (0x2160, 0x2188), (0x2C60, 0x2C7F), (0xA722, 0xA787), (0xA78B, 0xA78E), (0xA790, 0xA7AD), (0xA7B0, 0xA7B7), (0xA7F7, 0xA7FF), (0xAB30, 0xAB5A), (0xAB5C, 0xAB5F), (0xAB64, 0xAB65), (0xFB00, 0xFB06), (0xFB13, 0xFB17), (0xFF21, 0xFF3A), (0xFF41, 0xFF5A), (0x0037, 0x0037), (0x0046, 0x1FFF), (0x200C, 0x200D), (0x203F, 0x2040), (0x2070, 0x218F), (0x2C00, 0x2FEF), (0x3001, 0xD7FF), (0xF900, 0xFDCF), (0xFDF0, 0xFFFD)];
 
 /// Reel tag names, in tags.json order.
-pub static REEL_TAGS: &[&str] = &["reel", "theme", "font", "meta", "seo", "import", "let", "data", "each", "if", "else", "component", "slot", "when", "section", "step", "horizontal", "stack", "snap", "progress", "clip", "ride", "beat", "video", "still", "image", "audio", "model", "camera", "scramble", "count", "marquee", "light", "haze", "fog", "lightrays", "grain", "bloom", "vignette", "shader", "dust", "bars", "bar", "facts", "fact", "line", "point", "compare", "side", "nav", "logo", "menu", "end", "cta", "fine", "footer", "loader", "intro", "cursor", "magnetic", "hover", "form", "field"];
+pub static REEL_TAGS: &[&str] = &["reel", "theme", "font", "meta", "seo", "import", "let", "data", "each", "if", "else", "component", "slot", "when", "section", "step", "horizontal", "stack", "snap", "progress", "clip", "ride", "beat", "video", "still", "image", "audio", "model", "camera", "scene", "mesh", "group", "lamp", "particles", "ground", "key", "scramble", "count", "marquee", "light", "haze", "fog", "lightrays", "grain", "bloom", "vignette", "shader", "dust", "bars", "bar", "facts", "fact", "line", "point", "compare", "side", "nav", "logo", "menu", "end", "cta", "fine", "footer", "loader", "intro", "cursor", "magnetic", "hover", "form", "field"];
 
 /// Per Reel tag: the attributes it accepts (typo candidates), in order.
 pub static TAG_ATTRS: &[(&str, &[&str])] = &[
@@ -839,7 +839,7 @@ pub static TAG_ATTRS: &[(&str, &[&str])] = &[
     ("font", &["src", "weight", "family", "style", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
     ("meta", &["description", "image", "og-image", "url", "canonical", "title", "jsonld", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
     ("seo", &["description", "image", "og-image", "url", "canonical", "title", "jsonld", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
-    ("import", &["src", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
+    ("import", &["src", "from", "project", "object", "pos", "rot", "scale", "spin", "float", "name", "class", "to", "ease", "stagger", "dur", "parallax", "split"]),
     ("let", &["name", "value", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
     ("data", &["src", "as", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
     ("each", &["in", "as", "index", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
@@ -863,6 +863,13 @@ pub static TAG_ATTRS: &[(&str, &[&str])] = &[
     ("audio", &["src", "scroll", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
     ("model", &["src", "hdri", "auto-rotate", "shadow", "clip", "exposure", "tone", "env-intensity", "poster", "bloom", "ao", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
     ("camera", &["path", "target", "fov", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
+    ("scene", &["alt", "id", "pin", "length", "height", "env", "bg", "fog", "exposure", "bloom", "dof", "quality", "camera", "target", "fov", "orbit", "drift", "class", "scrub", "out", "snap", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
+    ("mesh", &["shape", "material", "color", "pos", "rot", "scale", "size", "detail", "seed", "opacity", "rough", "metal", "glow", "spin", "float", "count", "scatter", "vary", "name", "points", "faces", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
+    ("group", &["pos", "rot", "scale", "spin", "float", "name", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
+    ("lamp", &["type", "color", "power", "pos", "target", "size", "shadow", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
+    ("particles", &["type", "count", "color", "size", "area", "speed", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
+    ("ground", &["type", "color", "y", "size", "rough", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
+    ("key", &["at", "pos", "rot", "scale", "target", "fov", "color", "opacity", "glow", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
     ("scramble", &["at", "chars", "dur", "class", "from", "to", "ease", "stagger", "parallax", "split"]),
     ("count", &["to", "from", "source", "dur", "at", "class", "ease", "stagger", "parallax", "split"]),
     ("marquee", &["speed", "reverse", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
@@ -897,4 +904,20 @@ pub static TAG_ATTRS: &[(&str, &[&str])] = &[
     ("hover", &["scale", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
     ("form", &["whatsapp", "submit", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
     ("field", &["name", "label", "type", "required", "placeholder", "value", "rows", "id", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
+];
+
+/// Allowed values per "tag.attr" (or a common attribute), in tags.json order.
+pub static VALUES: &[(&str, &[&str])] = &[
+    ("beat.pos", &["bottom-left", "right"]),
+    ("split", &["lines", "words", "chars"]),
+    ("look", &["house", "none"]),
+    ("for", &["page"]),
+    ("scene.env", &["studio", "softbox", "sunset", "night", "dawn", "gallery", "neon", "overcast"]),
+    ("scene.quality", &["high", "medium", "low"]),
+    ("mesh.shape", &["sphere", "box", "rounded-box", "cylinder", "capsule", "cone", "torus", "torus-knot", "plane", "disc", "ring", "icosa", "octa", "tetra", "dodeca", "crystal", "gem", "blob", "terrain", "rock", "vase", "helix", "tube", "star", "heart", "arch", "wave", "lathe", "extrude", "custom"]),
+    ("mesh.material", &["matte", "satin", "gloss", "plastic", "ceramic", "clay", "metal", "chrome", "gold", "copper", "steel", "glass", "frosted", "ice", "water", "velvet", "pearl", "iridescent", "holo", "marble", "wood", "concrete", "lava", "emissive", "toon", "wire"]),
+    ("mesh.scatter", &["sphere", "box", "ring", "grid", "spiral", "surface"]),
+    ("lamp.type", &["key", "fill", "rim", "point", "spot", "area"]),
+    ("particles.type", &["dust", "stars", "snow", "embers", "fireflies", "bubbles"]),
+    ("ground.type", &["shadow", "mirror", "gloss", "grid", "water"]),
 ];

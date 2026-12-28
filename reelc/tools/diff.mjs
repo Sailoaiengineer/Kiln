@@ -10,6 +10,8 @@ import { join, dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EDGE_CASES } from './cases-edge.mjs';
+import { SCENE_CASES } from './cases-scene.mjs';
+import { SCENE_NAME_CASES } from './cases-scene-names.mjs';
 import { genMarkup, genExpr, PRNG } from './gen.mjs';
 
 const args = process.argv.slice(2);
@@ -121,7 +123,7 @@ if (opt('--recorded', null)) {
   const lines = readFileSync(opt('--recorded', null), 'utf8').split('\n').filter(Boolean);
   lines.forEach((l, i) => { const c = JSON.parse(l); check(`recorded#${i} ${c.name || ''}`, c.src, c.files || {}); });
 }
-if (flag('--edge')) EDGE_CASES.slice(0, +opt("--edge-max", 1e9)).forEach((c, i) => check(`edge#${i} ${c.name || ''}`, c.src, c.files || {}, c.intended || null));
+if (flag('--edge')) [...EDGE_CASES, ...SCENE_CASES, ...SCENE_NAME_CASES].slice(0, +opt("--edge-max", 1e9)).forEach((c, i) => check(`edge#${i} ${c.name || ''}`, c.src, c.files || {}, c.intended || null));
 const seed = +opt('--seed', 1);
 if (opt('--fuzz', null)) {
   const rng = new PRNG(seed);

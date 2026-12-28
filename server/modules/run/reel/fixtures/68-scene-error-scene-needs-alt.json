@@ -1,0 +1,13 @@
+{
+ "name": "scene error-scene-needs-alt",
+ "files": {
+  "index.reel": "<reel title=\"Scene\">\n<scene pin><mesh shape=\"box\" /></scene>\n</reel>\n"
+ },
+ "expect": {
+  "error": {
+   "message": "<scene>: needs alt=\"…\" describing the picture — fix: add alt=\"a walnut desk lamp on grey stone\"",
+   "line": 2,
+   "tag": "scene"
+  }
+ }
+}

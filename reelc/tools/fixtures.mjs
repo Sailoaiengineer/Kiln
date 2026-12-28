@@ -4,6 +4,7 @@ import { readFileSync, readdirSync, statSync, mkdirSync, writeFileSync, rmSync }
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EDGE_CASES } from './cases-edge.mjs';
+import { SCENE_CASES } from './cases-scene.mjs';
 
 const [reelArg, outArg] = process.argv.slice(2);
 const reel = resolve(reelArg);
@@ -45,6 +46,14 @@ for (const name of want) {
   if (!c) throw new Error(`no edge case ${name}`);
   cases.push({ name: `edge ${name}`, files: { ...(c.files || {}), 'index.reel': c.src } });
 }
+// scene pages: a selection of the lang fixtures (valid pages, a page per 3D node kind, and the common mistakes)
+const scenes = ['scene-minimal', 'scene-pinned-length', 'scene-camera-path', 'scene-escapes', 'scene-snap-child', 'mesh-all-attributes', 'mesh-scatter-sphere', 'mesh-lathe-points', 'mesh-custom-points-faces', 'mesh-children-keys', 'group-with-meshes', 'lamp-types', 'particles-dust', 'ground-mirror', 'key-camera-in-scene', 'nodes-in-each', 'nodes-in-if-else', 'nodes-in-component-slot', 'modeler-line-object', 'modeler-line-no-object', 'modeler-line-inside-script-untouched', 'modeler-tag-node-in-scene', 'modeler-tag-model-outside', 'error-mesh-outside-scene', 'error-key-outside-node', 'error-scene-needs-alt', 'error-shape-unknown', 'error-vector-two-numbers', 'error-faces-out-of-range', 'error-modeler-no-project', 'error-modeler-bad-grammar'];
+for (const name of scenes) {
+  const c = SCENE_CASES.find(e => e.name === name);
+  if (!c) throw new Error(`no scene case ${name}`);
+  cases.push({ name: `scene ${name}`, files: { ...(c.files || {}), 'index.reel': c.src } });
+}
+for (const t of ['scene-product', 'scene-landscape']) cases.push({ name: `template ${t}`, files: folder(join(reel, 'templates', t)) });
 let n = 0;
 for (const c of cases) {
   const files = c.files;

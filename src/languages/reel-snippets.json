@@ -52,5 +52,32 @@
     "prefix": "end",
     "body": ["<end id=\"${1:contact}\">", "  <light>${2:Closing line}</light>", "  <cta whatsapp=\"${3:60}\">${4:Message me on WhatsApp}</cta>", "</end>"],
     "description": "Closing section with a WhatsApp call to action"
+  },
+  "3D scene": {
+    "prefix": "scene",
+    "body": [
+      "<scene alt=\"${1:what the picture shows}\" env=\"${2|studio,softbox,sunset,night,dawn,gallery,neon,overcast|}\" pin length=\"150\">",
+      "  <mesh shape=\"${3:sphere}\" material=\"${4:satin}\" pos=\"0 1 0\" spin=\"0 8 0\">",
+      "    <key at=\"0\" rot=\"0 0 0\" />",
+      "    <key at=\"1\" rot=\"0 360 0\" />",
+      "  </mesh>",
+      "  <lamp type=\"key\" pos=\"3 5 4\" power=\"2\" />",
+      "  <ground type=\"shadow\" />",
+      "  <beat at=\"0.5\">",
+      "    $0",
+      "  </beat>",
+      "</scene>"
+    ],
+    "description": "3D scene: one pinned picture with a mesh, a light and a floor"
+  },
+  "Mesh": {
+    "prefix": "mesh",
+    "body": ["<mesh shape=\"${1:sphere}\" material=\"${2:satin}\" color=\"${3:#ffffff}\" pos=\"${4:0 1 0}\">", "  $0", "</mesh>"],
+    "description": "3D shape inside a scene"
+  },
+  "Modeler import": {
+    "prefix": "import modeler",
+    "body": ["import from modeler (${1:Project name}) (${2:object})"],
+    "description": "A saved model from the modeler"
   }
 }
