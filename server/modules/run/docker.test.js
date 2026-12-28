@@ -624,7 +624,7 @@ describe('docker sandbox: toolchains and startup', { skip: SKIP }, () => {
     const owner = makeUser(app.ctx.db, 'Owner');
     const r = await app.api('GET', '/api/run/languages', undefined, owner.token);
     assert.equal(r.status, 200);
-    assert.ok(r.data.every((l) => l.available === false));
+    assert.ok(r.data.filter((l) => l.id !== 'reel').every((l) => l.available === false)); // Reel needs no image
   });
 });
 

@@ -89,7 +89,7 @@ export function mountPreview(host, { projectId, doc, onOpenLocation, consoleHost
   let viewport = VIEWPORTS[0];
   let renderQueued = false;
 
-  const hasHtml = () => [...filesMap(doc).keys()].some((p) => /\.html?$/i.test(p));
+  const hasHtml = () => [...filesMap(doc).keys()].some((p) => /\.(html?|reel)$/i.test(p));
   const setView = (kind, msg = '') => {
     view = kind;
     frame.hidden = kind !== null;

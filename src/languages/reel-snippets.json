@@ -1,0 +1,56 @@
+{
+  "Reel page": {
+    "prefix": "reel",
+    "body": ["<reel title=\"${1:Page title}\" bg=\"auto\">", "  $0", "</reel>"],
+    "description": "Root tag"
+  },
+  "Clip with beats": {
+    "prefix": "clip",
+    "body": [
+      "<clip id=\"${1:hero}\" alt=\"${2:what the clip shows}\" length=\"${3:250}%\" cue>",
+      "  <beat at=\"0\" pos=\"bottom-left\">",
+      "    $0",
+      "  </beat>",
+      "  <beat at=\"${4:0.5}\">",
+      "    ",
+      "  </beat>",
+      "</clip>"
+    ],
+    "description": "Pinned clip with two beats"
+  },
+  "Beat": {
+    "prefix": "beat",
+    "body": ["<beat at=\"${1:0.5}\" pos=\"${2|right,bottom-left|}\">", "  $0", "</beat>"],
+    "description": "Text beat"
+  },
+  "Bars": {
+    "prefix": "bars",
+    "body": [
+      "<bars id=\"${1:numbers}\" max=\"${2:100}\" unit=\"${3:W}\" kicker=\"${4:Label}\" title=\"${5:Heading}\">",
+      "  <bar value=\"${6:50}\">${7:Before}</bar>",
+      "  <bar value=\"${8:100}\" now>${9:After}</bar>",
+      "</bars>"
+    ],
+    "description": "Flat bars that rise on scroll"
+  },
+  "Component": {
+    "prefix": "component",
+    "body": ["<component name=\"${1:card}\" props=\"${2:title}\">", "  $0", "  <slot />", "</component>"],
+    "description": "Your own reusable tag"
+  },
+  "Each": {
+    "prefix": "each",
+    "body": ["<each in=\"${1:items}\" as=\"${2:item}\">", "  $0", "</each>"],
+    "description": "Loop over a list"
+  },
+  "Data + each": {
+    "prefix": "data",
+    "body": ["<data src=\"${1:items.json}\" as=\"${2:items}\" />", "<each in=\"${2:items}\" as=\"${3:item}\">", "  $0", "</each>"],
+    "description": "Load JSON and loop over it"
+  },
+  "End section": {
+    "prefix": "end",
+    "body": ["<end id=\"${1:contact}\">", "  <light>${2:Closing line}</light>", "  <cta whatsapp=\"${3:60}\">${4:Message me on WhatsApp}</cta>", "</end>"],
+    "description": "Closing section with a WhatsApp call to action"
+  }
+}

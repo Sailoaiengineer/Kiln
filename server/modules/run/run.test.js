@@ -203,6 +203,50 @@ test('GET /api/run/languages lists every language with availability', async () =
   } finally { await t.close(); }
 });
 
+test('a Reel page runs in process: exit 0 with no toolchain, its warnings on Output and Problems', async () => {
+  const { t, owner, projectId } = await setup({ 'index.reel': '<reel title="Home" look="none">\n  <section>\n    <p>Hello</p>\n  </section>\n</reel>\n' });
+  try {
+    const c = wsClient(t.port, owner.token); await c.opened;
+    const seen = record(c);
+    const started = await c.request({ t: 'run.start', projectId, entry: 'index.reel' });
+    assert.equal(started.t, 'run.start.ok');
+    assert.equal(started.language, 'reel');
+    const exit = await c.next((m) => m.t === 'run.exit' && m.runId === started.runId, 15000);
+    assert.equal(exit.code, 0);
+    assert.equal(typeof exit.durationMs, 'number');
+    assert.ok(exit.diagnostics.length > 0 && exit.diagnostics.every((d) => d.severity === 'warning' && d.file === 'index.reel'));
+    assert.equal(outputOf(seen, started.runId, 'stderr'), '');
+    assert.match(outputOf(seen, started.runId, 'stdout'), /^index\.reel:1: warning: /);
+    c.close();
+  } finally { await t.close(); }
+});
+
+test('a Reel compile error exits 1 with a diagnostic on its line and an error line on Output', async () => {
+  const { t, owner, projectId } = await setup({ 'index.reel': '<reel title="Bad" bg="auto">\n  <section>\n    <p>Hi</p>\n  </section>\n</reel>\n' });
+  try {
+    const c = wsClient(t.port, owner.token); await c.opened;
+    const seen = record(c);
+    const started = await c.request({ t: 'run.start', projectId, entry: 'index.reel' });
+    const exit = await c.next((m) => m.t === 'run.exit' && m.runId === started.runId, 15000);
+    assert.equal(exit.code, 1);
+    assert.equal(exit.diagnostics.length, 1);
+    assert.deepEqual(
+      { file: exit.diagnostics[0].file, line: exit.diagnostics[0].line, severity: exit.diagnostics[0].severity },
+      { file: 'index.reel', line: 1, severity: 'error' },
+    );
+    assert.match(outputOf(seen, started.runId, 'stderr'), /^index\.reel:1: error: /);
+    c.close();
+  } finally { await t.close(); }
+});
+
+test('GET /api/run/languages lists Reel as available without a toolchain', async () => {
+  const { t, owner } = await setup({});
+  try {
+    const r = await t.api('GET', '/api/run/languages', undefined, owner.token);
+    assert.deepEqual(r.data.find((l) => l.id === 'reel'), { id: 'reel', name: 'Reel', extensions: ['.reel'], available: true, version: 'built in' });
+  } finally { await t.close(); }
+});
+
 // Every language's hello world through run.start on the real sandbox. Languages the host lacks are skipped by name.
 const HELLO = {
   python: ['main.py', 'print("hello kiln")\n'],
