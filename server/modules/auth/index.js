@@ -2,7 +2,7 @@
 // GitHub and Google sign-in live in oauth.js.
 import { randomBytes, randomInt, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
-import { HttpError, str } from '../../lib/http.js';
+import { HttpError, str, clientIp } from '../../lib/http.js';
 import { createSession, newId, revokeSession, sha256 } from '../../lib/access.js';
 import { tx } from '../../lib/db.js';
 import { createLimiter } from '../../lib/ratelimit.js';
@@ -21,8 +21,8 @@ const INVALID = 'Invalid email or password';
 // Successful requests count too, so they must leave room for an office, school or mobile carrier behind one address.
 const LOGIN_IP = { windowMs: 10 * MINUTE, max: 100, key: 'ip' };
 const SIGNUP_IP = { windowMs: 60 * MINUTE, max: 50, key: 'ip' };
-// Failed attempts per account. Only failures count; a successful login clears the email's count.
-const EMAIL_FAILURES = { windowMs: 15 * MINUTE, max: 10 };
+// Failed attempts per account and client address. Only failures count; a successful login clears that count.
+const EMAIL_FAILURES = { windowMs: 15 * MINUTE, max: 10 }; // keyed by email and client address
 const PASSWORD_FAILURES = { windowMs: 15 * MINUTE, max: 5 };
 
 export async function hashPassword(password) {
@@ -132,15 +132,17 @@ export default {
       return { token: createSession(db, user.id), user };
     }, { public: true, limit: SIGNUP_IP });
 
-    router.post('/api/auth/login', async ({ res, body }) => {
+    router.post('/api/auth/login', async ({ req, res, body }) => {
       const email = lower(body.email);
       // Over-long input is treated as a wrong password, so the scrypt cost stays bounded.
       const password = typeof body.password === 'string' && body.password.length <= 200 ? body.password : '';
-      gate(res, emailFailures, email);
+      // Failures count per account and address, so a stranger cannot lock the owner out by guessing from elsewhere.
+      const key = `${email}|${clientIp(req, config)}`;
+      gate(res, emailFailures, key);
       const row = db.prepare(`SELECT ${USER_COLS}, password_hash FROM users WHERE email = ?`).get(email);
       const ok = (await services.verifyPassword(password, row?.password_hash || DUMMY_HASH)) && Boolean(row?.password_hash);
-      if (!ok) { emailFailures.take(email); throw new HttpError(401, INVALID); }
-      emailFailures.reset(email);
+      if (!ok) { emailFailures.take(key); throw new HttpError(401, INVALID); }
+      emailFailures.reset(key);
       return { token: createSession(db, row.id), user: publicUser(row) };
     }, { public: true, limit: LOGIN_IP });
 

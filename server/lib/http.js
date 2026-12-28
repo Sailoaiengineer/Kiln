@@ -14,6 +14,19 @@ const SECURITY_HEADERS = { 'x-content-type-options': 'nosniff', 'referrer-policy
 // The client address for rate limits. X-Forwarded-For is read only with config.trustProxy: the one trusted proxy appends the
 // address it saw as the rightmost entry, and anything to its left was sent by the client.
 let warnedProxy = false;
+// IPv6 addresses count by their /64: one home or phone line usually gets a whole /64, so a full address would let one
+// person spread over 2^64 keys and skip every per-IP limit. IPv4-mapped addresses count as the IPv4 address.
+export function ipKey(ip) {
+  const bare = String(ip).split('%')[0];
+  if (!bare.includes(':')) return bare;
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(bare);
+  if (mapped) return mapped[1];
+  const [head, tail] = bare.split('::');
+  const h = head ? head.split(':') : []; const t = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t];
+  return groups.slice(0, 4).map((g) => (parseInt(g, 16) || 0).toString(16)).join(':') + '::/64';
+}
+
 export function clientIp(req, config) {
   const socketIp = req.socket?.remoteAddress ?? '';
   if (!config?.trustProxy) {
@@ -21,10 +34,10 @@ export function clientIp(req, config) {
       warnedProxy = true;
       console.warn('[warn] Requests arrive through a proxy but KILN_TRUST_PROXY is not 1: every visitor shares one sign-up and sign-in limit.');
     }
-    return socketIp;
+    return ipKey(socketIp);
   }
   const hops = String(req.headers['x-forwarded-for'] ?? '').split(',').map((h) => h.trim()).filter(Boolean);
-  return hops.at(-1) ?? socketIp;
+  return ipKey(hops.at(-1) ?? socketIp);
 }
 
 // Throws 429 with Retry-After (whole seconds) when key is over the limit; otherwise counts the request.

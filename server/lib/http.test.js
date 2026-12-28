@@ -4,7 +4,7 @@ import { createServer, request } from 'node:http';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createRouter, clientIp, send, HttpError } from './http.js';
+import { createRouter, clientIp, ipKey, send, HttpError } from './http.js';
 import { loadConfig } from './config.js';
 
 // A bare router on a real socket: routes below are registered per test, `x-user` header stands in for auth.
@@ -31,6 +31,16 @@ test('clientIp uses the socket address unless trustProxy is on, then the rightmo
   assert.equal(clientIp(req('6.6.6.6, 1.2.3.4'), { trustProxy: true }), '1.2.3.4', 'the proxy appends the client it saw last');
   assert.equal(clientIp(req('6.6.6.6 , 1.2.3.4 ,'), { trustProxy: true }), '1.2.3.4', 'spacing and empty hops are ignored');
   assert.equal(clientIp(req(undefined), { trustProxy: true }), '10.0.0.5', 'no header falls back to the socket');
+});
+
+test('ipKey counts an IPv6 address by its /64 and an IPv4-mapped address as IPv4', () => {
+  assert.equal(ipKey('1.2.3.4'), '1.2.3.4');
+  assert.equal(ipKey('::ffff:1.2.3.4'), '1.2.3.4');
+  assert.equal(ipKey('2001:db8:aa:bb:1:2:3:4'), '2001:db8:aa:bb::/64');
+  assert.equal(ipKey('2001:db8:aa:bb::9'), '2001:db8:aa:bb::/64', 'the same /64 is one key');
+  assert.equal(ipKey('2001:0db8::1'), '2001:db8:0:0::/64');
+  assert.equal(ipKey('fe80::1%eth0'), 'fe80:0:0:0::/64');
+  assert.equal(ipKey('::1'), '0:0:0:0::/64');
 });
 
 test('every /api response carries nosniff, no-referrer and DENY framing headers, including unknown routes', async () => {

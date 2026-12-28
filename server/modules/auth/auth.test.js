@@ -99,6 +99,15 @@ test('login locks an account after 10 failed attempts for 15 minutes, with Retry
   assert.equal((await t.api('POST', '/api/auth/login', { email: uniq('other'), password: PW })).status, 401, 'other accounts are not locked');
 }));
 
+test('a lock from failures at one address does not lock the owner out from another', () => withApp({ trustProxy: true }, async (t) => {
+  const e = uniq('lockout');
+  await signup(t, e);
+  const login = (ip, password) => fetch(t.base + '/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': ip }, body: JSON.stringify({ email: e, password }) });
+  for (let i = 0; i < 10; i++) assert.equal((await login('203.0.113.9', 'wrong-wrong')).status, 401);
+  assert.equal((await login('203.0.113.9', PW)).status, 429, 'the guessing address is locked');
+  assert.equal((await login('198.51.100.7', PW)).status, 200, 'the owner elsewhere still signs in');
+}));
+
 test('the account lock lifts when the 15-minute window has passed', (t) => withApp({}, async (ctx) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const e = uniq('clock');
