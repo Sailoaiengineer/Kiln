@@ -132,3 +132,12 @@ test('rename preserves concurrent typing, even when the previous name is reused'
     assert.equal(readFile(doc, 'a.js'), 'new');
   }
 });
+
+test('two people creating the same file name at once keep both texts', () => {
+  const a = new Y.Doc(), b = new Y.Doc();
+  createFile(a, 'Untitled-1', 'from a'); createFile(b, 'Untitled-1', 'from b');
+  Y.applyUpdate(a, Y.encodeStateAsUpdate(b)); Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+  assert.deepEqual([...filesMap(a).values()].map(String).sort(), ['from a', 'from b']);
+  assert.deepEqual([...filesMap(a).keys()], [...filesMap(b).keys()]);
+  assert.ok(filesMap(a).has('Untitled-1'));
+});

@@ -3,6 +3,8 @@ import http from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { join, normalize, extname, resolve, sep } from 'node:path';
 import { mkdirSync } from 'node:fs';
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import { loadConfig } from './lib/config.js';
 import { openDb, migrate } from './lib/db.js';
 import { coreMigrations } from './lib/core-schema.js';
@@ -13,6 +15,9 @@ import { userForToken, sha256 } from './lib/access.js';
 import { modules } from './modules/index.js';
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.wasm': 'application/wasm', '.glb': 'model/gltf-binary' };
+
+const COMPRESS = new Set(['.html', '.js', '.css', '.json', '.svg', '.ttf', '.wasm']);
+const gzipAsync = promisify(gzip);
 
 export async function createApp(overrides = {}) {
   const config = loadConfig(overrides);
@@ -49,9 +54,29 @@ export async function createApp(overrides = {}) {
     for (const c of liveSockets) if (!sessionAlive.get(c.tokenHash, Date.now())) c.socket.destroy();
   }, overrides.sessionSweepMs ?? 5000);
   sweep.unref();
+  const pruneSessions = () => { try { db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(Date.now()); } catch (e) { log('error', e); } };
+  pruneSessions();
+  const prune = setInterval(pruneSessions, 3600_000);
+  prune.unref();
+
+  // Desktop only (oauthHandoff): the server is on this computer, so a web page whose name was re-pointed at 127.0.0.1 could
+  // otherwise use it and run programs. Such a page still sends its own name in Host.
+  const badHost = (req) => config.oauthHandoff && !/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(req.headers.host ?? '');
+
+  // Built files, kept in memory with their gzip copy: they are few, and every visitor downloads the same ones.
+  const assets = new Map(); // file -> { mtimeMs, ready: Promise<{ body, zipped }> }
+  const assetOf = (file, mtimeMs) => {
+    const hit = assets.get(file);
+    if (hit?.mtimeMs === mtimeMs) return hit.ready;
+    const ready = readFile(file).then(async (body) => ({ body, zipped: COMPRESS.has(extname(file)) && body.length > 1024 ? await gzipAsync(body) : null }));
+    assets.set(file, { mtimeMs, ready });
+    ready.catch(() => assets.delete(file));
+    return ready;
+  };
 
   const distDir = resolve(overrides.distDir ?? join(import.meta.dirname, '..', 'dist'));
   const server = http.createServer(async (req, res) => {
+    if (badHost(req)) return send(res, 403, { error: 'Unknown host' });
     if (await router.handle(req, res, ctx, auth)) return;
     if (req.url.startsWith('/api/') || req.url.startsWith('/preview/')) return send(res, 404, { error: 'Not found' });
     // Static SPA (production build). Dev uses Vite's proxy instead.
@@ -59,16 +84,28 @@ export async function createApp(overrides = {}) {
       let p = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^([/\\])+/, '');
       let file = resolve(distDir, p || 'index.html');
       if (file !== distDir && !file.startsWith(distDir + sep)) return send(res, 400, { error: 'Bad path' });
-      if (!(await stat(file).catch(() => null))?.isFile()) file = join(distDir, 'index.html');
-      const body = await readFile(file);
+      let info = await stat(file).catch(() => null);
+      if (!info?.isFile()) {
+        // An old tab asking for a chunk a deploy replaced needs a 404, not the page's HTML.
+        if (file.startsWith(join(distDir, 'assets') + sep)) return send(res, 404, { error: 'Not found' });
+        file = join(distDir, 'index.html');
+        info = await stat(file);
+      }
+      const hashed = file.startsWith(join(distDir, 'assets') + sep); // Vite puts a content hash in these names
+      const etag = `"${info.size}-${info.mtimeMs}"`;
+      const caching = { 'cache-control': hashed ? 'public, max-age=31536000, immutable' : 'no-cache', etag, vary: 'accept-encoding' };
       const framing = extname(file) === '.html' ? { 'content-security-policy': "frame-ancestors 'self'", 'x-frame-options': 'SAMEORIGIN' } : {};
-      res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream', ...framing });
-      res.end(body);
+      if (req.headers['if-none-match'] === etag) { res.writeHead(304, { ...caching, ...framing }); return res.end(); }
+      const { body, zipped } = await assetOf(file, info.mtimeMs);
+      const useZip = zipped && /\bgzip\b/.test(req.headers['accept-encoding'] ?? '');
+      res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream', 'content-length': (useZip ? zipped : body).length, ...(useZip ? { 'content-encoding': 'gzip' } : {}), ...caching, ...framing });
+      res.end(useZip ? zipped : body);
     } catch { send(res, 404, { error: 'Not found' }); }
   });
 
   server.on('upgrade', (req, socket, head) => {
     let url;
+    if (badHost(req)) { socket.write('HTTP/1.1 403 Forbidden\r\n\r\n'); return socket.destroy(); }
     try { url = new URL(req.url, 'http://x'); }
     catch { socket.write('HTTP/1.1 400 Bad Request\r\n\r\n'); return socket.destroy(); }
     const user = auth(req);
@@ -91,7 +128,7 @@ export async function createApp(overrides = {}) {
       server.listen(port, host, () => r(server.address().port));
     }),
     close: async () => {
-      clearInterval(sweep);
+      clearInterval(sweep); clearInterval(prune);
       for (const m of modules) await m.close?.(ctx);
       for (const c of hub.clients) c.ws.terminate();
       hub.close?.();

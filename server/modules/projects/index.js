@@ -218,6 +218,7 @@ export default {
       requireRole(db, params.id, user.id, 'Owner');
       if (isPersonal(params.id)) throw new HttpError(403, PERSONAL_DELETE);
       const members = db.prepare('SELECT user_id FROM members WHERE project_id = ?').all(params.id).map((m) => m.user_id);
+      for (const userId of members) if (userId !== user.id) pushMember(params.id, userId, null); // their open tabs leave the project
       presence.drop(params.id);
       db.prepare('DELETE FROM projects WHERE id = ?').run(params.id);
       for (const userId of members) ctx.services.sync?.disconnectUser?.(params.id, userId);

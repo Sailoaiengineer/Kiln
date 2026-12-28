@@ -252,9 +252,9 @@ test('backpressure: a /yjs client that stops reading is terminated once its queu
     slow.ws._socket.pause(); // the kernel buffers fill, then the server's queue for this socket grows past 4 MB
     // 100 MB in total is far more than kernel buffers can hold, so the stalled socket must be cut off.
     // Writes are paced so the healthy socket drains between them.
-    const big = 'z'.repeat(1024 * 1024);
-    for (let i = 0; i < 100; i++) { await t.ctx.services.sync.writeFile(pid, 'big.txt', `${i}${big}`); await sleep(20); }
-    await until(() => text(fast, 'big.txt') === `99${big}`, 10_000);
+    const big = (i) => String.fromCharCode(97 + (i % 26)).repeat(1024 * 1024); // differs each time: an unchanged span is not sent again
+    for (let i = 0; i < 100; i++) { await t.ctx.services.sync.writeFile(pid, 'big.txt', `${i}${big(i)}`); await sleep(20); }
+    await until(() => text(fast, 'big.txt') === `99${big(99)}`, 10_000);
     slow.ws._socket.resume(); // the terminated socket's close only shows once its pending reads are drained
     assert.equal(await Promise.race([closeCode(slow.ws), sleep(5000).then(() => 'still open')]), 1006);
     fast.close();

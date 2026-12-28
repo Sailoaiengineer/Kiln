@@ -51,6 +51,10 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
     throw new HttpError(429, `This project already has ${MAX_RUNS_PER_PROJECT} runs going. Wait for one to finish.`);
   }
 
+  if (runs.size >= ctx.config.maxRuns) throw new HttpError(429, 'The server is busy running other programs. Try again in a moment.');
+  // The socket may have closed during the awaits above; its close hook has already run, so nothing would stop this run.
+  if (client.ws?.readyState > 1) throw new HttpError(409, 'Disconnected');
+
   // From the limit checks to runs.set nothing awaits, so concurrent starts cannot both pass.
   const runId = newId('r_');
   let kept = '';
@@ -196,6 +200,13 @@ export default {
 
     ctx.hub.onClose((client) => {
       for (const r of runs.values()) if (r.client === client) r.handle.kill();
+    });
+
+    ctx.services.projects?.onMemberRemoved((projectId, userId) => {
+      for (const r of runs.values()) if (r.projectId === projectId && r.userId === userId) r.handle.kill();
+    });
+    ctx.services.projects?.onProjectDeleted((projectId) => {
+      for (const r of runs.values()) if (r.projectId === projectId) r.handle.kill();
     });
 
     ctx.router.get('/api/run/languages', () => languages(ctx, sandbox));

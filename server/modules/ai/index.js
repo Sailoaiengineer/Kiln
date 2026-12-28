@@ -242,7 +242,7 @@ export default {
     };
 
     // Relays the provider's deltas as SSE. Headers go out only once the provider accepts the request, so earlier failures stay JSON errors.
-    const streamReply = async (res, { src, model, system, messages, maxTokens, usageId, estIn, capMicro, userId }) => {
+    const streamReply = async (res, { src, key, model, system, messages, maxTokens, usageId, estIn, capMicro, userId }) => {
       const ac = new AbortController();
       const onClose = () => { if (!res.writableFinished) ac.abort(); }; // client left before the stream ended: stop upstream
       res.once('close', onClose);
@@ -251,7 +251,7 @@ export default {
       let out;
       try {
         out = await streamComplete({
-          provider: src.provider, key: keyFor(src), model, system, messages, maxTokens, fetch: ctx.fetch ?? globalThis.fetch, signal: ac.signal, baseUrl: ollama.baseUrl,
+          provider: src.provider, key, model, system, messages, maxTokens, fetch: ctx.fetch ?? globalThis.fetch, signal: ac.signal, baseUrl: ollama.baseUrl,
           onOpen: () => { open = true; res.writeHead(200, SSE_HEADERS); res.flushHeaders(); },
           onDelta: (text) => sse({ type: 'delta', text }),
         });
@@ -263,7 +263,7 @@ export default {
         }
         // Accepted by the provider, so bill what it consumed: input, and at least the output text it produced.
         const p = e.partial ?? {};
-        settle(usageId, src.provider, model, p.inputTokens ?? estIn, Math.max(p.outputTokens ?? 0, Math.ceil((p.text ?? '').length / 3.5)));
+        settle(usageId, src.provider, model, p.inputTokens ?? estIn, Math.max(p.outputTokens ?? 0, Math.ceil(Buffer.byteLength(p.text ?? '') / 3.5)));
         if (e.name !== 'AbortError') { // a client that left gets nothing more
           if (!(e instanceof HttpError)) ctx.log?.('error', e);
           sse({ type: 'error', status: e.status ?? 500, message: e instanceof HttpError ? e.message : 'Internal error' });
@@ -320,14 +320,15 @@ export default {
         }
       }
 
+      const key = keyFor(src); // before the reservation: a key that cannot be opened must not cost anything
       // Reserve the worst case before awaiting anything, so concurrent requests cannot overspend the cap.
       const usageId = newId('use_');
       db.prepare('INSERT INTO ai_usage (id, key_id, user_id, model, input_tokens, output_tokens, cost_microusd, at) VALUES (?,?,?,?,0,0,?,?)')
         .run(usageId, src.id, user.id, model, estCost, Date.now());
-      if (body.stream === true) return streamReply(res, { src, model, system, messages, maxTokens, usageId, estIn, capMicro, userId: user.id });
+      if (body.stream === true) return streamReply(res, { src, key, model, system, messages, maxTokens, usageId, estIn, capMicro, userId: user.id });
       let out;
       try {
-        out = await complete({ provider: src.provider, key: keyFor(src), model, system, messages, maxTokens, fetch: ctx.fetch ?? globalThis.fetch, baseUrl: ollama.baseUrl });
+        out = await complete({ provider: src.provider, key, model, system, messages, maxTokens, fetch: ctx.fetch ?? globalThis.fetch, baseUrl: ollama.baseUrl });
       } catch (e) {
         // Only a provider refusal (4xx) is free. A timeout or dropped connection may still have run the call, so the reservation stays.
         if (e.notBilled) db.prepare('DELETE FROM ai_usage WHERE id = ?').run(usageId);

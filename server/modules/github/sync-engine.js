@@ -70,6 +70,7 @@ export function createEngine({ db, sync, clientFor }) {
       const repo = str(target?.repo, 'repo', { max: 100 });
       const branch = str(target?.branch, 'branch', { max: 255 });
       return exclusive(projectId, async () => {
+        if (linkOf(projectId)) throw new HttpError(409, 'This project is already linked to a repository. Unlink it first.'); // two link requests at once
         const gh = clientFor(userId);
         const head = await gh.getBranchHead(owner, repo, branch);
         const { tree } = await gh.getCommit(owner, repo, head);
@@ -213,6 +214,7 @@ export function createEngine({ db, sync, clientFor }) {
         const next = new Map(); // path -> sha of the tracked files at the new head
         const updated = [];
         const conflicts = [];
+        let room = MAX_FILES - local.size;
         for (const p of paths) {
           const baseSha = base.get(p);
           const remoteSha = remote.get(p)?.sha;
@@ -222,6 +224,9 @@ export function createEngine({ db, sync, clientFor }) {
             continue;
           }
           const t = remote.has(p) ? remoteText.get(p) ?? null : undefined; // undefined: deleted on the remote
+
+          // Files the import left out at the file limit look new on every pull; they stay out while there is no room.
+          if (t != null && baseSha === undefined && ours === undefined && --room < 0) continue;
 
           if (!ourMoved(p)) {
             if (t == null) { if (ours !== undefined) removes.push(p); continue; }

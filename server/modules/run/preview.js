@@ -78,7 +78,8 @@ export function previewHook() {
     send(ok ? 'result' : 'error', [value], true);
   });
 }
-const HOOK = `<script>(${previewHook})()</script>`;
+// One line, so line numbers in the console match the project's file. Comment lines go first or they would swallow the rest.
+const HOOK = `<script>(${String(previewHook).replace(/^\s*\/\/.*$/gm, '').replace(/\s*\n\s*/g, ' ')})()</script>`;
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const inject = (html) => {

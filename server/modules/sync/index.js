@@ -1,6 +1,6 @@
 // Module: sync. y-websocket compatible Yjs server on /yjs/<docName> plus in-process doc services for other modules.
 // Doc names: project:<id> (files map of Y.Text) and scene:<id>. One in-memory Y.Doc per name, persisted to yjs_docs.
-import { projectFiles } from '../../lib/project-files.js';
+import { projectFiles, changeSpan } from '../../lib/project-files.js';
 import * as Y from 'yjs';
 import * as syncProtocol from 'y-protocols/sync';
 import * as awarenessProtocol from 'y-protocols/awareness';
@@ -155,6 +155,7 @@ export default {
     const docHooks = { load: new Set(), unload: new Set() }; // fn(name, doc), before a doc is destroyed (history flushes here)
     const runHooks = (set, name, doc) => { for (const fn of set) { try { fn(name, doc); } catch (e) { ctx.log('error', e); } } };
     const conns = new Set();
+    const perUser = new Map(); // user id -> open sockets
     const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MSG });
     const heartbeat = createHeartbeat({ pingMs: lim.pingMs });
     const rate = createLimiter(lim.rate); // keyed by connection id
@@ -163,7 +164,8 @@ export default {
     const roleStmt = db.prepare('SELECT role FROM members WHERE project_id = ? AND user_id = ?');
     const roleOf = (projectId, userId) => roleStmt.get(projectId, userId)?.role ?? null;
 
-    const send = (conn, bytes) => sendBounded(conn.ws, bytes, lim.maxBuffered);
+    // slack: size of the full state sent on join, so a big project does not count a slow joiner as stuck.
+    const send = (conn, bytes) => sendBounded(conn.ws, bytes, lim.maxBuffered + (conn.slack ?? 0));
 
     function persist(room) {
       clearTimeout(room.saveTimer); room.saveTimer = null;
@@ -299,6 +301,16 @@ export default {
       if (files) room.pendingItems = room.doc.store.pendingStructs ? room.pendingItems + unintegrated(room.doc, dec.structs) : 0;
     }
 
+    // True when an awareness update touches a client that another person's connection owns: nobody may rename or hide a teammate.
+    function foreignPresence(room, conn, update) {
+      const dec = decoding.createDecoder(update);
+      for (let n = decoding.readVarUint(dec); n > 0; n--) {
+        const id = decoding.readVarUint(dec); decoding.readVarUint(dec); decoding.readVarString(dec);
+        for (const c of room.conns) if (c.user.id !== conn.user.id && c.controlled.has(id)) return true;
+      }
+      return false;
+    }
+
     // Sync step 1 is answered for everyone; viewers' step 2 and updates are dropped, never applied or relayed.
     function receive(room, conn, data) {
       const role = roleOf(conn.projectId, conn.user.id);
@@ -308,12 +320,17 @@ export default {
         const type = decoding.readVarUint(dec);
         if (type === MSG_SYNC) {
           const step = decoding.readVarUint(dec);
-          if (step === 0) return send(conn, frame(MSG_SYNC, (e) => syncProtocol.readSyncStep1(dec, e, room.doc)));
+          if (step === 0) {
+            const state = frame(MSG_SYNC, (e) => syncProtocol.readSyncStep1(dec, e, room.doc));
+            conn.slack = Math.max(conn.slack ?? 0, state.byteLength);
+            return send(conn, state);
+          }
           if (step > 2) throw new Error('unknown sync step');
           if (role !== 'Viewer') applyEdit(room, conn, decoding.readVarUint8Array(dec));
         } else if (type === MSG_AWARENESS) {
           if (data.byteLength > 8192) return conn.ws.close(1009, 'Presence too large');
-          awarenessProtocol.applyAwarenessUpdate(room.awareness, decoding.readVarUint8Array(dec), conn);
+          const update = decoding.readVarUint8Array(dec);
+          if (!foreignPresence(room, conn, update)) awarenessProtocol.applyAwarenessUpdate(room.awareness, update, conn);
         }
       } catch { conn.ws.close(1003, 'Malformed message'); }
     }
@@ -325,9 +342,10 @@ export default {
       if (!NAME_RE.test(name)) return ws.close(4400, 'Bad document name');
       const projectId = name.slice(name.indexOf(':') + 1);
       if (!roleOf(projectId, user.id)) return ws.close(4403, 'Not a project member');
-      if ([...conns].filter(c => c.user.id === user.id).length >= 20) return ws.close(4408, 'Too many live connections');
+      const open = perUser.get(user.id) ?? 0;
+      if (open >= 20) return ws.close(4408, 'Too many live connections');
       const conn = { ws, user, projectId, room: null, closed: false, controlled: new Set(), id: ++seq };
-      conns.add(conn);
+      conns.add(conn); perUser.set(user.id, open + 1);
       heartbeat.track(ws);
       const fail = (e) => { ctx.log('error', e); ws.close(1011, 'Internal error'); };
       // Messages are handled strictly in order, after the room has loaded.
@@ -337,7 +355,10 @@ export default {
         if (!rate.take(conn.id)) return ws.close(1008, 'Rate limit exceeded');
         if (isBinary) queue((room) => receive(room, conn, data));
       });
-      ws.on('close', () => { conn.closed = true; conns.delete(conn); rate.reset(conn.id); queue(() => leave(conn)); });
+      ws.on('close', () => { conn.closed = true; conns.delete(conn);
+        const left = perUser.get(user.id) - 1;
+        if (left > 0) perUser.set(user.id, left); else perUser.delete(user.id);
+        rate.reset(conn.id); queue(() => leave(conn)); });
     }
 
     wss.on('error', (e) => ctx.log('warn', 'yjs server', e.message));
@@ -367,7 +388,10 @@ export default {
           const files = projectFiles(doc);
           const t = files.get(path);
           if (!(t instanceof Y.Text)) files.set(path, new Y.Text(content));
-          else if (t.toString() !== content) { t.delete(0, t.length); t.insert(0, content); }
+          else if (t.toString() !== content) { // only the changed span, so edits still in flight keep their place
+            const c = changeSpan(t.toString(), content);
+            t.delete(c.start, c.del); t.insert(c.start, c.ins);
+          }
         }, 'server');
       },
       async deleteFile(projectId, path) {
@@ -386,6 +410,20 @@ export default {
         for (const c of [...conns]) if (c.projectId === projectId && c.user.id === userId) c.ws.close(4403, 'Removed from project');
       },
     };
+
+    // A deleted project's text goes with it: open rooms are dropped unsaved and the stored docs are removed.
+    ctx.services.projects?.onProjectDeleted((pid) => {
+      for (const name of [`project:${pid}`, `scene:${pid}`]) {
+        const room = rooms.get(name);
+        if (room) {
+          for (const c of room.conns) { c.room = null; c.ws.close(4403, 'Project deleted'); }
+          room.conns.clear(); room.dirtySince = null;
+          clearTimeout(room.saveTimer); clearTimeout(room.unloadTimer); clearTimeout(room.awareTimer);
+          rooms.delete(name); room.awareness.destroy(); room.doc.destroy();
+        }
+        db.prepare('DELETE FROM yjs_docs WHERE name = ?').run(name);
+      }
+    });
 
     closers.set(ctx, () => {
       heartbeat.close(); rate.close();

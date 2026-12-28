@@ -156,7 +156,12 @@ export function merge3(base, ours, theirs) {
         for (const l of ourLines) out.push(l);
       } else {
         conflicts++;
-        out.push('<<<<<<< Kiln', ...ourLines, '=======', ...theirLines, '>>>>>>> GitHub');
+        // loops, not spread: a spread of 100k+ lines overflows the call stack
+        out.push('<<<<<<< Kiln');
+        for (const l of ourLines) out.push(l);
+        out.push('=======');
+        for (const l of theirLines) out.push(l);
+        out.push('>>>>>>> GitHub');
       }
     }
     pos = c.end;

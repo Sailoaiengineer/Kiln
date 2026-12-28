@@ -65,8 +65,11 @@ export default {
     // a deleted file's last version expires with the rest.
     const ageStmt = db.prepare(`DELETE FROM history_versions WHERE created_at < ? AND (reason = 'delete' OR id != (SELECT h.id FROM history_versions h
       WHERE h.project_id = history_versions.project_id AND h.path = history_versions.path ORDER BY h.created_at DESC, h.rowid DESC LIMIT 1))`);
+    const ageProjectStmt = db.prepare(`DELETE FROM history_versions WHERE project_id = ? AND created_at < ? AND (reason = 'delete' OR id != (SELECT h.id FROM history_versions h
+      WHERE h.project_id = history_versions.project_id AND h.path = history_versions.path ORDER BY h.created_at DESC, h.rowid DESC LIMIT 1))`);
     const sizeStmt = db.prepare('SELECT COALESCE(SUM(size), 0) AS n FROM history_versions WHERE project_id = ?');
-    const oldestStmt = db.prepare('SELECT id, size FROM history_versions WHERE project_id = ? ORDER BY created_at, rowid LIMIT 100');
+    const oldestStmt = db.prepare(`SELECT id, size FROM history_versions WHERE project_id = ? AND (reason = 'delete' OR id != (SELECT h.id FROM history_versions h
+      WHERE h.project_id = history_versions.project_id AND h.path = history_versions.path ORDER BY h.created_at DESC, h.rowid DESC LIMIT 1)) ORDER BY created_at, rowid LIMIT 100`);
     const deleteStmt = db.prepare('DELETE FROM history_versions WHERE id = ?');
     const listStmt = db.prepare(`SELECT id, path, created_at AS createdAt, reason, size, authors FROM history_versions
       WHERE project_id = ? AND path = ? ORDER BY created_at DESC, rowid DESC LIMIT ${LIST_MAX}`);
@@ -77,9 +80,10 @@ export default {
     const projectStmt = db.prepare('SELECT 1 FROM projects WHERE id = ?');
     const pathsStmt = db.prepare('SELECT DISTINCT path FROM history_versions WHERE project_id = ?');
 
-    // Keeps at most perPath versions of a path, the age limit for all, and the project's content budget (oldest first).
+    // Keeps at most perPath versions of a path, the project's age limit (the hourly sweep covers the rest: a global pass on
+    // each save blocks the server), and the project's content budget (oldest first, sparing each live path's newest version).
     function retain(pid, path) {
-      ageStmt.run(Date.now() - cfg.maxAgeMs);
+      ageProjectStmt.run(pid, Date.now() - cfg.maxAgeMs);
       capStmt.run(pid, path, cfg.perPath);
       let total = sizeStmt.get(pid).n;
       while (total > cfg.budgetChars) {
@@ -288,7 +292,7 @@ export default {
       const doc = await ctx.services.sync.getDoc(DOC_PREFIX + pid);
       const files = projectFiles(doc);
       const current = files.get(path);
-      if (!(current instanceof Y.Text) && [...files.keys()].some((k) => k.startsWith(path + '/'))) throw new HttpError(409, 'A folder occupies this path');
+      if (!(current instanceof Y.Text) && [...files.keys()].some((k) => k.startsWith(path + '/') || path.startsWith(k + '/'))) throw new HttpError(409, 'A file or folder occupies this path');
       // savedVersionId is the version holding the live content: a new restore version, or the latest one if it already matches.
       let savedVersionId = null;
       if (current instanceof Y.Text) {

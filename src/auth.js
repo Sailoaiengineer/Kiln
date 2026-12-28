@@ -39,6 +39,16 @@ export const resetPassword = (token, password) => post('/api/auth/reset', { toke
 // OAuth starts with a full-page redirect (the server answers 302), so this returns a path to assign to location.href.
 export const oauthUrl = (provider) => `/api/auth/oauth/${encodeURIComponent(provider)}/start`;
 
+// Marks this tab as the one that asked to sign in, so a link carrying someone else's #auth= token is refused.
+const STARTED = 'kiln.oauth';
+export function startOAuth(provider) {
+  try { sessionStorage.setItem(STARTED, '1'); } catch { /* storage blocked */ }
+  location.href = oauthUrl(provider);
+}
+function startedHere() {
+  try { const on = sessionStorage.getItem(STARTED) === '1'; sessionStorage.removeItem(STARTED); return on; } catch { return false; }
+}
+
 // Reads #auth=<token> or #auth-error=<code> left by the OAuth callback, then strips the fragment from the URL.
 // Returns { signedIn: true }, { error: code }, or null when the page carries no auth fragment.
 export function consumeAuthFragment() {
@@ -47,7 +57,9 @@ export function consumeAuthFragment() {
   const error = params.get('auth-error');
   if (!token && !error) return null;
   history.replaceState(null, '', location.pathname + location.search);
+  const ours = startedHere();
   if (error) return { error };
+  if (!ours) return { error: 'state' };
   if (!/^[\w-]{20,}$/.test(token)) return { error: 'invalid' };
   setToken(token);
   return { signedIn: true };

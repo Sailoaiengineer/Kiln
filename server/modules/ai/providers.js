@@ -36,6 +36,7 @@ export const priceFor = (model, inputTokens) => {
 const NAMES = { anthropic: 'Anthropic', openai: 'OpenAI', google: 'Google Gemini', mistral: 'Mistral', ollama: 'Ollama' };
 const TIMEOUT_MS = 60_000;
 const IDLE_MS = 60_000; // streams: longest silence from the provider before we give up
+const STREAM_MAX_MS = 10 * 60_000; // streams: longest whole reply
 const MODELS_TTL_MS = 60_000; // Ollama model list: at most one /api/tags request a minute
 const CHARS_PER_TOKEN = 3.5; // billing estimate for output the provider gave no usage for
 
@@ -133,8 +134,10 @@ export async function streamComplete({ provider, key, model, system, messages, m
   const stop = () => ac.abort();
   let idle;
   const arm = () => { clearTimeout(idle); idle = setTimeout(stop, idleMs); };
+  const deadline = setTimeout(stop, STREAM_MAX_MS); // keep-alive frames re-arm the idle timer, so a stuck stream needs a hard end
+  deadline.unref?.();
   const clientGone = () => signal?.aborted === true;
-  const cleanup = () => { clearTimeout(idle); signal?.removeEventListener('abort', stop); };
+  const cleanup = () => { clearTimeout(idle); clearTimeout(deadline); signal?.removeEventListener('abort', stop); };
   const partial = (err) => Object.assign(err, { partial: acc });
   const upstreamError = () => partial(new HttpError(502, `${name} stopped the response before it finished. Try again.`));
   const abortError = () => partial(new DOMException('The client disconnected', 'AbortError'));
@@ -286,6 +289,6 @@ function failure(name, status) {
   const e = status === 401 || status === 403 ? new HttpError(502, `The key was rejected by ${name}. Check it in AI settings.`)
     : status === 429 ? new HttpError(429, `${name} is rate limiting this key. Try again in a minute.`)
       : new HttpError(502, `${name} returned HTTP ${status}`);
-  e.notBilled = status >= 400 && status < 500;
+  e.notBilled = status >= 400; // an error answer is never charged by the provider; a timeout or dropped connection may be
   return e;
 }

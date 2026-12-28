@@ -61,6 +61,7 @@ export function initFormat(ctx, sandbox, limits) {
     handle.closeStdin();
     const r = await handle.done;
     if (r.timedOut) throw new HttpError(504, 'Formatting took too long');
+    if (r.outputTruncated) throw new HttpError(413, 'The file is too large to format');
     if (r.code !== 0) throw new HttpError(422, 'Could not format: the file has syntax errors');
     return { text: out };
   }, { limit: { windowMs: MINUTE, max: 60, key: 'user' } });

@@ -20,6 +20,8 @@ services:
     build: .
     image: kiln-server:local
     init: true
+    # Longer than the server's own 20 s wait for running programs to stop.
+    stop_grace_period: 30s
     restart: unless-stopped
     read_only: true
     tmpfs:
@@ -44,6 +46,18 @@ services:
       KILN_TRUST_PROXY: ${KILN_TRUST_PROXY:-0}
       # Optional --runtime for run containers (runsc, sysbox-runc). Empty means the daemon's default runtime.
       KILN_DOCKER_RUNTIME: ${KILN_DOCKER_RUNTIME:-}
+      # Optional, see docs/DEPLOY.md. Empty means the default.
+      KILN_MAX_MEMBERS: ${KILN_MAX_MEMBERS:-}
+      KILN_MAX_RUNS: ${KILN_MAX_RUNS:-}
+      KILN_OLLAMA_URL: ${KILN_OLLAMA_URL:-}
+      KILN_OLLAMA_MODELS: ${KILN_OLLAMA_MODELS:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      KILN_RATE_IP_PER_MIN: ${KILN_RATE_IP_PER_MIN:-}
+      KILN_RATE_USER_PER_MIN: ${KILN_RATE_USER_PER_MIN:-}
+      KILN_RATE_WRITES_PER_MIN: ${KILN_RATE_WRITES_PER_MIN:-}
     ports:
       # Only the reverse proxy on this host reaches Kiln. Remove the 127.0.0.1 prefix to expose it directly (not advised).
       - "127.0.0.1:8787:8787"

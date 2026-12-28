@@ -26,6 +26,7 @@ const DEFAULT_PATH = '/usr/local/bin:/usr/bin:/bin';
 const DOCKER_DEFAULT_MEM_MB = 1024; // cgroup cap for a step with memMb null (JVM and Go reserve address space, not RAM)
 const DOCKER_NOFILE = 1024;
 const DOCKER_SOCKET = '/var/run/docker.sock';
+const MAX_STDIN_QUEUE = 1024 * 1024; // bytes waiting for a program that is not reading its input; more is dropped
 const STDIO_GRACE_MS = 1000; // after exit, wait this long for pipes to close (escaped grandchildren may hold them)
 const IMAGE_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/; // a leading '-' would be read by docker as an option
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -367,8 +368,8 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx
 
   const write = (data) => {
     if (st.finished || st.stdinEnded) return;
-    if (st.child) st.child.stdin.write(data);
-    else st.pending.push(data); // between steps or before the first spawn: delivered to the next step
+    if (st.child) { if (st.child.stdin.writableLength < MAX_STDIN_QUEUE) st.child.stdin.write(data); } // a program that never reads must not fill server memory
+    else if (st.pending.length < 1000) st.pending.push(data); // between steps or before the first spawn: delivered to the next step
   };
   // Closing stdin applies to every later step too: a program after an EOF-ed step gets EOF immediately.
   const closeStdin = () => {
@@ -574,8 +575,8 @@ async function openShell(o, ctx) {
     write(data) {
       if (killed) return;
       touch();
-      if (socket) socket.write(data);
-      else pendingInput.push(data);
+      if (socket) { if (socket.writableLength < MAX_STDIN_QUEUE) socket.write(data); }
+      else if (pendingInput.length < 1000) pendingInput.push(data);
     },
     resize(cols, rows) {
       size = { cols, rows };

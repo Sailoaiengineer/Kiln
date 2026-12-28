@@ -40,6 +40,8 @@ export function loadConfig(overrides = {}) {
     },
     // Members per project, Owner included. Accepting an invite or adding a member past this cap is refused with 409. Integer 2..500.
     maxMembers: intEnv('KILN_MAX_MEMBERS', 50, 2, 500),
+    // Programs running at once on the whole server; each docker run may use up to 1 GB of memory.
+    maxRuns: intEnv('KILN_MAX_RUNS', 32, 1, 10_000),
     // Set KILN_TRUST_PROXY=1 only when exactly one reverse proxy that appends to X-Forwarded-For sits in front of Kiln.
     // Otherwise clients can send their own X-Forwarded-For and dodge the per-IP limits.
     trustProxy: env.KILN_TRUST_PROXY === '1' || env.KILN_TRUST_PROXY === 'true',

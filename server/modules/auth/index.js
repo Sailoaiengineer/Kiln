@@ -24,9 +24,17 @@ const SIGNUP_IP = { windowMs: 60 * MINUTE, max: 5, key: 'ip' };
 const EMAIL_FAILURES = { windowMs: 15 * MINUTE, max: 10 };
 const PASSWORD_FAILURES = { windowMs: 15 * MINUTE, max: 5 };
 
+// scrypt shares libuv's 4 threads with fs, so a login burst must leave one free or every static file read stalls.
+let hashing = 0;
+const hashQueue = [];
+async function scryptLimited(...args) {
+  if (hashing >= 3) await new Promise((r) => hashQueue.push(r)); else hashing++;
+  try { return await scryptAsync(...args); } finally { const next = hashQueue.shift(); if (next) next(); else hashing--; }
+}
+
 export async function hashPassword(password) {
   const salt = randomBytes(16);
-  const key = await scryptAsync(password, salt, KEY_LEN, SCRYPT);
+  const key = await scryptLimited(password, salt, KEY_LEN, SCRYPT);
   return `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${salt.toString('hex')}$${key.toString('hex')}`;
 }
 
@@ -35,7 +43,7 @@ export async function verifyPassword(password, stored) {
   const [alg, N, r, p, salt, hash] = String(stored ?? '').split('$');
   if (alg !== 'scrypt' || !salt || !hash) return false;
   const expected = Buffer.from(hash, 'hex');
-  const key = await scryptAsync(password, Buffer.from(salt, 'hex'), expected.length, { N: +N, r: +r, p: +p });
+  const key = await scryptLimited(password, Buffer.from(salt, 'hex'), expected.length, { N: +N, r: +r, p: +p });
   return timingSafeEqual(key, expected);
 }
 
@@ -136,9 +144,10 @@ export default {
       // Over-long input is treated as a wrong password, so the scrypt cost stays bounded.
       const password = typeof body.password === 'string' && body.password.length <= 200 ? body.password : '';
       gate(res, emailFailures, email);
+      emailFailures.take(email); // counted before the slow check, so a parallel burst cannot all pass the gate
       const row = db.prepare(`SELECT ${USER_COLS}, password_hash FROM users WHERE email = ?`).get(email);
       const ok = (await services.verifyPassword(password, row?.password_hash || DUMMY_HASH)) && Boolean(row?.password_hash);
-      if (!ok) { emailFailures.take(email); throw new HttpError(401, INVALID); }
+      if (!ok) throw new HttpError(401, INVALID);
       emailFailures.reset(email);
       return { token: createSession(db, row.id), user: publicUser(row) };
     }, { public: true, limit: LOGIN_IP });
@@ -171,7 +180,8 @@ export default {
       // An OAuth-only account has no password to confirm: the signed-in session is the proof for its first one.
       if (row?.password_hash) {
         const current = str(body.current, 'current', { max: 200 });
-        if (!(await services.verifyPassword(current, row.password_hash))) { passwordFailures.take(user.id); throw new HttpError(403, 'Current password is incorrect'); }
+        passwordFailures.take(user.id); // before the slow check, as in login
+        if (!(await services.verifyPassword(current, row.password_hash))) throw new HttpError(403, 'Current password is incorrect');
         passwordFailures.reset(user.id);
       }
       const hash = await hashPassword(next);

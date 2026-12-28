@@ -96,11 +96,12 @@ export default {
     const dir = join(config.dataDir, 'assets');
     const fileOf = (id) => join(dir, id + '.glb');
     await mkdir(dir, { recursive: true });
+    const uploading = new Set(); // file names written but not yet in the table: not orphans
     ctx.services.scene = { validateSceneObject };
     // Deleting a project cascades its asset rows; sweep files that no longer have a row.
     ctx.services.projects?.onProjectDeleted?.(async () => {
       const known = new Set(db.prepare('SELECT id FROM assets').all().map((r) => r.id + '.glb'));
-      for (const f of await readdir(dir)) if (f.endsWith('.glb') && !known.has(f)) await rm(join(dir, f), { force: true });
+      for (const f of await readdir(dir)) if (f.endsWith('.glb') && !known.has(f) && !uploading.has(f)) await rm(join(dir, f), { force: true });
     });
 
     // Loads an asset the user may see; 404 for unknown ids and for non-members.
@@ -125,8 +126,9 @@ export default {
       const name = cleanName(query.name) || 'model.glb';
       if (name.length > 80) throw new HttpError(400, 'name must be 1-80 characters');
       const id = newId('a_'); // never derived from user input: it becomes the file name
-      await writeFile(fileOf(id), body);
+      uploading.add(id + '.glb');
       try {
+        await writeFile(fileOf(id), body);
         return tx(db, () => {
           const used = db.prepare('SELECT COALESCE(SUM(size), 0) AS used FROM assets WHERE project_id = ?').get(params.id).used;
           if (used + body.length > PROJECT_QUOTA) throw new HttpError(413, 'Project asset quota (200 MB) exceeded');
@@ -137,7 +139,7 @@ export default {
       } catch (e) {
         await rm(fileOf(id), { force: true });
         throw e;
-      }
+      } finally { uploading.delete(id + '.glb'); }
     }, { raw: true, limit: MAX_ASSET, check: ({ params, user }) => requireRole(db, params.id, user.id, 'Editor') });
 
     router.get('/api/projects/:id/assets', ({ params, user }) => {

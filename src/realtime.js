@@ -4,12 +4,13 @@ import { wsUrl } from './api.js';
 const listeners = new Map(); // type -> Set<fn>
 const pending = new Map(); // id -> {resolve, reject, timer}
 const onOpen = new Set(); // fns re-run after every (re)connect, e.g. re-subscribe
-let ws, seq = 0, backoff = 500, wanted = false, queue = [];
+let ws, seq = 0, backoff = 500, retry, wanted = false, queue = [];
 
 export const connected = () => ws?.readyState === 1;
 
 export function connect() {
   wanted = true;
+  clearTimeout(retry);
   if (ws && ws.readyState <= 1) return;
   ws = new WebSocket(wsUrl('/ws'));
   ws.onopen = () => { backoff = 500; emit('rt.open', {}); for (const fn of onOpen) fn(); for (const m of queue.splice(0)) ws.send(m); };
@@ -25,11 +26,11 @@ export function connect() {
   ws.onclose = () => {
     emit('rt.close', {});
     for (const [id, p] of pending) { clearTimeout(p.timer); p.reject(new Error('Disconnected')); pending.delete(id); }
-    if (wanted) setTimeout(connect, backoff = Math.min(backoff * 2, 10000));
+    if (wanted) retry = setTimeout(connect, backoff = Math.min(backoff * 2, 10000));
   };
 }
 
-export function disconnect() { wanted = false; ws?.close(); }
+export function disconnect() { wanted = false; clearTimeout(retry); ws?.close(); }
 
 function emit(t, m) {
   for (const fn of listeners.get(t) ?? []) fn(m);

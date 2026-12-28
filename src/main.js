@@ -9,7 +9,7 @@ import { languageForPath } from './languages/registry.js';
 import { api, get, post, patch, put, del, getToken, setToken } from './api.js';
 import * as rt from './realtime.js';
 import * as auth from './auth.js';
-import { openDoc, setLocalUser } from './sync/provider.js';
+import { openDoc, setLocalUser, hasUnsent } from './sync/provider.js';
 import { filesMap, listTree, createFile, renameFile, deleteFile, observeFiles, checkPath } from './sync/files.js';
 import { mountRunPanel } from './run/run-panel.js';
 import { mountPreview } from './run/preview.js';
@@ -369,7 +369,7 @@ function pickFromPc(folder) {
       let rel = f.webkitRelativePath ? f.webkitRelativePath.split('/').slice(1).join('/') : f.name;
       if (!rel || /(^|\/)(\.git|node_modules)\//.test(rel) || f.size > 1_000_000) { skipped++; continue; }
       try {
-        const text = await f.text();
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(await f.arrayBuffer()); // throws on other encodings instead of storing broken letters
         if (text.includes('\0')) { skipped++; continue; }
         if (filesMap(P.proj.doc).has(rel)) { skipped++; continue; }
         createFile(P.proj.doc, rel, text); added++; firstPath ??= rel;
@@ -377,7 +377,7 @@ function pickFromPc(folder) {
     }
     renderTree();
     if (firstPath) openFile(firstPath);
-    toast(`Added ${added} file${added === 1 ? '' : 's'}${skipped ? `, skipped ${skipped} (binary, too big or already there)` : ''}`, added ? 'circle-check' : 'info');
+    toast(`Added ${added} file${added === 1 ? '' : 's'}${skipped ? `, skipped ${skipped} (not UTF-8 text, too big or already there)` : ''}`, added ? 'circle-check' : 'info');
   };
   inp.click();
 }
@@ -735,7 +735,7 @@ function renderSearch() {
       }
     });
     const hits = r.files.reduce((n, f) => n + f.matches.length, 0);
-    toast(`Replaced ${plural(hits, 'match')} in ${plural(r.files.length, 'file')}`);
+    toast(`Replaced ${hits} match${hits === 1 ? '' : 'es'} in ${plural(r.files.length, 'file')}`);
     run();
   }
 
@@ -1135,7 +1135,7 @@ const A = {
   'sign-mode': () => { signMode = signMode === 'in' ? 'up' : 'in'; $('#app').innerHTML = signinHtml(); initSigninArt(); loadProviders(); },
   oauth: (b) => {
     const p = b.dataset.v;
-    if (!deskSignIn) { location.href = auth.oauthUrl(p); return; }
+    if (!deskSignIn) { auth.startOAuth(p); return; }
     const back = (msg) => { cancelDesktopSignIn(); $('#app').innerHTML = signinHtml(); initSigninArt(); loadProviders(); if (msg) { $('#si-err').style.color = ''; $('#si-err').textContent = msg; } };
     if (!deskSignIn[p].configured) return showSignInSetup(p, deskSignIn[p], { back });
     startDesktopSignIn(p, { say: (m) => { const el = $('#si-err'); if (el) { el.style.color = ''; el.textContent = m; } }, onToken: () => boot() });
@@ -1381,7 +1381,12 @@ rt.on('project.member', async (m) => {
   if (S.route === 'prefs') loadSettingsData();
 });
 rt.onReconnect(() => { if (S.project) rt.send({ t: 'presence.join', projectId: S.project }); });
-addEventListener('kiln:signed-out', () => { if (S.route !== 'signin') signOutLocal(); });
+addEventListener('kiln:signed-out', () => {
+  if (S.route === 'signin') return;
+  // Signing out drops the open document, so text the server never got stays on screen until the person has copied it.
+  if (hasUnsent()) return dialog('Your session ended', '<p>Some of your latest edits have not been saved. Copy them, then reload the page to sign in again.</p>');
+  signOutLocal();
+});
 
 // Commands that need this file's internals. Palette commands register in shell/palette.js.
 const goTo = (r) => (location.hash === '#' + r ? route() : (location.hash = r));

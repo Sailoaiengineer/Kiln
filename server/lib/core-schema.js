@@ -32,4 +32,7 @@ export const coreMigrations = [{
     added_at INTEGER NOT NULL,
     PRIMARY KEY (project_id, user_id)
   );`,
+}, {
+  id: 'core-002',
+  sql: 'CREATE INDEX sessions_user ON sessions (user_id); CREATE INDEX sessions_expiry ON sessions (expires_at);',
 }];

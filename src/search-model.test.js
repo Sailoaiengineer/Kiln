@@ -80,3 +80,13 @@ test('changeSpan: one span that turns a into b, leaving the untouched ends alone
   }
   assert.deepEqual(changeSpan('hello world', 'hello there'), { start: 6, del: 5, ins: 'there' });
 });
+
+test('replaceInText changes exactly the matches the search listed', () => {
+  const re = { regex: true };
+  assert.equal(replaceInText('abc\nxyz\n', 'x*', re, '-'), 'abc\n-yz\n'); // empty matches are skipped
+  assert.equal(replaceInText('foo 1\nfoo 2\n', '^foo', re, 'bar'), 'bar 1\nbar 2\n');
+  assert.equal(replaceInText('a;\r\nb;\r\n', ';$', re, ''), 'a\r\nb\r\n');
+  assert.equal(replaceInText('ab', '(a)(?<n>b)', re, '$2$1$$$&$<n>$3'), 'ba$abb$3');
+  assert.equal(findInText('a;\r\nb;\r\n', buildMatcher(';$', re).re).length, 2);
+  assert.equal(findInText('café caf', buildMatcher('caf', { wholeWord: true }).re).length, 1);
+});

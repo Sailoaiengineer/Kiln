@@ -71,6 +71,7 @@ Put these in `.env` next to `docker-compose.yml`. `chmod 600 .env`, and never co
 | `KILN_TRUST_PROXY` | recommended | `1` when exactly one reverse proxy that appends to `X-Forwarded-For` sits in front of Kiln. Without it, rate limits see the proxy's address for every user. Leave it unset with no proxy. |
 | `KILN_DOCKER_RUNTIME` | no | `--runtime` for run containers, e.g. `runsc`. Empty means the daemon's default. |
 | `KILN_MAX_MEMBERS` | no | Members per project (default 50). |
+| `KILN_MAX_RUNS` | no | Programs running at once on the whole server (default 32). Each may use up to 1 GB of memory, so size it to the machine. |
 | `KILN_OLLAMA_URL` | no | Base URL of a local Ollama server, e.g. `http://192.168.1.20:11434`. Unset turns Ollama off. Only the server reads it, so no member or request can make Kiln fetch another address. Inside Docker, `localhost` is the container itself: use the host's LAN address. |
 | `KILN_OLLAMA_MODELS` | no | Comma list of Ollama model names to offer, e.g. `llama3.2,qwen2.5`. Empty asks `<KILN_OLLAMA_URL>/api/tags`, at most once a minute. Ollama usage costs nothing, so the monthly USD cap never stops it; the 20 requests a minute per user limit still applies. |
 | `KILN_RATE_IP_PER_MIN`, `KILN_RATE_USER_PER_MIN`, `KILN_RATE_WRITES_PER_MIN` | no | Request limits (600, 600 and 240 per minute by default). |

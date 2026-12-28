@@ -357,6 +357,7 @@ function main() {
       appWin.loadURL(new URL(route, appBase).href);
     } else {
       pendingRoute = route;
+      if (process.platform === 'darwin' && app.isReady() && BrowserWindow.getAllWindows().length === 0) openFromSettings(); // macOS keeps running with no window
     }
   }
 

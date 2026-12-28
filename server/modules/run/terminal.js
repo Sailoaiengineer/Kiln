@@ -296,6 +296,10 @@ export function initTerminal(ctx, runner) {
     }
   });
 
+  ctx.services.projects?.onProjectDeleted((projectId) => {
+    for (const t of [...terms.values()]) if (t.projectId === projectId) closeTerm(t, 1);
+  });
+
   return {
     closeAll: () => {
       const ended = [...terms.values()].map((t) => t.ended ?? Promise.resolve());

@@ -6,9 +6,11 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function buildMatcher(query, { matchCase = false, wholeWord = false, regex = false } = {}) {
   if (!query) return { re: null, error: '' };
   let src = regex ? query : escapeRe(query);
-  if (wholeWord) src = `(?<!\\w)(?:${src})(?!\\w)`;
+  // Accented letters are part of a word too; that needs the u flag, which rejects some regexes people type, so plain mode only.
+  const word = regex ? '\\w' : '[\\p{L}\\p{N}_]';
+  if (wholeWord) src = `(?<!${word})(?:${src})(?!${word})`;
   try {
-    return { re: new RegExp(src, matchCase ? 'g' : 'gi'), error: '' };
+    return { re: new RegExp(src, (matchCase ? 'g' : 'gi') + (wholeWord && !regex ? 'u' : '')), error: '' };
   } catch (e) {
     return { re: null, error: e.message };
   }
@@ -18,7 +20,7 @@ export function buildMatcher(query, { matchCase = false, wholeWord = false, rege
 export function findInText(text, re) {
   const out = [];
   if (!re) return out;
-  text.split('\n').forEach((lineText, i) => {
+  text.split(/\r?\n/).forEach((lineText, i) => {
     for (const m of lineText.matchAll(re)) {
       if (m[0].length) out.push({ line: i + 1, col: m.index + 1, len: m[0].length, lineText });
     }
@@ -69,20 +71,27 @@ export function searchFiles(entries, query, opts = {}) {
   return { files, error: '' };
 }
 
-// The text with every match replaced. Regex mode expands $1 style references; plain mode inserts the text as typed.
-// shortcut: a regex that can match empty text also inserts at those spots, upgrade: skip zero-length matches here too.
+// $1, $<name>, $& and $$ in a regex replacement, as String.replace expands them.
+const expand = (template, match, groups, named) => template.replace(/\$(\$|&|\d{1,2}|<[^>]*>)/g, (raw, key) => {
+  if (key === '$') return '$';
+  if (key === '&') return match;
+  if (key[0] === '<') return named ? named[key.slice(1, -1)] ?? '' : raw;
+  if (+key >= 1 && +key <= groups.length) return groups[key - 1] ?? '';
+  if (key.length === 2 && +key[0] >= 1 && +key[0] <= groups.length) return (groups[key[0] - 1] ?? '') + key[1];
+  return raw;
+});
+
+// The text with every match replaced: exactly the matches findInText lists (line by line, empty matches skipped).
+// Regex mode expands $1 style references; plain mode inserts the text as typed.
 export function replaceInText(text, query, opts = {}, replacement = '') {
   const { re } = buildMatcher(query, opts);
   if (!re) return text;
-  return text.replace(re, opts.regex ? replacement : () => replacement);
+  const swap = (match, ...rest) => {
+    if (!match || !opts.regex) return match && replacement;
+    const named = typeof rest.at(-1) === 'object' ? rest.pop() : null;
+    return expand(replacement, match, rest.slice(0, -2), named);
+  };
+  return text.split(/(\r?\n)/).map((part, i) => (i % 2 ? part : part.replace(re, swap))).join('');
 }
 
-// The single span that turns `a` into `b`: { start, del, ins }. Applying it keeps text outside the span (and collaborators' cursors) intact.
-export function changeSpan(a, b) {
-  const max = Math.min(a.length, b.length);
-  let start = 0;
-  while (start < max && a[start] === b[start]) start++;
-  let end = 0;
-  while (end < max - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
-  return { start, del: a.length - start - end, ins: b.slice(start, b.length - end) };
-}
+export { changeSpan } from '../server/lib/project-files.js';

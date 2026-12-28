@@ -151,7 +151,7 @@ function ruby(lines, rel) {
 
 // PHP (log and display copies are both matched; parseDiagnostics dedupes): `... in /abs/file.php on line 3`
 function php(lines, rel) {
-  const re = /^(?:PHP )?(Parse error|Fatal error|Warning|Notice|Deprecated): (.+?) in (.+?)(?::| on line )(\d+)$/;
+  const re = /^(?:PHP )?(Parse error|Fatal error|Warning|Notice|Deprecated): (.+) in (.+?)(?::| on line )(\d+)$/;
   return lines.flatMap((l) => {
     const m = re.exec(l);
     const file = m && rel(m[3]);
@@ -161,7 +161,7 @@ function php(lines, rel) {
 
 // Bash: file.sh: line 2: msg. Context lines that start with a backtick are not diagnostics.
 function bash(lines, rel) {
-  const re = /^(\S+?): line (\d+): (.+)$/;
+  const re = /^(.+?): line (\d+): (.+)$/;
   return lines.flatMap((l) => {
     const m = re.exec(l);
     if (!m || m[3].startsWith('`') || !/\.(sh|bash)$/.test(m[1])) return [];
@@ -394,11 +394,14 @@ const PARSERS = new Map([
   ['racket', racket], ['prolog', prolog], ['clojure', clojure], ['scala', plain(scala)],
 ]);
 
+// The parsers' regexes backtrack: time grows with the square of the line length, and they run on the server's event loop.
+const MAX_LINE = 2000;
+
 // Diagnostics for one language's output, deduplicated and capped at MAX. Unknown languages give [].
 export function parseDiagnostics(languageId, output, workdir) {
   const parse = PARSERS.get(languageId);
   if (!parse || !output) return [];
-  const found = parse(String(output).split(/\r?\n/), projectPaths(workdir));
+  const found = parse(String(output).split(/\r?\n/).map((l) => l.slice(0, MAX_LINE)), projectPaths(workdir));
   const seen = new Set();
   return found
     .filter((d) => {

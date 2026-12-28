@@ -92,6 +92,7 @@ Desktop app in dev: `npm run build && (cd desktop && npm install) && npm run des
 | `KILN_SANDBOX` | `process` (dev), `docker` (production) | How user code runs, see below |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | | Turns on GitHub sign-in and "Connect with GitHub" for repo sync |
 | `KILN_MAX_MEMBERS` | `50` | Members allowed per project |
+| `KILN_MAX_RUNS` | `32` | Programs running at once on the whole server; more are refused with "server is busy" |
 | `KILN_TRUST_PROXY` | off | Set to `1` behind a reverse proxy so rate limits use the real client IP |
 | `KILN_DOCKER_RUNTIME` | | Optional container runtime for code runs, such as `runsc` (gVisor) |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | | Turns on Google sign-in |

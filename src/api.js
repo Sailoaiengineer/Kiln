@@ -1,7 +1,8 @@
 // HTTP client for the Kiln server. The session token lives in localStorage; every call sends it as a Bearer header.
 const KEY = 'kiln.token';
-export const getToken = () => localStorage.getItem(KEY);
-export const setToken = (t) => (t ? localStorage.setItem(KEY, t) : localStorage.removeItem(KEY));
+let memory = null; // used when the browser blocks site storage: the session then lasts until the page closes
+export const getToken = () => { try { return localStorage.getItem(KEY); } catch { return memory; } };
+export const setToken = (t) => { memory = t; try { if (t) localStorage.setItem(KEY, t); else localStorage.removeItem(KEY); } catch { /* kept in memory */ } };
 
 export class ApiError extends Error {
   constructor(status, message, data) { super(message); this.status = status; this.data = data; }

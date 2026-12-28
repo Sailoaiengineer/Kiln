@@ -35,6 +35,14 @@ function flush() {
   if (styleEl.textContent !== css) styleEl.textContent = css;
 }
 
+// Monaco gives every line the same ending, so a file that mixes CRLF with others would put each edit at the wrong offset.
+// Only deletes, so two people opening the file at once end up with the same text.
+function evenLineEndings(ytext) {
+  const text = ytext.toString();
+  if (!text.includes('\r\n') || !/(?<!\r)\n|\r(?!\n)/.test(text)) return;
+  ytext.doc.transact(() => { for (let i = text.lastIndexOf('\r\n'); i >= 0; i = i ? text.lastIndexOf('\r\n', i - 1) : -1) ytext.delete(i, 1); });
+}
+
 export function bindEditor(editor, model, ytext, awareness) {
   const doc = ytext.doc;
   const dom = editor.getDomNode();
@@ -49,6 +57,7 @@ export function bindEditor(editor, model, ytext, awareness) {
       return typeof v === 'function' ? v.bind(target) : v;
     },
   });
+  if (!editor.getRawOptions().readOnly) evenLineEndings(ytext);
   const binding = new MonacoBinding(ytext, model, new Set([tracked]), awareness);
 
   // Name label shows for 2 s after a remote client changes this file.
