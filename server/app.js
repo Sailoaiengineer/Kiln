@@ -48,10 +48,13 @@ export async function createApp(overrides = {}) {
 
   // Live sockets (/ws and /yjs alike) whose session may be revoked. Every ~5 s a socket whose session is gone is destroyed,
   // so logout or a password change ends them. Hub and sync code never see revocation, so it is enforced here.
-  const liveSockets = new Set(); // { socket, tokenHash }
-  const sessionAlive = db.prepare('SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at > ?');
+  // One query per sweep for all sessions in use: a lookup per socket stalled the server for tens of ms at 10,000 sockets.
+  const liveSockets = new Map(); // tokenHash -> Set<socket>
+  const sessionsAlive = db.prepare('SELECT token_hash FROM sessions WHERE expires_at > ? AND token_hash IN (SELECT value FROM json_each(?))');
   const sweep = setInterval(() => {
-    for (const c of liveSockets) if (!sessionAlive.get(c.tokenHash, Date.now())) c.socket.destroy();
+    if (!liveSockets.size) return;
+    const alive = new Set(sessionsAlive.all(Date.now(), JSON.stringify([...liveSockets.keys()])).map((r) => r.token_hash));
+    for (const [hash, socks] of liveSockets) if (!alive.has(hash)) for (const s of socks) s.destroy();
   }, overrides.sessionSweepMs ?? 5000);
   sweep.unref();
 
@@ -89,9 +92,10 @@ export async function createApp(overrides = {}) {
     catch { socket.write('HTTP/1.1 400 Bad Request\r\n\r\n'); return socket.destroy(); }
     const user = auth(req);
     if (!user) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
-    const conn = { socket, tokenHash: sha256(tokenOf(req) ?? '') };
-    liveSockets.add(conn);
-    socket.on('close', () => liveSockets.delete(conn));
+    const tokenHash = sha256(tokenOf(req) ?? '');
+    if (!liveSockets.has(tokenHash)) liveSockets.set(tokenHash, new Set());
+    liveSockets.get(tokenHash).add(socket);
+    socket.on('close', () => { const set = liveSockets.get(tokenHash); set?.delete(socket); if (!set?.size) liveSockets.delete(tokenHash); });
     if (url.pathname === '/ws') return hub.wss.handleUpgrade(req, socket, head, (ws) => hub.attach(ws, user));
     const u = upgrades.find((x) => url.pathname.startsWith(x.prefix));
     if (u) return u.fn(req, socket, head, user, url);
