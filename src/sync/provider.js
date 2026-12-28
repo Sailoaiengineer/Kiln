@@ -54,6 +54,7 @@ function connect(e) {
     if (e.socket === ws) e.socket = null;
     if (e.closed) return;
     if ([NO_ACCESS, 1003, 1009, 4408].includes(ev.code)) e.resolveSynced(false);
+    if ([1003, 1009].includes(ev.code)) e.unsent = true; // the refused edit is only in this tab: warn before it closes
     if ([1003, 1009, 4408].includes(ev.code)) return setStatus(e, 'rejected');
     if (ev.code === NO_ACCESS) return setStatus(e, 'denied'); // not a member: do not retry
     setStatus(e, 'offline');

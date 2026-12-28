@@ -112,6 +112,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
 
   function setRunning(on) {
     running = on;
+    runBtn.closest('.run-bar').hidden = !on; // the bar appears while a program runs, so there is always a Stop button
     runBtn.innerHTML = `${icon(on ? 'square' : 'play', 14)}<span>${on ? 'Stop' : 'Run'}</span>`;
     runBtn.title = on ? 'Stop' : 'Run (Ctrl+Enter)';
     refresh();

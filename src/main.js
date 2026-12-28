@@ -243,6 +243,7 @@ function renderTabs() {
   // Middle-click closes a tab, as in VS Code. mousedown stops the browser's auto-scroll on it.
   el.onmousedown = (e) => { if (e.button === 1 && e.target.closest('.tab')) e.preventDefault(); };
   el.onauxclick = (e) => { const t = e.target.closest('.tab'); if (e.button === 1 && t) closeTab(t.dataset.path); };
+  $('.tab.on', el)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   renderCrumbs();
 }
 // Awareness fires on every cursor move: re-draw the tree only when who-has-what-open changed.
@@ -364,23 +365,32 @@ function pickFromPc(folder) {
   const inp = document.createElement('input');
   inp.type = 'file'; inp.multiple = true;
   if (folder) inp.webkitdirectory = true;
-  inp.onchange = async () => {
-    let added = 0, skipped = 0, firstPath = null;
-    for (const f of inp.files) {
-      let rel = f.webkitRelativePath ? f.webkitRelativePath.split('/').slice(1).join('/') : f.name;
-      if (!rel || /(^|\/)(\.git|node_modules)\//.test(rel) || f.size > 1_000_000) { skipped++; continue; }
-      try {
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(await f.arrayBuffer()); // throws on other encodings instead of storing broken letters
-        if (text.includes('\0')) { skipped++; continue; }
-        if (filesMap(P.proj.doc).has(rel)) { skipped++; continue; }
-        createFile(P.proj.doc, rel, text); added++; firstPath ??= rel;
-      } catch { skipped++; }
-    }
-    renderTree();
-    if (firstPath) openFile(firstPath);
-    toast(`Added ${added} file${added === 1 ? '' : 's'}${skipped ? `, skipped ${skipped} (not UTF-8 text, too big or already there)` : ''}`, added ? 'circle-check' : 'info');
-  };
+  inp.onchange = () => importFiles(inp.files);
   inp.click();
+}
+// Files go to the server in batches: one update per file trips its frame limit, and one update over 2 MB is refused.
+const IMPORT_BATCH = 1_000_000, MAX_FILES = 2000; // MAX_FILES: the server's limit per project
+async function importFiles(files) {
+  const owner = P, doc = P.proj.doc;
+  let batch = [], bytes = 0;
+  const flush = () => { doc.transact(() => { for (const [rel, text] of batch) { try { createFile(doc, rel, text); added++; firstPath ??= rel; } catch { skipped++; } } }); batch = []; bytes = 0; };
+  let added = 0, skipped = 0, firstPath = null;
+  for (const f of files) {
+    let rel = f.webkitRelativePath ? f.webkitRelativePath.split('/').slice(1).join('/') : f.name;
+    if (!rel || /(^|\/)(\.git|node_modules)\//.test(rel) || f.size > 1_000_000) { skipped++; continue; }
+    try {
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(await f.arrayBuffer()); // throws on other encodings instead of storing broken letters
+      if (P !== owner) return; // switched project while reading
+      if (text.includes('\0')) { skipped++; continue; }
+      if (bytes + f.size > IMPORT_BATCH) flush();
+      if (filesMap(doc).size + batch.length >= MAX_FILES) { skipped++; continue; }
+      batch.push([rel, text]); bytes += f.size;
+    } catch { skipped++; }
+  }
+  flush();
+  renderTree();
+  if (firstPath) openFile(firstPath);
+  toast(`Added ${added} file${added === 1 ? '' : 's'}${skipped ? `, skipped ${skipped} (not UTF-8 text, too big, already there or past the 2000-file limit)` : ''}`, added ? 'circle-check' : 'info');
 }
 
 // ---------- Run panel + live preview (group 1) ----------
@@ -1368,6 +1378,16 @@ document.addEventListener('submit', async (e) => {
     return;
   }
 });
+// Files dropped from the computer are imported; without this the browser leaves the app to show the file.
+const hasFiles = (e) => !!e.dataTransfer?.types.includes('Files');
+addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+addEventListener('drop', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); e.stopPropagation(); // before Monaco pastes the file's name
+  if (!P || !isWork()) return;
+  if (!canEdit()) return toast('Viewers can’t add files', 'info');
+  importFiles([...e.dataTransfer.files]);
+}, true);
 // drag assets into the viewport
 document.addEventListener('dragstart', (e) => { const a = e.target.closest?.('.asset'); if (a) e.dataTransfer.setData('text/kiln-asset', `${a.dataset.kind}:${a.dataset.id}`); });
 document.addEventListener('dragover', (e) => { if (e.target.closest?.('#viewport')) e.preventDefault(); });
