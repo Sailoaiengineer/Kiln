@@ -61,6 +61,4 @@ export const VSCODE_KEYMAP = [
 ];
 
 // Kiln keys that differ from VS Code on purpose or for now. The test reports these and accepts them.
-export const KILN_KEY_GAPS = {
-  'workbench.action.files.newFile': { keys: 'Ctrl+Alt+N', why: 'VS Code uses Ctrl+N for New Untitled Text File (File > New Text File)' },
-};
+export const KILN_KEY_GAPS = {};

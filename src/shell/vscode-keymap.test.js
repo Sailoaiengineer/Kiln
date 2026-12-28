@@ -31,6 +31,10 @@ test('every registered command with keys matches VS Code\'s Windows default (or 
   assert.deepEqual(problems, []);
 });
 
+test('New Untitled File is Ctrl+N, as in VS Code', () => {
+  assert.equal(registered.find((c) => c.id === 'workbench.action.files.newFile')?.keys, 'Ctrl+N');
+});
+
 test('menu hints show the same keys as the table', () => {
   const hints = [];
   const walk = (items) => items.forEach((it) => {

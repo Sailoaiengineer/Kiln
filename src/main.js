@@ -1354,7 +1354,7 @@ function signOutLocal() {
 
 // Explorer and editor commands for the shared registry (menus, keys, palette). VS Code ids and default keys.
 registerCommands([
-  { id: 'workbench.action.files.newFile', title: 'New Untitled File', category: 'File', keys: 'Ctrl+Alt+N', when: () => !!P, run: newUntitled },
+  { id: 'workbench.action.files.newFile', title: 'New Untitled File', category: 'File', keys: 'Ctrl+N', when: () => !!P, run: newUntitled },
   { id: 'workbench.action.files.openFile', title: 'Open File...', category: 'File', when: () => !!P, run: () => pickFromPc(false) },
   { id: 'workbench.action.files.openFolder', title: 'Open Folder...', category: 'File', when: () => !!P, run: () => pickFromPc(true) },
   { id: 'workbench.action.files.save', title: 'Save', category: 'File', keys: 'Ctrl+S', when: () => !!P, run: saveFile },

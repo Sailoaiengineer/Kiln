@@ -25,3 +25,10 @@ test('findBinding picks the enabled command with matching keys', () => {
   assert.equal(findBinding(ev({ key: 'b' })), null);
   assert.equal(findBinding(ev({ key: 'b' }), { editing: true }), null);
 });
+
+test('Ctrl+N fires New Untitled File, also from inside the editor', () => {
+  _reset();
+  registerCommand({ id: 'workbench.action.files.newFile', title: 'New Untitled File', keys: 'Ctrl+N', run() {} });
+  assert.equal(findBinding(ev({ ctrlKey: true, key: 'n', code: 'KeyN' }), { editing: true }).id, 'workbench.action.files.newFile');
+  assert.equal(findBinding(ev({ ctrlKey: true, altKey: true, key: 'n', code: 'KeyN' })), null);
+});
