@@ -213,6 +213,102 @@ describe('planRun', () => {
     const plan = planRun('c', 'main.c', new Map([['main.c', ''], ['-evil.c', ''], ['../up.c', '']]));
     assert.deepEqual(plan.steps[0].cmd.filter((x) => x.endsWith('.c')), ['main.c']);
   });
+
+  test('c and c++ leave out other files with their own main when the entry has one', () => {
+    const files = new Map([['main.c', 'int main(void) { return 0; }'], ['util.c', 'int add(int a, int b) { return a + b; }'], ['tools/gen.c', 'int main(void) { return 1; }']]);
+    assert.deepEqual(planRun('c', 'main.c', files).steps[0].cmd.filter((x) => x.endsWith('.c')), ['main.c', 'util.c']);
+    assert.deepEqual(planRun('c', 'tools/gen.c', files).steps[0].cmd.filter((x) => x.endsWith('.c')), ['tools/gen.c', 'util.c']);
+    const cpp = new Map([['a.cpp', 'int main() { return 0; }'], ['b.cc', 'int main() { return 1; }'], ['u.cxx', 'int f() { return 2; }']]);
+    assert.deepEqual(planRun('cpp', 'a.cpp', cpp).steps[0].cmd.filter((x) => /\.(cpp|cc|cxx)$/.test(x)), ['a.cpp', 'u.cxx']);
+  });
+
+  test('an entry with no main keeps every source, and paths alone exclude nothing', () => {
+    const files = new Map([['util.c', 'int add(int a, int b) { return a + b; }'], ['main.c', 'int main(void) { return 0; }'], ['gen.c', 'int main(void) { return 1; }']]);
+    assert.deepEqual(planRun('c', 'util.c', files).steps[0].cmd.filter((x) => x.endsWith('.c')), ['util.c', 'main.c', 'gen.c']);
+    assert.deepEqual(planRun('c', 'main.c', ['main.c', 'gen.c']).steps[0].cmd.filter((x) => x.endsWith('.c')), ['main.c', 'gen.c']);
+  });
+
+  // Whether `other` is left out of a C or C++ build whose entry defines main.
+  const excludedFrom = (lang, other) => {
+    const ext = lang === 'cpp' ? 'cpp' : 'c';
+    const files = new Map([[`main.${ext}`, 'int main(void) { return 0; }'], [`other.${ext}`, other]]);
+    return !planRun(lang, `main.${ext}`, files).steps[0].cmd.includes(`other.${ext}`);
+  };
+
+  test('every form of a c main definition counts, a prototype, a call or a comment does not', () => {
+    for (const src of [
+      'int main(void) { return 0; }', 'int\nmain(int argc, char **argv)\n{ return 0; }', 'void main() { }', 'signed main() { return 0; }',
+      'int main(argc, argv)\nint argc;\nchar **argv;\n{ return 0; }', 'int main(void) __attribute__((noreturn)) { return 0; }',
+      '__attribute__((unused)) int main(void) { return 0; }', 'int /* c */ main (void) {}',
+      '#if 0\nint x;\n#else\nint main(void) { return 0; }\n#endif', 'const char *s = "#if 0";\nint main(void) { return 0; }',
+      '/* x \\\n */ int main(void) { return 0; }', '#if 0\n#else\n#endif\nint main(void) { return 0; }',
+    ]) assert.ok(excludedFrom('c', src), src);
+    for (const src of [
+      'int main(void);', 'int main(void) __attribute__((x));', 'int r = main();', 'void f(void) { main(); }', 'int domain(void) { return 1; }',
+      'void main_loop(void) { }', 'const char *s = "int main(void) { }";', '// int main(void) { }', '/* int main(void) { } */',
+      "char c = '(';", '#if 0\nint main(void) { }\n#endif', '#define M int main(void) { return 0; }',
+      '#ifdef TEST\nint main(void) { return 0; }\n#endif', '#ifdef TEST\r\nint main(void) { return 0; }\r\n#endif\r\n',
+      '#if defined(X)\nint main(void) { return 0; }\n#endif', 'static int main(void) { return 0; }',
+      'int twice(int x) { return 2 * x; }\n// note \\\nint main(void) { return 0; }',
+      '??=ifdef TEST\nint main(void) { return 0; }\n??=endif', '%:ifdef TEST\n%:endif\nint main(void) { return 0; }',
+      '#define main SDL_main\nint main(void) { return 0; }',
+    ]) assert.ok(!excludedFrom('c', src), src);
+  });
+
+  test('a header or file that renames main with #define keeps every file, the old list', () => {
+    const files = new Map([
+      ['main.c', '#include "ren.h"\nint main(void) { return 0; }\n'], ['ren.h', '#define main SDL_main\n'],
+      ['gen.c', 'int main(void) { return 1; }\n'], ['util.c', 'int twice(int x) { return 2 * x; }\n'],
+    ]);
+    assert.deepEqual(planRun('c', 'main.c', files).steps[0].cmd.filter((x) => x.endsWith('.c')), ['main.c', 'gen.c', 'util.c']);
+  });
+
+  test('c++ mains: a trailing return type, attributes, raw strings and digit separators; a qualified or member main does not count', () => {
+    assert.ok(excludedFrom('cpp', 'auto main() -> int { return 0; }'));
+    assert.ok(excludedFrom('cpp', '[[noreturn]] int main() { return 0; }'));
+    assert.ok(excludedFrom('cpp', 'const char *s = R"x(")x"; int main() { return 0; }'));
+    assert.ok(excludedFrom('cpp', "int a = 1'000; int main() { return a; }"));
+    assert.ok(!excludedFrom('cpp', 'int Foo::main() { return 0; }'));
+    assert.ok(!excludedFrom('cpp', 'class A { public: int main() { return 0; } };'));
+    assert.ok(!excludedFrom('cpp', 'namespace n { int main() { return 0; } }'));
+    assert.ok(!excludedFrom('cpp', 'int x = p->main();'));
+  });
+
+  test('go leaves out other package main files with their own func main, only in the entry folder', () => {
+    const files = new Map([
+      ['main.go', 'package main\n\nfunc main() {}\n'], ['util.go', 'package main\n\nfunc add() int { return 1 }\n'],
+      ['gen.go', 'package main\n\nfunc main() {}\n'], ['method.go', 'package main\n\n// func main()\nfunc (t T) main() {}\n'],
+      ['sub/gen.go', 'package main\n\nfunc main() {}\n'], ['main_test.go', 'package main\n\nfunc main() {}\n'],
+    ]);
+    assert.deepEqual(planRun('go', 'main.go', files).steps[0].cmd, ['go', 'build', '-o', 'main', 'main.go', 'util.go', 'method.go']);
+    const notMain = new Map([['util.go', 'package util\n\nfunc main() {}\n'], ['main.go', 'package main\n\nfunc main() {}\n']]);
+    assert.deepEqual(planRun('go', 'main.go', notMain).steps[0].cmd, ['go', 'build', '-o', 'main', 'main.go', 'util.go']);
+    const noEntryMain = new Map([['main.go', 'package main\n\nfunc helper() {}\n'], ['gen.go', 'package main\n\nfunc main() {}\n']]);
+    assert.deepEqual(planRun('go', 'main.go', noEntryMain).steps[0].cmd, ['go', 'build', '-o', 'main', 'main.go', 'gen.go']);
+    const bom = new Map([['main.go', '\uFEFFpackage main\n\nfunc main() {}\n'], ['gen.go', 'package main\n\nfunc main() {}\n']]);
+    assert.deepEqual(planRun('go', 'main.go', bom).steps[0].cmd, ['go', 'build', '-o', 'main', 'main.go']);
+  });
+
+  test('detection is linear: 1 MB of hostile C, C++ and Go source is scanned in well under a second each', () => {
+    const MB = 1 << 20;
+    const rep = (s) => s.repeat(Math.ceil(MB / s.length)).slice(0, MB);
+    const hostile = [
+      rep('main()->'), 'main(' + rep('a '), rep('main(('), 'main(a)' + rep(' a;'), rep('__attribute__(('), rep('main() '), rep('main((}}'),
+      '/*' + rep('main() { '), '"' + rep('\\'), rep('R"abcdefghijklmnopq('), rep('#if 0\n#if 1\n'), rep('#if 0\n#else\n#elif 1\n#endif\n'), rep('`'), rep("'1'"),
+    ];
+    for (const src of hostile) {
+      for (const lang of ['c', 'cpp']) {
+        const started = Date.now();
+        excludedFrom(lang, src);
+        assert.ok(Date.now() - started < 1000, `${lang}: ${src.slice(0, 20)}`);
+      }
+    }
+    for (const src of [rep('func main() '), '/*' + rep('func main() '), rep('func    '), rep(' \n  package main '), rep('x // c \\\n')]) {
+      const started = Date.now();
+      planRun('go', 'main.go', new Map([['main.go', 'package main\nfunc main() {}'], ['x.go', src]]));
+      assert.ok(Date.now() - started < 1000, `go: ${src.slice(0, 20)}`);
+    }
+  });
 });
 
 describe('availability', () => {
@@ -333,6 +429,32 @@ describe('matrix: every installed toolchain', () => {
 
       const boom = await runPlan(planRun(lang.id, c.entry, [c.entry]), { [c.entry]: c.boom });
       assert.notEqual(boom.code, 0, 'runtime failure exited 0');
+    });
+  }
+});
+
+// Two programs in one folder: the helper is linked into each, and the other program's main is left out.
+describe('two programs in one folder', () => {
+  const twoPrograms = {
+    c: { 'main.c': '#include <stdio.h>\nint twice(int);\nint main(void) { printf("hello %d\\n", twice(21)); return 0; }\n',
+      'util.c': 'int twice(int x) { return 2 * x; }\n', 'tools/gen.c': '#include <stdio.h>\nint main(void) { puts("gen"); return 0; }\n' },
+    cpp: { 'main.cpp': '#include <iostream>\nint twice(int);\nint main() { std::cout << "hello " << twice(21) << "\\n"; }\n',
+      'util.cpp': 'int twice(int x) { return 2 * x; }\n', 'tools/gen.cpp': '#include <iostream>\nint main() { std::cout << "gen\\n"; }\n' },
+    go: { 'main.go': 'package main\n\nimport "fmt"\n\nfunc main() { fmt.Println("hello", twice(21)) }\n',
+      'util.go': 'package main\n\nfunc twice(x int) int { return 2 * x }\n', 'gen.go': 'package main\n\nimport "fmt"\n\nfunc main() { fmt.Println("gen") }\n' },
+  };
+  const entries = { c: ['main.c', 'tools/gen.c'], cpp: ['main.cpp', 'tools/gen.cpp'], go: ['main.go', 'gen.go'] };
+  for (const id of ['c', 'cpp', 'go']) {
+    const files = twoPrograms[id];
+    const [main, gen] = entries[id];
+    test(`${id}: each program builds and runs next to the other (${main}, ${gen})`, { skip: !available[id] && `${id} toolchain not installed` }, async () => {
+      const contents = new Map(Object.entries(files));
+      const hello = await runPlan(planRun(id, main, contents), files);
+      assert.equal(hello.code, 0, `${main} failed: ${hello.output}`);
+      assert.equal(hello.stdout.trim(), 'hello 42');
+      const other = await runPlan(planRun(id, gen, contents), files);
+      assert.equal(other.code, 0, `${gen} failed: ${other.output}`);
+      assert.equal(other.stdout.trim(), 'gen');
     });
   }
 });

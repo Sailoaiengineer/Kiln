@@ -15,8 +15,15 @@ const pathsOf = (files) => (!files ? [] : files instanceof Map ? [...files.keys(
 const isProjectPath = (p) =>
   typeof p === 'string' && p !== '' && !p.startsWith('/') && !p.startsWith('-') && !p.includes('\0') &&
   !p.split('/').some((s) => s === '' || s === '..');
-// The entry first, then every project file with one of the given extensions (no duplicates).
-const sourcesFor = (entry, files, exts) => [...new Set([entry, ...files.filter((f) => exts.includes(ext(f)))])];
+// The entry first, then every project file with one of the given extensions (no duplicates). With contents and an entry that
+// defines a program, other files that define one too are left out: their mains would clash at link time. A `#define main`
+// (or undef) anywhere in the project, a header included, changes which mains exist, so then every file is kept as before.
+const RENAMES_MAIN = /(?:#|%:|\?\?=)\s*(?:define|undef)\s+main\b/;
+const sourcesFor = (entry, files, exts, contents = null, definesProgram = () => false) => {
+  const exclude = contents !== null && ![...contents.values()].some((c) => RENAMES_MAIN.test(c)) && definesProgram(contents.get(entry) ?? '');
+  const keep = (f) => exts.includes(ext(f)) && !(exclude && definesProgram(contents.get(f) ?? ''));
+  return [...new Set([entry, ...files.filter(keep)])];
+};
 // Ruby: $stdout unbuffered so prompts show; $0 is set so `if __FILE__ == $0` guards still hold.
 const RUBY_BOOT = '$stdout.sync = true; $0 = f = File.expand_path(ARGV.shift); load f';
 
@@ -42,6 +49,127 @@ const SQL_RUN = [
   '            for row in cur: print("\\t".join("NULL" if v is None else str(v) for v in row))',
   'if buf.strip(): db.execute(buf)',
 ].join('\n');
+
+// Program entries, for telling apart files that cannot be linked or built together. Matching is on code only: comments,
+// literals (quotes kept), preprocessor lines and `#if 0` groups are blanked first. Each scan is linear on hostile input.
+const blank = (s) => s.replace(/[^\n]/g, ' ');
+
+// Same length as the source, newlines kept. Covers C/C++ comments, strings, char literals (1'000 is a digit separator),
+// raw strings R"d(...)d" and Go's `raw` strings.
+function stripCode(src) {
+  const parts = [];
+  const special = /[/"'`]/g;
+  let i = 0;
+  while (i < src.length) {
+    special.lastIndex = i;
+    const m = special.exec(src);
+    if (!m) { parts.push(src.slice(i)); break; }
+    parts.push(src.slice(i, m.index));
+    i = m.index;
+    const c = src[i];
+    let end;
+    if (c === '/' && src[i + 1] === '/') {
+      const e = src.indexOf('\n', i);
+      end = e < 0 ? src.length : e;
+      parts.push(' '.repeat(end - i));
+    } else if (c === '/' && src[i + 1] === '*') {
+      const e = src.indexOf('*/', i + 2);
+      end = e < 0 ? src.length : e + 2;
+      parts.push(blank(src.slice(i, end)));
+    } else if (c === '/' || (c === "'" && /\d/.test(src[i - 1] ?? ''))) {
+      end = i + 1;
+      parts.push(c);
+    } else {
+      const raw = c === '"' && src[i - 1] === 'R' ? /^([^\s()\\]{0,16})\(/.exec(src.slice(i + 1, i + 18)) : null;
+      if (c === '`' || raw) {
+        const close = c === '`' ? '`' : `)${raw[1]}"`;
+        const at = src.indexOf(close, c === '`' ? i + 1 : i + 1 + raw[0].length);
+        end = at < 0 ? src.length : at + close.length;
+        parts.push(blank(src.slice(i, end)));
+      } else {
+        let j = i + 1;
+        while (j < src.length && src[j] !== c && src[j] !== '\n') j += src[j] === '\\' ? 2 : 1;
+        j = Math.min(j, src.length);
+        const closed = src[j] === c;
+        end = closed ? j + 1 : j;
+        parts.push(c + blank(src.slice(i + 1, j)) + (closed ? c : ''));
+      }
+    }
+    i = end;
+  }
+  return parts.join('');
+}
+
+// Blanks preprocessor lines and every line not known to be active: a `#if 0` branch is off, the #else of one is on, and any
+// other #if/#ifdef/#elif group is unknown, so its mains do not count. Keeps the line count. Expects stripCode output.
+function liveLines(code) {
+  const open = []; // one state per open #if: 'off' (#if 0 branch), 'on' (#else of #if 0), 'unknown'
+  let dead = 0; // open groups not in state 'on'; a line is live when there are none
+  return code.split('\n').map((line) => {
+    const d = /^\s*#\s*(\w*)/.exec(line);
+    const live = dead === 0;
+    if (d) {
+      const k = d[1];
+      if (k === 'endif') { if (open.length && open.pop() !== 'on') dead--; }
+      else if (k.startsWith('if')) { open.push(/^\s*#\s*if\s+0\s*$/.test(line) ? 'off' : 'unknown'); dead++; }
+      else if (k === 'else' && open.at(-1) === 'off') { open[open.length - 1] = 'on'; dead--; }
+      else if (k === 'elif' && open.at(-1) === 'off') open[open.length - 1] = 'unknown';
+    }
+    return d || !live ? '' : line;
+  }).join('\n');
+}
+
+// After `main(...)`: optional attributes, a C++ trailing return type, K&R parameter declarations, then `{`. A prototype ends in `;`.
+// shortcut: the caller cuts the tail at 400 characters so the patterns stay linear; a longer K&R list or trailing type is not seen
+// and such a file is linked as before. Raise the cut when that shows up.
+const C_MAIN_TAIL = /^\s*(?:(?:__attribute__\s*\(\((?:[^()]|\([^()]*\))*\)\)|\[\[[^\]]*\]\])\s*)*(?:->[^;{]*)?(?:[\w*\[\]][\w*\[\]\s]*;\s*)*\{/;
+
+// A `main` at file scope (depth 0) that is not qualified (`Foo::main`) or a member (`x.main`, `p->main`), with a body after it.
+// close[i] is the index of the `)` that closes the `(` at i, or -1 (see definesCMain).
+function isCMainDef(code, at, close) {
+  let p = at - 1;
+  while (p >= 0 && /\s/.test(code[p])) p--;
+  if ([':', '.', '>'].includes(code[p])) return false;
+  let q = at + 4;
+  while (/\s/.test(code.charAt(q))) q++;
+  if (code[q] !== '(') return false;
+  const end = close[q];
+  if (end < 0 || !C_MAIN_TAIL.test(code.slice(end + 1, end + 401))) return false;
+  // A static main is local to its file, so it links next to another main: not a program.
+  return !/\b(static|inline)\b/.test(code.slice(Math.max(0, at - 200), at).split(/[;{}]/).pop());
+}
+
+// C and C++: a file-scope main with a body. Calls, prototypes, members and methods in a class or namespace (depth > 0) do not match.
+// shortcut: a main behind a macro (DEF(main)), in an extern "C" { } block, under #ifndef or #if 1, or with <% %> braces is not seen,
+// so that file is kept as before and a clash there still fails as before. Upgrade when a folder with two programs keeps failing.
+function definesCMain(src) {
+  // Trigraphs and the %: digraph change the text the scan sees (`??=ifdef`), so such a file is not trusted.
+  if (/\?\?[=/'()!<>-]|%:/.test(src)) return false;
+  // Line splices come first: a `\` at a line end continues a // comment onto the next line.
+  const code = liveLines(stripCode(src.replace(/\\[ \t]*\r?\n/g, '')));
+  // Matching parens in one pass: a per-main scan for its `)` is quadratic on a run of unmatched `main((}}`.
+  const close = new Int32Array(code.length).fill(-1);
+  const stack = [];
+  for (let i = 0; i < code.length; i++) {
+    if (code[i] === '(') stack.push(i);
+    else if (code[i] === ')' && stack.length) close[stack.pop()] = i;
+  }
+  const token = /[{}()]|\bmain\b/g;
+  let depth = 0;
+  for (let m; (m = token.exec(code)); ) {
+    const t = m[0];
+    if (t === '(' || t === '{') depth++;
+    else if (t === ')' || t === '}') depth = Math.max(0, depth - 1);
+    else if (depth === 0 && isCMainDef(code, m.index, close)) return true;
+  }
+  return false;
+}
+
+// Go: `package main` with `func main()`. A method (`func (t T) main()`) and a comment or string do not count.
+function definesGoMain(src) {
+  const code = stripCode(src);
+  return /^[ \t\uFEFF]*package[ \t]+main\b/m.test(code) && /\bfunc\s+main\s*\(\s*\)/.test(code);
+}
 
 export const LANGUAGES = [
   {
@@ -75,9 +203,9 @@ export const LANGUAGES = [
   },
   {
     id: 'c', name: 'C', extensions: ['.c'], image: 'gcc:14', probe: ['gcc', '--version'],
-    plan: (entry, files, args) => ({
+    plan: (entry, files, args, contents) => ({
       steps: [
-        step('compile', ['gcc', '-std=c17', '-O1', '-Wall', '-fdiagnostics-color=never', ...sourcesFor(entry, files, ['.c']), '-o', 'main', '-lm'], COMPILE_MS, 1024),
+        step('compile', ['gcc', '-std=c17', '-O1', '-Wall', '-fdiagnostics-color=never', ...sourcesFor(entry, files, ['.c'], contents, definesCMain), '-o', 'main', '-lm'], COMPILE_MS, 1024),
         step('run', ['./main', ...args], RUN_MS, RUN_MB),
       ],
       env: {},
@@ -85,9 +213,9 @@ export const LANGUAGES = [
   },
   {
     id: 'cpp', name: 'C++', extensions: ['.cpp', '.cc', '.cxx'], image: 'gcc:14', probe: ['g++', '--version'],
-    plan: (entry, files, args) => ({
+    plan: (entry, files, args, contents) => ({
       steps: [
-        step('compile', ['g++', '-std=c++20', '-O1', '-Wall', '-fdiagnostics-color=never', ...sourcesFor(entry, files, ['.cpp', '.cc', '.cxx']), '-o', 'main', '-lm'], COMPILE_MS, 1024),
+        step('compile', ['g++', '-std=c++20', '-O1', '-Wall', '-fdiagnostics-color=never', ...sourcesFor(entry, files, ['.cpp', '.cc', '.cxx'], contents, definesCMain), '-o', 'main', '-lm'], COMPILE_MS, 1024),
         step('run', ['./main', ...args], RUN_MS, RUN_MB),
       ],
       env: {},
@@ -95,12 +223,12 @@ export const LANGUAGES = [
   },
   {
     id: 'go', name: 'Go', extensions: ['.go'], image: 'golang:1.24', probe: ['go', 'version'],
-    plan: (entry, files, args) => {
+    plan: (entry, files, args, contents) => {
       const dir = dirname(entry);
       // With go.mod: build the entry's package. Without: build the .go files beside the entry as one package.
       const build = files.includes('go.mod')
         ? ['go', 'build', '-o', 'main', dir === '.' ? '.' : `./${dir}`]
-        : ['go', 'build', '-o', 'main', ...sourcesFor(entry, files.filter((f) => dirname(f) === dir && !f.endsWith('_test.go')), ['.go'])];
+        : ['go', 'build', '-o', 'main', ...sourcesFor(entry, files.filter((f) => dirname(f) === dir && !f.endsWith('_test.go')), ['.go'], contents, definesGoMain)];
       return {
         steps: [step('compile', build, SLOW_COMPILE_MS), step('run', ['./main', ...args], RUN_MS)],
         env: { GOFLAGS: '-mod=mod', GOTOOLCHAIN: 'local', GOPROXY: 'off', CGO_ENABLED: '0' },
@@ -304,7 +432,7 @@ export function planRun(languageId, entry, files, args = []) {
   if (!isProjectPath(entry) || !lang.extensions.includes(ext(entry))) throw new Error(`invalid entry "${entry}" for ${lang.name}`);
   if (!Array.isArray(args) || !args.every((a) => typeof a === 'string' && !a.includes('\0'))) throw new Error('args must be an array of strings');
   const paths = pathsOf(files).filter(isProjectPath);
-  const { steps, env } = lang.plan(entry, paths, args);
+  const { steps, env } = lang.plan(entry, paths, args, files instanceof Map ? files : null);
   return { steps: steps.map((st) => ({ ...st, cmd: [hostCmd(st.cmd[0]), ...st.cmd.slice(1)] })), env, image: lang.image };
 }
 
