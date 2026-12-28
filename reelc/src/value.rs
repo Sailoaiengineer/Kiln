@@ -1,8 +1,9 @@
 //! JS values for Reel expressions: conversions, number formatting and comparison with ECMAScript
 //! semantics (number-to-string is the shortest round-trip form, as V8 prints it).
 use crate::regex::is_ws;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
+use std::ops::Deref;
 use std::rc::Rc;
 
 pub type ArrRef = Rc<RefCell<Vec<Value>>>;
@@ -14,7 +15,7 @@ pub enum Value {
     Null,
     Bool(bool),
     Num(f64),
-    Str(Rc<str>),
+    Str(JsStr),
     Arr(ArrRef),
     Obj(ObjRef),
     Func(Rc<crate::eval::Closure>),
@@ -22,37 +23,201 @@ pub enum Value {
 }
 
 /// An object with own properties only, in insertion order (JS ordering is applied when listing keys).
+/// Small objects are searched in place; a key index is kept once there are more keys than that.
 #[derive(Default)]
 pub struct Obj {
     pub keys: Vec<Rc<str>>,
     pub vals: Vec<Value>,
-    pub index: BTreeMap<Rc<str>, usize>,
+    index: Option<BTreeMap<Rc<str>, usize>>,
 }
 
+const LINEAR_KEYS: usize = 8;
+
 impl Obj {
+    fn position(&self, k: &str) -> Option<usize> {
+        match &self.index {
+            Some(ix) => ix.get(k).copied(),
+            None => self.keys.iter().position(|x| &**x == k),
+        }
+    }
     pub fn set(&mut self, k: Rc<str>, v: Value) {
-        match self.index.get(&k) {
-            Some(&i) => self.vals[i] = v,
+        match self.position(&k) {
+            Some(i) => self.vals[i] = v,
             None => {
-                self.index.insert(k.clone(), self.keys.len());
+                let n = self.keys.len();
+                if self.index.is_none() && n >= LINEAR_KEYS {
+                    self.index = Some(self.keys.iter().cloned().enumerate().map(|(i, k)| (k, i)).collect());
+                }
+                if let Some(ix) = &mut self.index {
+                    ix.insert(k.clone(), n);
+                }
                 self.keys.push(k);
                 self.vals.push(v);
             }
         }
     }
     pub fn get(&self, k: &str) -> Option<&Value> {
-        self.index.get(k).map(|&i| &self.vals[i])
+        self.position(k).map(|i| &self.vals[i])
     }
-    /// own enumerable keys in JS order (array-index keys first, ascending)
+    /// own enumerable keys in JS order: array-index keys ascending, then the rest in insertion order
     pub fn ordered_keys(&self) -> Vec<usize> {
-        let entries: Vec<(String, usize)> = self.keys.iter().enumerate().map(|(i, k)| (k.to_string(), i)).collect();
-        crate::html::js_key_order(&entries).into_iter().map(|(_, i)| i).collect()
+        let mut indexed: Vec<(u64, usize)> = vec![];
+        let mut named = vec![];
+        for (i, k) in self.keys.iter().enumerate() {
+            match array_index(k) {
+                Some(n) => indexed.push((n, i)),
+                None => named.push(i),
+            }
+        }
+        indexed.sort_by_key(|(n, _)| *n);
+        indexed.into_iter().map(|(_, i)| i).chain(named).collect()
+    }
+}
+
+/// The value of a canonical array-index key ("0", "17"; not "017", below 2^32 - 1)
+fn array_index(k: &str) -> Option<u64> {
+    let b = k.as_bytes();
+    if b.is_empty() || b.len() > 10 || !b.iter().all(u8::is_ascii_digit) || (b[0] == b'0' && b.len() > 1) {
+        return None;
+    }
+    let n: u64 = k.parse().ok()?;
+    (n < 4294967295).then_some(n)
+}
+
+/// A JS string: shared, so cloning is cheap. Joining two long strings makes a rope (the two halves,
+/// no copy); the text is built once, when something first reads it, so a string grown by repeated
+/// `+` costs time linear in its length, as in JS engines.
+#[derive(Clone)]
+pub struct JsStr(Rc<StrNode>);
+
+pub struct StrNode {
+    /// the text, once built (a flat string has it from the start)
+    flat: OnceCell<Box<str>>,
+    /// the UTF-16 code units, once asked for
+    wide: OnceCell<Box<[u16]>>,
+    /// the halves of a rope that is not built yet
+    parts: RefCell<Option<(JsStr, JsStr)>>,
+    bytes: usize,
+    /// length in UTF-16 units (what JS calls length)
+    units: usize,
+    ascii: bool,
+}
+
+/// joins shorter than this are copied at once
+const ROPE_MIN: usize = 256;
+
+impl JsStr {
+    fn flat(text: Box<str>, units: usize, ascii: bool) -> JsStr {
+        let bytes = text.len();
+        JsStr(Rc::new(StrNode { flat: OnceCell::from(text), wide: OnceCell::new(), parts: RefCell::new(None), bytes, units, ascii }))
+    }
+    /// true when every char is ASCII (then a code unit is a byte); known without a scan
+    pub fn is_ascii(&self) -> bool {
+        self.0.ascii
+    }
+    /// the UTF-16 code units (built once per string)
+    pub fn units(&self) -> &[u16] {
+        self.0.wide.get_or_init(|| self.encode_utf16().collect())
+    }
+    /// UTF-16 length, without building the text
+    pub fn len16(&self) -> usize {
+        self.0.units
+    }
+    /// a + b (ropes for long joins)
+    pub fn concat(a: &JsStr, b: &JsStr) -> JsStr {
+        let (bytes, units, ascii) = (a.0.bytes + b.0.bytes, a.0.units + b.0.units, a.0.ascii && b.0.ascii);
+        if bytes < ROPE_MIN {
+            let mut s = String::with_capacity(bytes);
+            s.push_str(a);
+            s.push_str(b);
+            return JsStr::flat(s.into_boxed_str(), units, ascii);
+        }
+        JsStr(Rc::new(StrNode { flat: OnceCell::new(), wide: OnceCell::new(), parts: RefCell::new(Some((a.clone(), b.clone()))), bytes, units, ascii }))
+    }
+}
+
+impl Deref for JsStr {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.0.text()
+    }
+}
+
+impl From<&str> for JsStr {
+    fn from(s: &str) -> JsStr {
+        let ascii = s.is_ascii();
+        let units = if ascii { s.len() } else { s.encode_utf16().count() };
+        JsStr::flat(Box::from(s), units, ascii)
+    }
+}
+
+impl From<String> for JsStr {
+    fn from(s: String) -> JsStr {
+        JsStr::from(s.as_str())
+    }
+}
+
+impl PartialEq for JsStr {
+    fn eq(&self, other: &JsStr) -> bool {
+        self.0.text() == other.0.text()
+    }
+}
+
+impl std::fmt::Debug for JsStr {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{:?}", self.0.text())
+    }
+}
+
+impl StrNode {
+    fn text(&self) -> &str {
+        if let Some(t) = self.flat.get() {
+            return t;
+        }
+        // the leaves in order, found without recursion (a left-deep rope can be very deep)
+        let mut out = String::with_capacity(self.bytes);
+        let mut pending: Vec<JsStr> = vec![];
+        if let Some((l, r)) = &*self.parts.borrow() {
+            pending.push(r.clone());
+            pending.push(l.clone());
+        }
+        while let Some(p) = pending.pop() {
+            if let Some(t) = p.0.flat.get() {
+                out.push_str(t);
+            } else if let Some((l, r)) = &*p.0.parts.borrow() {
+                pending.push(r.clone());
+                pending.push(l.clone());
+            }
+        }
+        let _ = self.flat.set(out.into_boxed_str());
+        // the halves are no longer needed
+        *self.parts.borrow_mut() = None;
+        self.flat.get().map(|t| &**t).unwrap_or("")
+    }
+}
+
+impl Drop for StrNode {
+    /// Frees a rope iteratively: a deep chain of halves would otherwise recurse once per level.
+    fn drop(&mut self) {
+        let mut pending: Vec<JsStr> = vec![];
+        if let Some((l, r)) = self.parts.get_mut().take() {
+            pending.push(l);
+            pending.push(r);
+        }
+        while let Some(s) = pending.pop() {
+            if let Ok(mut node) = Rc::try_unwrap(s.0) {
+                if let Some((l, r)) = node.parts.get_mut().take() {
+                    pending.push(l);
+                    pending.push(r);
+                }
+            }
+        }
     }
 }
 
 impl Value {
     pub fn str(s: &str) -> Value {
-        Value::Str(Rc::from(s))
+        Value::Str(JsStr::from(s))
     }
     pub fn is_nullish(&self) -> bool {
         matches!(self, Value::Undef | Value::Null)
@@ -80,6 +245,26 @@ impl Value {
     }
 }
 
+/// decimal digits of an integer (no formatting machinery)
+fn int_to_string(n: i64) -> String {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    let mut m = n.unsigned_abs();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (m % 10) as u8;
+        m /= 10;
+        if m == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        i -= 1;
+        buf[i] = b'-';
+    }
+    std::str::from_utf8(&buf[i..]).unwrap_or("").to_string()
+}
+
 /// Number::toString(10)
 pub fn num_to_string(x: f64) -> String {
     if x.is_nan() {
@@ -92,7 +277,7 @@ pub fn num_to_string(x: f64) -> String {
         return if x > 0.0 { "Infinity".into() } else { "-Infinity".into() };
     }
     if x.trunc() == x && x.abs() < 1e15 {
-        return (x as i64).to_string();
+        return int_to_string(x as i64);
     }
     let neg = x < 0.0;
     let s = format!("{:e}", x.abs());

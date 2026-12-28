@@ -7,10 +7,19 @@ use std::rc::Rc;
 
 pub type Scope = Vec<(Rc<str>, Value)>;
 
+/// The names an expression sees: the parameters of the running arrow function (`local`) over the
+/// scope it was created in (`base`). Nothing is copied when a call runs.
+#[derive(Clone, Copy)]
+struct Env<'a> {
+    local: &'a [(Rc<str>, Value)],
+    base: &'a Scope,
+}
+
 pub struct Closure {
     pub params: Vec<Rc<str>>,
     pub body: Rc<Expr>,
-    pub scope: Scope,
+    /// the scope the arrow was created in (shared by every call of it)
+    pub scope: Rc<Scope>,
     pub src: Rc<str>,
 }
 
@@ -21,10 +30,11 @@ pub enum Ex {
     Limit(String),
 }
 
-pub type R<T> = Result<T, Ex>;
+/// Boxed so that a result is two words (a Value with a niche), returned in registers.
+pub type R<T> = Result<T, Box<Ex>>;
 
 pub fn js<T>(msg: impl Into<String>) -> R<T> {
-    Err(Ex::Js(msg.into()))
+    Err(Box::new(Ex::Js(msg.into())))
 }
 
 pub struct Ctx {
@@ -33,22 +43,55 @@ pub struct Ctx {
 }
 
 impl Ctx {
+    #[inline(always)]
     pub fn tick(&mut self) -> R<()> {
         self.steps += 1;
         if self.steps > self.max_steps {
-            return Err(Ex::Limit(format!("expression steps exceed the limit of {}", self.max_steps)));
+            return Err(self.limit());
         }
         Ok(())
     }
+    #[cold]
+    #[inline(never)]
+    fn limit(&self) -> Box<Ex> {
+        Box::new(Ex::Limit(format!("expression steps exceed the limit of {}", self.max_steps)))
+    }
 }
 
-pub fn lookup(scope: &Scope, name: &str) -> Option<Value> {
-    scope.iter().rev().find(|(k, _)| &**k == name).map(|(_, v)| v.clone())
+thread_local! {
+    static NAMES: std::cell::RefCell<std::collections::HashSet<Rc<str>>> = std::cell::RefCell::new(Default::default());
+}
+
+/// The shared copy of a scope or identifier name. Names made here are compared by address.
+pub fn intern(s: &str) -> Rc<str> {
+    NAMES.with(|n| {
+        let mut n = n.borrow_mut();
+        if let Some(r) = n.get(s) {
+            return r.clone();
+        }
+        let r: Rc<str> = Rc::from(s);
+        n.insert(r.clone());
+        r
+    })
+}
+
+fn find<'a>(entries: &'a [(Rc<str>, Value)], name: &Rc<str>) -> Option<&'a Value> {
+    // interned names: the same address is the same name
+    let p = name.as_ptr();
+    if let Some((_, v)) = entries.iter().rev().find(|(k, _)| k.as_ptr() == p && k.len() == name.len()) {
+        return Some(v);
+    }
+    // a name that was not interned (any scope built outside set_scope): compare the text
+    entries.iter().rev().find(|(k, _)| **k == **name).map(|(_, v)| v)
+}
+
+fn lookup(env: Env, name: &Rc<str>) -> Option<Value> {
+    find(env.local, name).or_else(|| find(env.base, name)).cloned()
 }
 
 /// Identifier resolution: scope first, then the few globals Reel supports.
-fn ident(scope: &Scope, name: &str) -> R<Value> {
-    if let Some(v) = lookup(scope, name) {
+fn ident(env: Env, name: &Rc<str>) -> R<Value> {
+    if let Some(v) = lookup(env, name) {
         return Ok(v);
     }
     match builtins::global(name) {
@@ -80,7 +123,7 @@ pub fn to_string(v: &Value) -> R<String> {
 
 pub fn to_primitive(v: &Value) -> R<Value> {
     Ok(match v {
-        Value::Arr(_) | Value::Obj(_) | Value::Func(_) | Value::Native(_) => Value::Str(Rc::from(to_string(v)?.as_str())),
+        Value::Arr(_) | Value::Obj(_) | Value::Func(_) | Value::Native(_) => Value::Str(JsStr::from(to_string(v)?)),
         other => other.clone(),
     })
 }
@@ -121,9 +164,15 @@ fn add(a: &Value, b: &Value) -> R<Value> {
     let pa = to_primitive(a)?;
     let pb = to_primitive(b)?;
     if matches!(pa, Value::Str(_)) || matches!(pb, Value::Str(_)) {
-        let mut s = to_string(&pa)?;
-        s.push_str(&to_string(&pb)?);
-        return Ok(Value::Str(Rc::from(s.as_str())));
+        let x = match pa {
+            Value::Str(s) => s,
+            other => JsStr::from(to_string(&other)?),
+        };
+        let y = match pb {
+            Value::Str(s) => s,
+            other => JsStr::from(to_string(&other)?),
+        };
+        return Ok(Value::Str(JsStr::concat(&x, &y)));
     }
     Ok(Value::Num(to_number(&pa)? + to_number(&pb)?))
 }
@@ -138,6 +187,7 @@ fn compare(a: &Value, b: &Value) -> R<Option<std::cmp::Ordering>> {
     Ok(x.partial_cmp(&y))
 }
 
+#[inline(never)]
 pub fn binary(op: Bin, a: &Value, b: &Value) -> R<Value> {
     use std::cmp::Ordering::*;
     Ok(match op {
@@ -188,12 +238,9 @@ fn call_value(f: &Value, args: Vec<Value>, cx: &mut Ctx, text: &str) -> R<Value>
 
 pub fn call_closure(c: &Closure, args: Vec<Value>, cx: &mut Ctx) -> R<Value> {
     cx.tick()?;
-    let mut scope = c.scope.clone();
     let mut it = args.into_iter();
-    for p in &c.params {
-        scope.push((p.clone(), it.next().unwrap_or(Value::Undef)));
-    }
-    eval(&c.body, &scope, cx)
+    let frame: Vec<(Rc<str>, Value)> = c.params.iter().map(|p| (p.clone(), it.next().unwrap_or(Value::Undef))).collect();
+    eval_env(&c.body, Env { local: &frame, base: &c.scope }, cx)
 }
 
 /// Text of a callee for "x is not a function" (V8 prints the source of simple callees).
@@ -207,77 +254,119 @@ fn callee_text(e: &Expr) -> String {
 }
 
 /// Evaluates a chain element; None means an optional `?.` short-circuited the chain.
-fn eval_chain(e: &Expr, scope: &Scope, cx: &mut Ctx) -> R<Option<Value>> {
+#[inline(never)]
+fn eval_chain(e: &Expr, env: Env, cx: &mut Ctx) -> R<Option<Value>> {
     match e {
         Expr::Member(obj, name, optional) => {
-            let Some(base) = eval_chain(obj, scope, cx)? else { return Ok(None) };
+            let Some(base) = eval_chain(obj, env, cx)? else { return Ok(None) };
             if *optional && base.is_nullish() {
                 return Ok(None);
             }
             Ok(Some(builtins::get_prop(&base, name)?))
         }
         Expr::Index(obj, key, optional) => {
-            let Some(base) = eval_chain(obj, scope, cx)? else { return Ok(None) };
+            let Some(base) = eval_chain(obj, env, cx)? else { return Ok(None) };
             if *optional && base.is_nullish() {
                 return Ok(None);
             }
-            let k = eval(key, scope, cx)?;
+            let k = eval_env(key, env, cx)?;
             Ok(Some(builtins::get_index(&base, &k)?))
         }
         Expr::Call(callee, args, optional) => {
             if let Expr::Member(obj, name, mopt) = &**callee {
-                let Some(recv) = eval_chain(obj, scope, cx)? else { return Ok(None) };
+                let Some(recv) = eval_chain(obj, env, cx)? else { return Ok(None) };
                 if *mopt && recv.is_nullish() {
                     return Ok(None);
                 }
                 if recv.is_nullish() {
                     return js(format!("Cannot read properties of {} (reading '{}')", if matches!(recv, Value::Null) { "null" } else { "undefined" }, name));
                 }
-                let argv = eval_args(args, scope, cx)?;
+                let argv = eval_args(args, env, cx)?;
                 return Ok(Some(builtins::call_method(&recv, name, argv, cx)?));
             }
-            let Some(f) = eval_chain(callee, scope, cx)? else { return Ok(None) };
+            let Some(f) = eval_chain(callee, env, cx)? else { return Ok(None) };
             if *optional && f.is_nullish() {
                 return Ok(None);
             }
-            let argv = eval_args(args, scope, cx)?;
+            let argv = eval_args(args, env, cx)?;
             Ok(Some(call_value(&f, argv, cx, &callee_text(callee))?))
         }
-        other => Ok(Some(eval(other, scope, cx)?)),
+        other => Ok(Some(eval_env(other, env, cx)?)),
     }
 }
 
-fn eval_args(args: &[Expr], scope: &Scope, cx: &mut Ctx) -> R<Vec<Value>> {
+fn eval_args(args: &[Expr], env: Env, cx: &mut Ctx) -> R<Vec<Value>> {
     let mut out = Vec::with_capacity(args.len());
     for a in args {
-        out.push(eval(a, scope, cx)?);
+        out.push(eval_env(a, env, cx)?);
     }
     Ok(out)
 }
 
 pub fn eval(e: &Expr, scope: &Scope, cx: &mut Ctx) -> R<Value> {
+    eval_env(e, Env { local: &[], base: scope }, cx)
+}
+
+/// The hot forms are handled here; the rest in eval_other (kept out of this frame).
+fn eval_env(e: &Expr, env: Env, cx: &mut Ctx) -> R<Value> {
     cx.tick()?;
+    match e {
+        Expr::Lit(v) => Ok(v.clone()),
+        Expr::Ident(n) => ident(env, n),
+        Expr::Member(..) | Expr::Index(..) | Expr::Call(..) => Ok(eval_chain(e, env, cx)?.unwrap_or(Value::Undef)),
+        Expr::Group(x) => eval_env(x, env, cx),
+        Expr::Bin(op, a, b) => match (eval_env(a, env, cx)?, eval_env(b, env, cx)?) {
+            (Value::Num(x), Value::Num(y)) => match num_op(*op, x, y) {
+                Some(v) => Ok(v),
+                None => binary(*op, &Value::Num(x), &Value::Num(y)),
+            },
+            (av, bv) => binary(*op, &av, &bv),
+        },
+        _ => eval_other(e, env, cx),
+    }
+}
+
+/// Both operands numbers: the result without the general conversions (same values as binary()).
+#[inline]
+fn num_op(op: Bin, x: f64, y: f64) -> Option<Value> {
+    Some(match op {
+        Bin::Add => Value::Num(x + y),
+        Bin::Sub => Value::Num(x - y),
+        Bin::Mul => Value::Num(x * y),
+        Bin::Div => Value::Num(x / y),
+        Bin::Rem => Value::Num(x % y),
+        Bin::Lt => Value::Bool(x < y),
+        Bin::Gt => Value::Bool(x > y),
+        Bin::Le => Value::Bool(x <= y),
+        Bin::Ge => Value::Bool(x >= y),
+        Bin::StrictEq => Value::Bool(x == y),
+        Bin::StrictNe => Value::Bool(x != y),
+        _ => return None,
+    })
+}
+
+#[inline(never)]
+fn eval_other(e: &Expr, env: Env, cx: &mut Ctx) -> R<Value> {
     Ok(match e {
-        Expr::Lit(v) => v.clone(),
-        Expr::Ident(n) => ident(scope, n)?,
+        Expr::Lit(_) | Expr::Ident(_) | Expr::Member(..) | Expr::Index(..) | Expr::Call(..) | Expr::Group(_) | Expr::Bin(..) => unreachable!("handled by eval_env"),
         Expr::Template(parts, exprs) => {
             let mut s = String::new();
             for (i, p) in parts.iter().enumerate() {
                 s.push_str(p);
                 if let Some(x) = exprs.get(i) {
-                    s.push_str(&to_string(&eval(x, scope, cx)?)?);
+                    s.push_str(&to_string(&eval_env(x, env, cx)?)?);
                 }
             }
-            Value::Str(Rc::from(s.as_str()))
+            Value::Str(JsStr::from(s))
         }
         Expr::Array(items) => {
             let mut out = vec![];
             for (spread, x) in items {
-                let v = eval(x, scope, cx)?;
+                let v = eval_env(x, env, cx)?;
                 if *spread {
                     match &v {
                         Value::Arr(a) => out.extend(a.borrow().iter().cloned()),
-                        Value::Str(s) => out.extend(s.chars().map(|c| Value::Str(Rc::from(c.to_string().as_str())))),
+                        Value::Str(s) => out.extend(s.chars().map(|c| Value::Str(JsStr::from(c.to_string())))),
                         _ => return js(format!("{} is not iterable", to_string(&v).unwrap_or_else(|_| "value".into()))),
                     }
                 } else {
@@ -289,7 +378,7 @@ pub fn eval(e: &Expr, scope: &Scope, cx: &mut Ctx) -> R<Value> {
         Expr::Object(props) => {
             let mut o = Obj::default();
             for (k, x) in props {
-                let v = eval(x, scope, cx)?;
+                let v = eval_env(x, env, cx)?;
                 o.set(k.clone(), v);
             }
             Value::Obj(Rc::new(std::cell::RefCell::new(o)))
@@ -301,49 +390,45 @@ pub fn eval(e: &Expr, scope: &Scope, cx: &mut Ctx) -> R<Value> {
                     target = inner;
                 }
                 if let Expr::Ident(n) = target {
-                    if lookup(scope, n).is_none() && builtins::global(n).is_none() {
+                    if lookup(env, n).is_none() && builtins::global(n).is_none() {
                         return Ok(Value::str("undefined"));
                     }
                 }
-                Value::str(eval(x, scope, cx)?.type_of())
+                Value::str(eval_env(x, env, cx)?.type_of())
             }
             Un::Void => {
-                eval(x, scope, cx)?;
+                eval_env(x, env, cx)?;
                 Value::Undef
             }
-            Un::Not => Value::Bool(!eval(x, scope, cx)?.truthy()),
-            Un::Neg => Value::Num(-to_number(&eval(x, scope, cx)?)?),
-            Un::Plus => Value::Num(to_number(&eval(x, scope, cx)?)?),
-            Un::BitNot => Value::Num(!to_int32(to_number(&eval(x, scope, cx)?)?) as f64),
+            Un::Not => Value::Bool(!eval_env(x, env, cx)?.truthy()),
+            Un::Neg => Value::Num(-to_number(&eval_env(x, env, cx)?)?),
+            Un::Plus => Value::Num(to_number(&eval_env(x, env, cx)?)?),
+            Un::BitNot => Value::Num(!to_int32(to_number(&eval_env(x, env, cx)?)?) as f64),
         },
-        Expr::Bin(op, a, b) => {
-            let av = eval(a, scope, cx)?;
-            let bv = eval(b, scope, cx)?;
-            binary(*op, &av, &bv)?
-        }
         Expr::Log(op, a, b) => {
-            let av = eval(a, scope, cx)?;
+            let av = eval_env(a, env, cx)?;
             match op {
-                Log::And => if av.truthy() { eval(b, scope, cx)? } else { av },
-                Log::Or => if av.truthy() { av } else { eval(b, scope, cx)? },
-                Log::Nullish => if av.is_nullish() { eval(b, scope, cx)? } else { av },
+                Log::And => if av.truthy() { eval_env(b, env, cx)? } else { av },
+                Log::Or => if av.truthy() { av } else { eval_env(b, env, cx)? },
+                Log::Nullish => if av.is_nullish() { eval_env(b, env, cx)? } else { av },
             }
         }
         Expr::Cond(c, a, b) => {
-            if eval(c, scope, cx)?.truthy() { eval(a, scope, cx)? } else { eval(b, scope, cx)? }
+            if eval_env(c, env, cx)?.truthy() { eval_env(a, env, cx)? } else { eval_env(b, env, cx)? }
         }
-        Expr::Member(..) | Expr::Index(..) | Expr::Call(..) => eval_chain(e, scope, cx)?.unwrap_or(Value::Undef),
-        Expr::Group(x) => eval(x, scope, cx)?,
-        Expr::Arrow(params, body, src) => Value::Func(Rc::new(Closure {
-            params: params.clone(),
-            body: body.clone(),
-            scope: scope.clone(),
-            src: src.clone(),
-        })),
+        Expr::Arrow(params, body, src) => {
+            let mut captured = env.base.clone();
+            captured.extend(env.local.iter().cloned());
+            Value::Func(Rc::new(Closure { params: params.clone(), body: body.clone(), scope: Rc::new(captured), src: src.clone() }))
+        }
+        Expr::PrefixCall(x) => {
+            eval_env(x, env, cx)?;
+            return js("Invalid left-hand side expression in prefix operation");
+        }
         Expr::Comma(items) => {
             let mut last = Value::Undef;
             for x in items {
-                last = eval(x, scope, cx)?;
+                last = eval_env(x, env, cx)?;
             }
             last
         }

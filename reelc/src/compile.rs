@@ -204,7 +204,7 @@ pub fn vstr(v: &Value) -> CR<String> {
 }
 
 pub fn to_str(v: &Value) -> CR<String> {
-    eval::to_string(v).map_err(|e| ex_diag(e, None))
+    eval::to_string(v).map_err(|e| ex_diag(*e, None))
 }
 
 pub fn ex_diag(e: Ex, expr: Option<&str>) -> Diag {
@@ -418,7 +418,7 @@ impl<'e> Compiler<'e> {
     }
 
     pub fn tick(&mut self) -> CR<()> {
-        self.cx.tick().map_err(|e| ex_diag(e, None))
+        self.cx.tick().map_err(|e| ex_diag(*e, None))
     }
 
     /// Parsed expression, cached per source text (a parse error is cached too). compile.js keeps the 3D state in the
@@ -442,7 +442,7 @@ impl<'e> Compiler<'e> {
         }
         match &parsed.0 {
             Err(m) => Err(ex_diag(Ex::Js(m.clone()), Some(expr_src))),
-            Ok(ast) => eval::eval(ast, scope, &mut self.cx).map_err(|e| ex_diag(e, Some(expr_src))),
+            Ok(ast) => eval::eval(ast, scope, &mut self.cx).map_err(|e| ex_diag(*e, Some(expr_src))),
         }
     }
 
@@ -455,7 +455,7 @@ impl<'e> Compiler<'e> {
         if self.in_scene {
             set_scope(&mut s2, "__scene", Value::Bool(true));
         }
-        let node = self.node_kind.map(|k| Value::Str(Rc::from(k))).unwrap_or(Value::Null);
+        let node = self.node_kind.map(|k| Value::Str(JsStr::from(k))).unwrap_or(Value::Null);
         set_scope(&mut s2, "__node", node);
         s2
     }
@@ -511,11 +511,11 @@ impl<'e> Compiler<'e> {
             return self.ev(e, scope);
         }
         if !s.contains('{') {
-            return Ok(Value::Str(Rc::from(s)));
+            return Ok(Value::Str(JsStr::from(s)));
         }
         let mut out = String::with_capacity(s.len());
         self.fill(s, scope, &mut out, false)?;
-        Ok(Value::Str(Rc::from(out.as_str())))
+        Ok(Value::Str(JsStr::from(out)))
     }
 
     /// textIn(s, scope): text with each {expr} escaped, appended to out
@@ -741,7 +741,7 @@ impl<'e> Compiler<'e> {
         }
         let mut slot = String::new();
         self.kids(doc, d.kids(n), scope, &mut slot)?;
-        self.bind(&mut inner_scope, "__slot", Value::Str(Rc::from(slot.as_str())));
+        self.bind(&mut inner_scope, "__slot", Value::Str(JsStr::from(slot)));
         self.kids(c.doc, cdoc.kids(c.node), &inner_scope, out)
     }
 }
@@ -773,7 +773,7 @@ pub fn set_scope(scope: &mut Scope, k: &str, v: Value) -> bool {
         slot.1 = v;
         false
     } else {
-        scope.push((Rc::from(k), v));
+        scope.push((crate::eval::intern(k), v));
         true
     }
 }
@@ -1161,7 +1161,7 @@ impl<'e> Compiler<'e> {
             };
             let seq = to_str(&first.seq)?;
             bg = match self.env.edge_color(&seq) {
-                Ok(c) => Value::Str(Rc::from(c.as_str())),
+                Ok(c) => Value::Str(JsStr::from(c)),
                 Err(m) => return self.fail("reel", &m, Some((doc, reel)), None),
             };
         }

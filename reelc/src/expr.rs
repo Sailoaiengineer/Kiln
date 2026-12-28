@@ -1,37 +1,46 @@
 //! Parser for the JavaScript expression subset Reel accepts in {braces}. Produces an AST that
 //! eval.rs evaluates with JS semantics. Anything outside the subset is an error that names it.
-use crate::value::Value;
+//! The lexer works on bytes of the source: identifiers and template pieces are slices of it.
+use crate::value::{JsStr, Value};
+use std::borrow::Cow;
+use std::cell::Cell;
 use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
-enum Tok {
+enum Tok<'a> {
     /// a regular expression literal (not supported; lexed so its errors match V8's)
     Regex,
     Num(f64),
-    Str(String),
+    /// cooked string value
+    Str(JsStr),
     /// cooked string parts and the source of each ${...}
-    Tmpl(Vec<String>, Vec<String>),
-    Ident(String),
+    Tmpl(Vec<Rc<str>>, Vec<&'a str>),
+    Ident(&'a str),
     P(&'static str),
     End,
 }
 
 #[derive(Clone, Debug)]
-struct Token {
-    tok: Tok,
+struct Token<'a> {
+    tok: Tok<'a>,
     start: usize,
     end: usize,
 }
 
+/// longest punctuators first within each first byte (the first match is the longest)
 const PUNCT: &[&str] = &[
     ">>>=", "...", "===", "!==", ">>>", "**=", "<<=", ">>=", "&&=", "||=", "??=", "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "**", "<<", ">>", "(", ")", "[", "]", "{", "}", ",", ".", ";", ":", "?", "+", "-", "*", "/", "%", "<", ">", "!", "~", "&", "|", "^", "=",
 ];
 
-const RESERVED: &[&str] = &[
-    "break", "case", "catch", "class", "const", "continue", "debugger", "default", "do", "else", "export", "extends", "finally", "for", "function", "if", "import", "return", "super", "switch", "throw", "try", "var", "while", "with", "yield", "let", "static", "enum", "await", "implements", "package", "protected", "interface", "private", "public", "new", "this",
-];
+fn is_reserved(w: &str) -> bool {
+    matches!(
+        w,
+        "break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" | "default" | "do" | "else" | "export" | "extends" | "finally" | "for" | "function" | "if" | "import" | "return" | "super" | "switch" | "throw" | "try" | "var" | "while" | "with" | "yield" | "let" | "static" | "enum" | "await" | "implements" | "package" | "protected" | "interface" | "private" | "public" | "new" | "this" | "in" | "instanceof" | "typeof" | "void" | "delete" | "null" | "true" | "false"
+    )
+}
 
 pub type PResult<T> = Result<T, String>;
+
 
 fn is_id_start(c: char) -> bool {
     c == '_' || c == '$' || c.is_ascii_alphabetic() || (!c.is_ascii() && c.is_alphabetic())
@@ -40,38 +49,43 @@ fn is_id_part(c: char) -> bool {
     is_id_start(c) || c.is_ascii_digit() || (!c.is_ascii() && c.is_alphanumeric())
 }
 
-/// Index just past the `}` that closes a `${` whose expression starts at `i` (nested strings,
-/// templates and braces are skipped).
-fn template_expr_end(s: &[char], i: usize) -> PResult<usize> {
-    template_expr_end_at(s, i, 0)
+/// the char starting at byte `i` (None at the end)
+fn char_at(src: &str, i: usize) -> Option<char> {
+    src.get(i..)?.chars().next()
 }
 
-fn template_expr_end_at(s: &[char], mut i: usize, nest: usize) -> PResult<usize> {
+/// Index just past the `}` that closes a `${` whose expression starts at `i` (nested strings,
+/// templates and braces are skipped).
+fn template_expr_end(b: &[u8], i: usize) -> PResult<usize> {
+    template_expr_end_at(b, i, 0)
+}
+
+fn template_expr_end_at(b: &[u8], mut i: usize, nest: usize) -> PResult<usize> {
     if nest > MAX_PARSE_DEPTH {
         return Err("expression is nested too deeply".into());
     }
     let mut depth = 0usize;
-    while i < s.len() {
-        match s[i] {
-            '}' if depth == 0 => return Ok(i),
-            '{' => depth += 1,
-            '}' => depth -= 1,
-            q @ ('\'' | '"') => {
+    while i < b.len() {
+        match b[i] {
+            b'}' if depth == 0 => return Ok(i),
+            b'{' => depth += 1,
+            b'}' => depth -= 1,
+            q @ (b'\'' | b'"') => {
                 i += 1;
-                while i < s.len() && s[i] != q {
-                    if s[i] == '\\' {
+                while i < b.len() && b[i] != q {
+                    if b[i] == b'\\' {
                         i += 1;
                     }
                     i += 1;
                 }
             }
-            '`' => {
+            b'`' => {
                 i += 1;
-                while i < s.len() && s[i] != '`' {
-                    if s[i] == '\\' {
+                while i < b.len() && b[i] != b'`' {
+                    if b[i] == b'\\' {
                         i += 1;
-                    } else if s[i] == '$' && s.get(i + 1) == Some(&'{') {
-                        i = template_expr_end_at(s, i + 2, nest + 1)?;
+                    } else if b[i] == b'$' && b.get(i + 1) == Some(&b'{') {
+                        i = template_expr_end_at(b, i + 2, nest + 1)?;
                     }
                     i += 1;
                 }
@@ -83,60 +97,72 @@ fn template_expr_end_at(s: &[char], mut i: usize, nest: usize) -> PResult<usize>
     Err("Unterminated template literal".into())
 }
 
-fn lex(src: &str) -> PResult<Vec<Token>> {
-    let s: Vec<char> = src.chars().collect();
-    // byte offsets for slicing source text later
-    let mut offs = Vec::with_capacity(s.len() + 1);
-    let mut o = 0;
-    for c in &s {
-        offs.push(o);
-        o += c.len_utf8();
-    }
-    offs.push(o);
-    let mut out = vec![];
+/// The punctuator starting at byte i, longest match.
+fn punct_at(b: &[u8], i: usize) -> Option<&'static str> {
+    PUNCT.iter().copied().find(|p| p.as_bytes()[0] == b[i] && b[i..].starts_with(p.as_bytes()))
+}
+
+/// The tokens of src up to the first lexical error, which is returned with them. The token list then
+/// ends at the error, so that the parser can still report an earlier syntax error first (as V8 does).
+fn lex(src: &str) -> (Vec<Token<'_>>, Option<String>) {
+    let mut out: Vec<Token> = Vec::with_capacity(src.len() / 3 + 2);
+    let mut at = 0;
+    let err = lex_into(src, &mut out, &mut at).err();
+    let end = if err.is_some() { at } else { src.len() };
+    out.push(Token { tok: Tok::End, start: end, end });
+    (out, err)
+}
+
+fn lex_into<'a>(src: &'a str, out: &mut Vec<Token<'a>>, at: &mut usize) -> PResult<()> {
+    let b = src.as_bytes();
+    let n = b.len();
     let mut i = 0;
-    while i < s.len() {
-        let c = s[i];
-        if crate::regex::is_ws(c) {
-            i += 1;
+    while i < n {
+        *at = i;
+        let c = b[i];
+        let ch = if c < 0x80 { c as char } else { char_at(src, i).unwrap_or('\u{FFFD}') };
+        if crate::regex::is_ws(ch) {
+            i += ch.len_utf8();
             continue;
         }
-        if c == '/' && s.get(i + 1) == Some(&'*') {
-            let close = (i + 2..s.len().saturating_sub(1)).find(|&j| s[j] == '*' && s[j + 1] == '/');
-            i = close.map(|j| j + 2).ok_or("Invalid or unexpected token")?;
+        if c == b'/' && b.get(i + 1) == Some(&b'*') {
+            let close = b[i + 2..].windows(2).position(|w| w == b"*/");
+            i = close.map(|j| i + 2 + j + 2).ok_or("Invalid or unexpected token")?;
             continue;
         }
-        if c == '/' && s.get(i + 1) == Some(&'/') {
+        if c == b'/' && b.get(i + 1) == Some(&b'/') {
             return Err("comments (//) are not supported in Reel expressions".into());
         }
         let start = i;
-        let tok = if is_id_start(c) {
-            let mut j = i;
-            while j < s.len() && is_id_part(s[j]) {
-                j += 1;
+        let tok = if is_id_start(ch) {
+            let mut j = i + ch.len_utf8();
+            while let Some(d) = char_at(src, j) {
+                if !is_id_part(d) {
+                    break;
+                }
+                j += d.len_utf8();
             }
             i = j;
-            Tok::Ident(s[start..j].iter().collect())
-        } else if c.is_ascii_digit() || (c == '.' && s.get(i + 1).map(|d| d.is_ascii_digit()).unwrap_or(false)) {
-            let (v, j) = lex_number(&s, i)?;
+            Tok::Ident(&src[start..j])
+        } else if c.is_ascii_digit() || (c == b'.' && b.get(i + 1).is_some_and(|d| d.is_ascii_digit())) {
+            let (v, j) = lex_number(src, i)?;
             i = j;
             Tok::Num(v)
-        } else if c == '\'' || c == '"' {
-            let (v, j) = lex_string(&s, i + 1, c)?;
+        } else if c == b'\'' || c == b'"' {
+            let (v, j) = lex_string(src, i + 1, c)?;
             i = j;
             Tok::Str(v)
-        } else if c == '`' {
-            let (parts, exprs, j) = lex_template(&s, i + 1)?;
+        } else if c == b'`' {
+            let (parts, exprs, j) = lex_template(src, i + 1)?;
             i = j;
             Tok::Tmpl(parts, exprs)
-        } else if c == '/' && regex_allowed(out.last().map(|t: &Token| &t.tok)) {
-            let j = lex_regex(&s, i)?;
+        } else if c == b'/' && regex_allowed(out.last().map(|t: &Token| &t.tok)) {
+            let j = lex_regex(src, i)?;
             i = j;
             Tok::Regex
         } else {
-            let p = PUNCT.iter().find(|p| p.chars().count() > 0 && s[i..].iter().take(p.len()).copied().eq(p.chars()));
-            match p {
-                Some(p) if *p == "?." && s.get(i + 2).map(|d| d.is_ascii_digit()).unwrap_or(false) => {
+            match punct_at(b, i) {
+                Some("?.") if b.get(i + 2).is_some_and(|d| d.is_ascii_digit()) => {
                     i += 1;
                     Tok::P("?")
                 }
@@ -144,13 +170,12 @@ fn lex(src: &str) -> PResult<Vec<Token>> {
                     i += p.len();
                     Tok::P(p)
                 }
-                None => return Err(if c == '#' || c == '@' { "Invalid or unexpected token".into() } else { format!("Invalid or unexpected token '{}'", c) }),
+                None => return Err(if c == b'#' || c == b'@' { "Invalid or unexpected token".into() } else { format!("Invalid or unexpected token '{}'", ch) }),
             }
         };
-        out.push(Token { tok, start: offs[start], end: offs[i] });
+        out.push(Token { tok, start, end: i });
     }
-    out.push(Token { tok: Tok::End, start: o, end: o });
-    Ok(out)
+    Ok(())
 }
 
 /// A `/` starts a regular expression where an operand is expected, else it divides.
@@ -158,39 +183,42 @@ fn regex_allowed(prev: Option<&Tok>) -> bool {
     match prev {
         None => true,
         Some(Tok::P(p)) => !matches!(*p, ")" | "]" | "}"),
-        Some(Tok::Ident(w)) => matches!(w.as_str(), "typeof" | "void" | "in" | "instanceof" | "return" | "case" | "delete" | "new" | "of" | "yield" | "await" | "else" | "do" | "throw"),
+        Some(Tok::Ident(w)) => matches!(*w, "typeof" | "void" | "in" | "instanceof" | "return" | "case" | "delete" | "new" | "of" | "yield" | "await" | "else" | "do" | "throw"),
         Some(_) => false,
     }
 }
 
-/// Index past a regular expression literal starting at s[i] == '/'. Flags are checked as V8 checks them.
-fn lex_regex(s: &[char], i: usize) -> PResult<usize> {
+/// Index past a regular expression literal starting at b[i] == '/'. Flags are checked as V8 checks them.
+fn lex_regex(src: &str, i: usize) -> PResult<usize> {
+    let b = src.as_bytes();
     let mut j = i + 1;
     let mut in_class = false;
     loop {
-        match s.get(j) {
-            None | Some('\n') | Some('\r') => return Err("Invalid regular expression: missing /".into()),
-            Some('\\') => j += 2,
-            Some('[') => {
+        match b.get(j) {
+            None | Some(b'\n') | Some(b'\r') => return Err("Invalid regular expression: missing /".into()),
+            Some(b'\\') => j += 2,
+            Some(b'[') => {
                 in_class = true;
                 j += 1;
             }
-            Some(']') => {
+            Some(b']') => {
                 in_class = false;
                 j += 1;
             }
-            Some('/') if !in_class => break,
+            Some(b'/') if !in_class => break,
             Some(_) => j += 1,
         }
     }
     j += 1;
     let fs = j;
-    while j < s.len() && is_id_part(s[j]) {
-        j += 1;
+    while let Some(d) = char_at(src, j) {
+        if !is_id_part(d) {
+            break;
+        }
+        j += d.len_utf8();
     }
-    let flags: String = s[fs..j].iter().collect();
     let mut seen = String::new();
-    for f in flags.chars() {
+    for f in src[fs..j].chars() {
         if !"dgimsuyv".contains(f) || seen.contains(f) {
             return Err("Invalid regular expression flags".into());
         }
@@ -199,13 +227,15 @@ fn lex_regex(s: &[char], i: usize) -> PResult<usize> {
     Ok(j)
 }
 
-fn lex_number(s: &[char], i: usize) -> PResult<(f64, usize)> {
+fn lex_number(src: &str, i: usize) -> PResult<(f64, usize)> {
+    let b = src.as_bytes();
+    let n = b.len();
     let mut j = i;
-    let radix = if s[i] == '0' {
-        match s.get(i + 1) {
-            Some('x' | 'X') => 16,
-            Some('o' | 'O') => 8,
-            Some('b' | 'B') => 2,
+    let radix = if b[i] == b'0' {
+        match b.get(i + 1) {
+            Some(b'x' | b'X') => 16,
+            Some(b'o' | b'O') => 8,
+            Some(b'b' | b'B') => 2,
             _ => 0,
         }
     } else {
@@ -214,68 +244,72 @@ fn lex_number(s: &[char], i: usize) -> PResult<(f64, usize)> {
     if radix != 0 {
         j += 2;
         let st = j;
-        while j < s.len() && (s[j].is_digit(radix) || s[j] == '_') {
+        while j < n && ((b[j] as char).is_digit(radix) || b[j] == b'_') {
             j += 1;
         }
-        if j == st || s.get(j).map(|c| is_id_part(*c)).unwrap_or(false) {
+        if j == st || char_at(src, j).is_some_and(is_id_part) {
             return Err("Invalid or unexpected token".into());
         }
-        let digits: String = s[st..j].iter().filter(|c| **c != '_').collect();
-        let v = digits.chars().fold(0f64, |a, c| a * radix as f64 + c.to_digit(radix).unwrap() as f64);
+        let v = b[st..j].iter().filter(|c| **c != b'_').fold(0f64, |a, c| a * radix as f64 + (*c as char).to_digit(radix).unwrap() as f64);
         return Ok((v, j));
     }
-    let mut text = String::new();
-    while j < s.len() && (s[j].is_ascii_digit() || s[j] == '_') {
-        if s[j] != '_' {
-            text.push(s[j]);
-        }
+    let mut has_us = false;
+    while j < n && (b[j].is_ascii_digit() || b[j] == b'_') {
+        has_us |= b[j] == b'_';
         j += 1;
     }
-    if j < s.len() && s[j] == '.' {
-        text.push('.');
+    if j < n && b[j] == b'.' {
         j += 1;
-        while j < s.len() && (s[j].is_ascii_digit() || s[j] == '_') {
-            if s[j] != '_' {
-                text.push(s[j]);
-            }
+        while j < n && (b[j].is_ascii_digit() || b[j] == b'_') {
+            has_us |= b[j] == b'_';
             j += 1;
         }
     }
-    if j < s.len() && (s[j] == 'e' || s[j] == 'E') {
+    if j < n && (b[j] == b'e' || b[j] == b'E') {
         let mut k = j + 1;
-        let mut e = String::from("e");
-        if k < s.len() && (s[k] == '+' || s[k] == '-') {
-            e.push(s[k]);
+        if k < n && (b[k] == b'+' || b[k] == b'-') {
             k += 1;
         }
         let st = k;
-        while k < s.len() && s[k].is_ascii_digit() {
-            e.push(s[k]);
+        while k < n && b[k].is_ascii_digit() {
             k += 1;
         }
         if k == st {
             return Err("Invalid or unexpected token".into());
         }
-        text.push_str(&e);
         j = k;
     }
-    if s.get(j).map(|c| is_id_start(*c)).unwrap_or(false) {
+    if char_at(src, j).is_some_and(is_id_start) {
         return Err("Invalid or unexpected token".into());
     }
+    let text: Cow<str> = if has_us { Cow::Owned(src[i..j].chars().filter(|c| *c != '_').collect()) } else { Cow::Borrowed(&src[i..j]) };
     // legacy octal (017) in sloppy mode
-    if text.len() > 1 && text.starts_with('0') && text.chars().all(|c| c.is_ascii_digit()) {
-        if text.chars().all(|c| c < '8') {
-            let v = text.chars().fold(0f64, |a, c| a * 8.0 + (c as u8 - b'0') as f64);
-            return Ok((v, j));
-        }
+    if text.len() > 1 && text.starts_with('0') && text.bytes().all(|c| c.is_ascii_digit()) && text.bytes().all(|c| c < b'8') {
+        let v = text.bytes().fold(0f64, |a, c| a * 8.0 + (c - b'0') as f64);
+        return Ok((v, j));
+    }
+    // plain integers of up to 15 digits are exact
+    if text.len() <= 15 && text.bytes().all(|c| c.is_ascii_digit()) {
+        let v = text.bytes().fold(0u64, |a, c| a * 10 + (c - b'0') as u64);
+        return Ok((v as f64, j));
     }
     let v: f64 = if text.starts_with('.') { format!("0{}", text).parse().unwrap_or(f64::NAN) } else { text.parse().unwrap_or(f64::NAN) };
     Ok((v, j))
 }
 
-/// Reads an escape sequence starting after the backslash at s[i]; returns (units, next index).
-fn lex_escape(s: &[char], i: usize, out: &mut Vec<u16>) -> PResult<usize> {
-    let c = *s.get(i).ok_or("Invalid or unexpected token")?;
+/// The `count` chars starting at byte `from`: (text, byte index after them); None when fewer remain.
+fn take_chars(src: &str, from: usize, count: usize) -> Option<(&str, usize)> {
+    let rest = src.get(from..)?;
+    let mut end = 0;
+    for _ in 0..count {
+        end += rest[end..].chars().next()?.len_utf8();
+    }
+    Some((&rest[..end], from + end))
+}
+
+/// Reads an escape sequence whose backslash is before byte i; returns the next byte index.
+fn lex_escape(src: &str, i: usize, out: &mut Vec<u16>) -> PResult<usize> {
+    let c = char_at(src, i).ok_or("Invalid or unexpected token")?;
     let simple = match c {
         'n' => Some(10u16),
         'r' => Some(13),
@@ -285,95 +319,112 @@ fn lex_escape(s: &[char], i: usize, out: &mut Vec<u16>) -> PResult<usize> {
         'v' => Some(11),
         _ => None,
     };
+    let b = src.as_bytes();
     if let Some(u) = simple {
         out.push(u);
         return Ok(i + 1);
     }
     match c {
-        '\r' => Ok(if s.get(i + 1) == Some(&'\n') { i + 2 } else { i + 1 }),
-        '\n' | '\u{2028}' | '\u{2029}' => Ok(i + 1),
-        '0' if !s.get(i + 1).map(|d| d.is_ascii_digit()).unwrap_or(false) => {
+        '\r' => Ok(if b.get(i + 1) == Some(&b'\n') { i + 2 } else { i + 1 }),
+        '\n' | '\u{2028}' | '\u{2029}' => Ok(i + c.len_utf8()),
+        '0' if !b.get(i + 1).is_some_and(|d| d.is_ascii_digit()) => {
             out.push(0);
             Ok(i + 1)
         }
         '1'..='9' | '0' => Err("Octal escape sequences are not supported in Reel expressions".into()),
         'x' => {
-            let h: String = s.get(i + 1..i + 3).ok_or("Invalid hexadecimal escape sequence")?.iter().collect();
-            let v = u16::from_str_radix(&h, 16).map_err(|_| "Invalid hexadecimal escape sequence".to_string())?;
+            let (h, end) = take_chars(src, i + 1, 2).ok_or("Invalid hexadecimal escape sequence")?;
+            let v = u16::from_str_radix(h, 16).map_err(|_| "Invalid hexadecimal escape sequence".to_string())?;
             out.push(v);
-            Ok(i + 3)
+            Ok(end)
         }
         'u' => {
-            if s.get(i + 1) == Some(&'{') {
-                let close = (i + 2..s.len()).find(|&j| s[j] == '}').ok_or("Invalid Unicode escape sequence")?;
-                let h: String = s[i + 2..close].iter().collect();
-                let cp = u32::from_str_radix(&h, 16).ok().filter(|v| *v <= 0x10FFFF).ok_or("Invalid Unicode escape sequence")?;
+            if b.get(i + 1) == Some(&b'{') {
+                let close = b[i + 2..].iter().position(|c| *c == b'}').map(|p| i + 2 + p).ok_or("Invalid Unicode escape sequence")?;
+                let cp = u32::from_str_radix(&src[i + 2..close], 16).ok().filter(|v| *v <= 0x10FFFF).ok_or("Invalid Unicode escape sequence")?;
                 let mut buf = [0u16; 2];
                 out.extend_from_slice(char::from_u32(cp).unwrap_or('\u{FFFD}').encode_utf16(&mut buf));
                 Ok(close + 1)
             } else {
-                let h: String = s.get(i + 1..i + 5).ok_or("Invalid Unicode escape sequence")?.iter().collect();
-                let v = u16::from_str_radix(&h, 16).map_err(|_| "Invalid Unicode escape sequence".to_string())?;
+                let (h, end) = take_chars(src, i + 1, 4).ok_or("Invalid Unicode escape sequence")?;
+                let v = u16::from_str_radix(h, 16).map_err(|_| "Invalid Unicode escape sequence".to_string())?;
                 out.push(v);
-                Ok(i + 5)
+                Ok(end)
             }
         }
         other => {
             let mut buf = [0u16; 2];
             out.extend_from_slice(other.encode_utf16(&mut buf));
-            Ok(i + 1)
+            Ok(i + other.len_utf8())
         }
     }
+}
+
+/// A string literal whose opening quote is before byte i (q is the quote byte).
+fn lex_string(src: &str, i: usize, q: u8) -> PResult<(JsStr, usize)> {
+    let b = src.as_bytes();
+    let n = b.len();
+    // no escapes or newlines: the value is the source text
+    let mut j = i;
+    while j < n && b[j] != q && b[j] != b'\\' && b[j] != b'\n' {
+        j += 1;
+    }
+    if j < n && b[j] == q {
+        return Ok((JsStr::from(&src[i..j]), j + 1));
+    }
+    let mut units: Vec<u16> = vec![];
+    let mut k = i;
+    while k < n && b[k] != q {
+        match b[k] {
+            b'\\' => k = lex_escape(src, k + 1, &mut units)?,
+            b'\n' => return Err("Invalid or unexpected token".into()),
+            _ => {
+                let c = char_at(src, k).unwrap_or('\u{FFFD}');
+                let mut buf = [0u16; 2];
+                units.extend_from_slice(c.encode_utf16(&mut buf));
+                k += c.len_utf8();
+            }
+        }
+    }
+    if k >= n {
+        return Err("Invalid or unexpected token".into());
+    }
+    Ok((JsStr::from(units_to_string(&units)), k + 1))
 }
 
 fn units_to_string(u: &[u16]) -> String {
     crate::value::from_utf16(u)
 }
 
-fn lex_string(s: &[char], mut i: usize, q: char) -> PResult<(String, usize)> {
-    let mut units: Vec<u16> = vec![];
-    while i < s.len() && s[i] != q {
-        match s[i] {
-            '\\' => i = lex_escape(s, i + 1, &mut units)?,
-            '\n' => return Err("Invalid or unexpected token".into()),
-            c => {
-                let mut buf = [0u16; 2];
-                units.extend_from_slice(c.encode_utf16(&mut buf));
-                i += 1;
-            }
-        }
-    }
-    if i >= s.len() {
-        return Err("Invalid or unexpected token".into());
-    }
-    Ok((units_to_string(&units), i + 1))
-}
-
-fn lex_template(s: &[char], mut i: usize) -> PResult<(Vec<String>, Vec<String>, usize)> {
+fn lex_template(src: &str, i: usize) -> PResult<(Vec<Rc<str>>, Vec<&str>, usize)> {
+    let b = src.as_bytes();
+    let n = b.len();
     let mut parts = vec![];
     let mut exprs = vec![];
     let mut units: Vec<u16> = vec![];
+    let mut k = i;
     loop {
-        if i >= s.len() {
+        if k >= n {
             return Err("Unterminated template literal".into());
         }
-        match s[i] {
-            '`' => {
-                parts.push(units_to_string(&units));
-                return Ok((parts, exprs, i + 1));
+        match b[k] {
+            b'`' => {
+                parts.push(Rc::from(units_to_string(&units).as_str()));
+                return Ok((parts, exprs, k + 1));
             }
-            '\\' => i = lex_escape(s, i + 1, &mut units)?,
-            '$' if s.get(i + 1) == Some(&'{') => {
-                parts.push(units_to_string(&units));
+            b'\\' => k = lex_escape(src, k + 1, &mut units)?,
+            b'$' if b.get(k + 1) == Some(&b'{') => {
+                parts.push(Rc::from(units_to_string(&units).as_str()));
                 units.clear();
-                let end = template_expr_end(s, i + 2)?;
-                exprs.push(s[i + 2..end].iter().collect());
-                i = end + 1;
+                let end = template_expr_end(b, k + 2)?;
+                exprs.push(&src[k + 2..end]);
+                k = end + 1;
             }
-            c => {
+            _ => {
+                let c = char_at(src, k).unwrap_or('\u{FFFD}');
                 let mut buf = [0u16; 2];
                 units.extend_from_slice(c.encode_utf16(&mut buf));
-                i += 1;
+                k += c.len_utf8();
             }
         }
     }
@@ -415,28 +466,171 @@ pub enum Expr {
     Group(Box<Expr>),
     Arrow(Vec<Rc<str>>, Rc<Expr>, Rc<str>),
     Comma(Vec<Expr>),
+    /// `--f()`: the call runs, then the operator fails (see PrefixTarget)
+    PrefixCall(Box<Expr>),
+}
+
+const INVALID_PREFIX: &str = "Invalid left-hand side expression in prefix operation";
+
+/// What a `++`/`--` operand that is not a plain name does: a call is evaluated and then fails at
+/// run time (V8 web-compat), a member is a valid target this subset does not assign, else it is an
+/// early SyntaxError.
+enum PrefixTarget {
+    Runtime,
+    Member,
+    Invalid,
+}
+
+/// true when an optional `?.` link is in the chain (such a chain is never a valid target)
+fn has_optional(e: &Expr) -> bool {
+    match e {
+        Expr::Member(o, _, opt) | Expr::Index(o, _, opt) => *opt || has_optional(o),
+        Expr::Call(c, _, opt) => *opt || has_optional(c),
+        _ => false,
+    }
+}
+
+fn prefix_target(e: &Expr) -> PrefixTarget {
+    if has_optional(e) {
+        return PrefixTarget::Invalid;
+    }
+    match e {
+        Expr::Call(..) => PrefixTarget::Runtime,
+        Expr::Member(..) | Expr::Index(..) | Expr::Ident(_) => PrefixTarget::Member,
+        Expr::Group(inner) if has_optional(inner) => PrefixTarget::Invalid,
+        Expr::Group(inner) => prefix_target(inner),
+        _ => PrefixTarget::Invalid,
+    }
 }
 
 pub struct Parser<'a> {
     src: &'a str,
-    toks: Vec<Token>,
+    toks: Vec<Token<'a>>,
     pos: usize,
     depth: usize,
+    /// the furthest token index looked at
+    reached: Cell<usize>,
 }
 
 const MAX_PARSE_DEPTH: usize = 200;
 
 pub fn parse_expression(src: &str) -> PResult<Expr> {
+    if let Some(e) = fast_parse(src) {
+        return Ok(e);
+    }
     parse_at_depth(src, 0)
 }
 
+/// The commonest forms without the lexer: an operand (a name, a.b.c, a plain integer, a plain
+/// string) or two operands with one of + - * / %, spaces only between tokens. Anything else is None
+/// and takes the full parser, which gives the same tree for these forms.
+fn fast_parse(src: &str) -> Option<Expr> {
+    let b = src.as_bytes();
+    let mut i = skip_spaces(b, 0);
+    let first = fast_operand(src, &mut i)?;
+    i = skip_spaces(b, i);
+    if i == b.len() {
+        return Some(first);
+    }
+    let op = match b[i] {
+        b'+' => Bin::Add,
+        b'-' => Bin::Sub,
+        b'*' => Bin::Mul,
+        b'/' => Bin::Div,
+        b'%' => Bin::Rem,
+        _ => return None,
+    };
+    i = skip_spaces(b, i + 1);
+    let second = fast_operand(src, &mut i)?;
+    if skip_spaces(b, i) != b.len() {
+        return None;
+    }
+    Some(Expr::Bin(op, Box::new(first), Box::new(second)))
+}
+
+fn skip_spaces(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && b[i] == b' ' {
+        i += 1;
+    }
+    i
+}
+
+fn is_ascii_id_part(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_' || c == b'$'
+}
+
+fn fast_operand(src: &str, i: &mut usize) -> Option<Expr> {
+    let b = src.as_bytes();
+    let c = *b.get(*i)?;
+    if c.is_ascii_digit() {
+        let st = *i;
+        let mut j = st;
+        while j < b.len() && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        // leading zeros (legacy octal), long digit runs and any suffix take the full lexer
+        if j - st > 15 || (b[st] == b'0' && j - st > 1) || b.get(j).is_some_and(|d| *d == b'.' || is_ascii_id_part(*d)) {
+            return None;
+        }
+        *i = j;
+        let v = b[st..j].iter().fold(0u64, |a, d| a * 10 + (d - b'0') as u64);
+        return Some(Expr::Lit(Value::Num(v as f64)));
+    }
+    if c == b'\'' || c == b'"' {
+        let st = *i + 1;
+        let mut j = st;
+        while j < b.len() && b[j] != c && b[j] != b'\\' && b[j] != b'\n' {
+            j += 1;
+        }
+        if b.get(j) != Some(&c) {
+            return None;
+        }
+        *i = j + 1;
+        return Some(Expr::Lit(Value::Str(JsStr::from(&src[st..j]))));
+    }
+    if !(c.is_ascii_alphabetic() || c == b'_' || c == b'$') {
+        return None;
+    }
+    let st = *i;
+    let mut j = st;
+    while j < b.len() && is_ascii_id_part(b[j]) {
+        j += 1;
+    }
+    let first = &src[st..j];
+    if is_reserved(first) || matches!(first, "typeof" | "void" | "delete" | "in" | "instanceof" | "true" | "false" | "null") {
+        return None;
+    }
+    let mut e = Expr::Ident(crate::eval::intern(first));
+    *i = j;
+    while b.get(*i) == Some(&b'.') {
+        let st = *i + 1;
+        if !b.get(st).is_some_and(|d| d.is_ascii_alphabetic() || *d == b'_' || *d == b'$') {
+            return None;
+        }
+        let mut j = st;
+        while j < b.len() && is_ascii_id_part(b[j]) {
+            j += 1;
+        }
+        e = Expr::Member(Box::new(e), Rc::from(&src[st..j]), false);
+        *i = j;
+    }
+    Some(e)
+}
+
 fn parse_at_depth(src: &str, depth: usize) -> PResult<Expr> {
-    let toks = lex(src)?;
-    let mut p = Parser { src, toks, pos: 0, depth };
-    let e = p.expression()?;
-    match &p.toks[p.pos].tok {
+    let (toks, lex_err) = lex(src);
+    let end = toks.len() - 1;
+    let mut p = Parser { src, toks, pos: 0, depth, reached: Cell::new(0) };
+    let parsed = p.expression().and_then(|e| match &p.toks[p.pos].tok {
         Tok::End => Ok(e),
         _ => Err(p.unexpected()),
+    });
+    match (parsed, lex_err) {
+        (Ok(e), None) => Ok(e),
+        // the parser needed the text where the lexer stopped (or got that far): the lexical error
+        (_, Some(m)) if p.reached.get() >= end => Err(m),
+        (Ok(_), Some(m)) => Err(m),
+        (Err(e), _) => Err(e),
     }
 }
 
@@ -446,7 +640,7 @@ fn describe(t: &Tok) -> String {
         Tok::Num(_) => "Unexpected number".into(),
         Tok::Str(_) => "Unexpected string".into(),
         Tok::Tmpl(..) => "Unexpected template string".into(),
-        Tok::Ident(n) if RESERVED.contains(&n.as_str()) => format!("Unexpected token '{}'", n),
+        Tok::Ident(n) if is_reserved(n) => format!("Unexpected token '{}'", n),
         Tok::Ident(n) => format!("Unexpected identifier '{}'", n),
         Tok::P(p) => format!("Unexpected token '{}'", p),
         // the expression sits inside "return (...)", so the input ends at that closing parenthesis
@@ -455,11 +649,14 @@ fn describe(t: &Tok) -> String {
 }
 
 impl<'a> Parser<'a> {
-    fn peek(&self) -> &Tok {
+    fn peek(&self) -> &Tok<'a> {
+        self.reached.set(self.reached.get().max(self.pos));
         &self.toks[self.pos].tok
     }
-    fn peek_at(&self, n: usize) -> &Tok {
-        &self.toks[(self.pos + n).min(self.toks.len() - 1)].tok
+    fn peek_at(&self, n: usize) -> &Tok<'a> {
+        let i = (self.pos + n).min(self.toks.len() - 1);
+        self.reached.set(self.reached.get().max(i));
+        &self.toks[i].tok
     }
     fn unexpected(&self) -> String {
         describe(self.peek())
@@ -530,9 +727,9 @@ impl<'a> Parser<'a> {
         let mut params: Vec<Rc<str>> = vec![];
         // offset (from start) of the "=>" token
         let arrow_off;
-        match self.peek().clone() {
-            Tok::Ident(name) if !RESERVED.contains(&name.as_str()) && matches!(self.peek_at(1), Tok::P("=>")) => {
-                params.push(Rc::from(name.as_str()));
+        match *self.peek() {
+            Tok::Ident(name) if !is_reserved(name) && matches!(self.peek_at(1), Tok::P("=>")) => {
+                params.push(crate::eval::intern(name));
                 arrow_off = 1;
             }
             Tok::P("(") => {
@@ -541,9 +738,9 @@ impl<'a> Parser<'a> {
                     k += 1;
                 } else {
                     loop {
-                        match self.peek_at(k).clone() {
-                            Tok::Ident(name) if !RESERVED.contains(&name.as_str()) => {
-                                params.push(Rc::from(name.as_str()));
+                        match *self.peek_at(k) {
+                            Tok::Ident(name) if !is_reserved(name) => {
+                                params.push(crate::eval::intern(name));
                                 k += 1;
                             }
                             _ => return Ok(None),
@@ -614,11 +811,7 @@ impl<'a> Parser<'a> {
                 "**" => (12, Op::B(Bin::Exp)),
                 _ => return None,
             },
-            Tok::Ident(w) => match w.as_str() {
-                "in" => (8, Op::B(Bin::In)),
-                "instanceof" => return None,
-                _ => return None,
-            },
+            Tok::Ident("in") => (8, Op::B(Bin::In)),
             _ => return None,
         })
     }
@@ -653,8 +846,8 @@ impl<'a> Parser<'a> {
             Tok::P("+") => Some(Un::Plus),
             Tok::P("!") => Some(Un::Not),
             Tok::P("~") => Some(Un::BitNot),
-            Tok::Ident(w) if w == "typeof" => Some(Un::Typeof),
-            Tok::Ident(w) if w == "void" => Some(Un::Void),
+            Tok::Ident("typeof") => Some(Un::Typeof),
+            Tok::Ident("void") => Some(Un::Void),
             _ => None,
         };
         if let Some(u) = u {
@@ -663,13 +856,27 @@ impl<'a> Parser<'a> {
             return Ok(Expr::Un(u, Box::new(e)));
         }
         match self.peek() {
-            Tok::P("++") | Tok::P("--") if !matches!(self.peek_at(1), Tok::Ident(_)) => return Err("Invalid left-hand side expression in prefix operation".into()),
-            Tok::P("++") | Tok::P("--") => return Err("increment and decrement (++ --) are not supported in Reel expressions".into()),
-            Tok::Ident(w) if w == "delete" => return Err("delete is not supported in Reel expressions".into()),
-            Tok::Ident(w) if w == "new" => return Err("new is not supported in Reel expressions".into()),
-            Tok::Ident(w) if w == "function" => return Err("function is not supported in Reel expressions (use an arrow function)".into()),
-            Tok::Ident(w) if w == "this" => return Err("this is not supported in Reel expressions".into()),
-            Tok::Ident(w) if w == "await" || w == "yield" => return Err(format!("{} is not supported in Reel expressions", w)),
+            Tok::P("++" | "--") => {
+                if matches!(self.peek_at(1), Tok::Ident(_)) {
+                    return Err("increment and decrement (++ --) are not supported in Reel expressions".into());
+                }
+                self.pos += 1;
+                // the operand is an UnaryExpression, which is never a valid target
+                if matches!(self.peek(), Tok::P("-" | "+" | "!" | "~" | "++" | "--") | Tok::Ident("typeof" | "void" | "delete")) {
+                    return Err(INVALID_PREFIX.into());
+                }
+                let e = self.postfix()?;
+                return match prefix_target(&e) {
+                    PrefixTarget::Runtime => Ok(Expr::PrefixCall(Box::new(e))),
+                    PrefixTarget::Member => Err("increment and decrement (++ --) are not supported in Reel expressions".into()),
+                    PrefixTarget::Invalid => Err(INVALID_PREFIX.into()),
+                };
+            }
+            Tok::Ident("delete") => return Err("delete is not supported in Reel expressions".into()),
+            Tok::Ident("new") => return Err("new is not supported in Reel expressions".into()),
+            Tok::Ident("function") => return Err("function is not supported in Reel expressions (use an arrow function)".into()),
+            Tok::Ident("this") => return Err("this is not supported in Reel expressions".into()),
+            Tok::Ident(w @ ("await" | "yield")) => return Err(format!("{} is not supported in Reel expressions", w)),
             _ => {}
         }
         self.postfix()
@@ -711,10 +918,10 @@ impl<'a> Parser<'a> {
     }
 
     fn prop_name(&mut self) -> PResult<Rc<str>> {
-        match self.peek().clone() {
+        match *self.peek() {
             Tok::Ident(n) => {
                 self.pos += 1;
-                Ok(Rc::from(n.as_str()))
+                Ok(Rc::from(n))
             }
             _ => Err(self.unexpected()),
         }
@@ -740,32 +947,37 @@ impl<'a> Parser<'a> {
     }
 
     fn primary(&mut self) -> PResult<Expr> {
-        let t = self.peek().clone();
-        match t {
+        match self.peek() {
             Tok::Num(n) => {
+                let n = *n;
                 self.pos += 1;
                 Ok(Expr::Lit(Value::Num(n)))
             }
             Tok::Regex => Err("regular expression literals are not supported in Reel expressions".into()),
             Tok::Str(s) => {
+                let s = s.clone();
                 self.pos += 1;
-                Ok(Expr::Lit(Value::Str(Rc::from(s.as_str()))))
+                Ok(Expr::Lit(Value::Str(s)))
             }
             Tok::Tmpl(parts, srcs) => {
+                let (parts, srcs) = (parts.clone(), srcs.clone());
                 self.pos += 1;
                 let mut exprs = vec![];
-                for s in &srcs {
+                for s in srcs {
                     exprs.push(parse_at_depth(s, self.depth + 1)?);
                 }
-                Ok(Expr::Template(parts.iter().map(|p| Rc::from(p.as_str())).collect(), exprs))
+                Ok(Expr::Template(parts, exprs))
             }
-            Tok::Ident(w) => match w.as_str() {
-                "true" => { self.pos += 1; Ok(Expr::Lit(Value::Bool(true))) }
-                "false" => { self.pos += 1; Ok(Expr::Lit(Value::Bool(false))) }
-                "null" => { self.pos += 1; Ok(Expr::Lit(Value::Null)) }
-                _ if RESERVED.contains(&w.as_str()) => Err(self.unexpected()),
-                _ => { self.pos += 1; Ok(Expr::Ident(Rc::from(w.as_str()))) }
-            },
+            Tok::Ident(w) => {
+                let w = *w;
+                match w {
+                    "true" => { self.pos += 1; Ok(Expr::Lit(Value::Bool(true))) }
+                    "false" => { self.pos += 1; Ok(Expr::Lit(Value::Bool(false))) }
+                    "null" => { self.pos += 1; Ok(Expr::Lit(Value::Null)) }
+                    _ if is_reserved(w) => Err(self.unexpected()),
+                    _ => { self.pos += 1; Ok(Expr::Ident(crate::eval::intern(w))) }
+                }
+            }
             Tok::P("(") => {
                 self.pos += 1;
                 let e = self.expression()?;
@@ -793,8 +1005,8 @@ impl<'a> Parser<'a> {
                 let mut props = vec![];
                 while !self.is_p("}") {
                     let key: Rc<str> = match self.peek().clone() {
-                        Tok::Ident(n) => { self.pos += 1; Rc::from(n.as_str()) }
-                        Tok::Str(s) => { self.pos += 1; Rc::from(s.as_str()) }
+                        Tok::Ident(n) => { self.pos += 1; Rc::from(n) }
+                        Tok::Str(s) => { self.pos += 1; Rc::from(&*s) }
                         Tok::Num(n) => { self.pos += 1; Rc::from(crate::value::num_to_string(n).as_str()) }
                         Tok::P("[") => return Err("computed property keys are not supported in Reel expressions".into()),
                         Tok::P("...") => return Err("object spread is not supported in Reel expressions".into()),
@@ -803,7 +1015,7 @@ impl<'a> Parser<'a> {
                     let value = if self.eat_p(":") {
                         self.assign()?
                     } else if self.is_p(",") || self.is_p("}") {
-                        Expr::Ident(key.clone())
+                        Expr::Ident(crate::eval::intern(&key))
                     } else {
                         return Err(if self.is_p("(") { "object methods are not supported in Reel expressions".into() } else { self.unexpected() });
                     };

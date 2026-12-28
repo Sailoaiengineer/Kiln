@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EDGE_CASES } from './cases-edge.mjs';
 import { SCENE_CASES } from './cases-scene.mjs';
 import { SCENE_NAME_CASES } from './cases-scene-names.mjs';
-import { genMarkup, genExpr, PRNG } from './gen.mjs';
+import { genMarkup, genExpr, genJsonText, PRNG } from './gen.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name, def) => { const i = args.indexOf(name); return i < 0 ? def : args[i + 1]; };
@@ -128,6 +128,13 @@ const seed = +opt('--seed', 1);
 if (opt('--fuzz', null)) {
   const rng = new PRNG(seed);
   for (let i = 0; i < +opt('--fuzz', 0); i++) check(`fuzz#${i}`, genMarkup(rng));
+}
+if (opt('--data', null)) {
+  // JSON for <data src>: parse results and V8 error wording
+  const rng = new PRNG(seed + 11);
+  for (let i = 0; i < +opt('--data', 0); i++) {
+    check(`data#${i}`, `<reel title="t"><data src="x.json" as="a" /><p>{JSON.stringify(a)}</p></reel>`, { 'x.json': genJsonText(rng) });
+  }
 }
 if (opt('--expr', null)) {
   const rng = new PRNG(seed + 7);

@@ -63,7 +63,7 @@ fn defined(a: &[(&str, Value)], k: &str) -> bool {
 }
 
 fn v_str(s: &str) -> Value {
-    Value::Str(Rc::from(s))
+    Value::Str(JsStr::from(s))
 }
 
 /// a copy of the attributes without the given names
@@ -78,7 +78,7 @@ fn pct_or(v: &Value, default: &str) -> CR<Value> {
 }
 
 fn eval_num(v: &Value) -> CR<f64> {
-    crate::eval::to_number(v).map_err(|e| ex_diag(e, None))
+    crate::eval::to_number(v).map_err(|e| ex_diag(*e, None))
 }
 
 /// extra(a, cls): class, data-* and motion attributes that pass through
@@ -1561,7 +1561,7 @@ fn mesh_shape(c: &mut Compiler, el: El, a: &mut Attrs) -> CR<()> {
     for k in ["points", "faces"] {
         if let Some(slot) = a.iter_mut().find(|(n, _)| *n == k) {
             if !matches!(slot.1, Value::Undef | Value::Str(_)) {
-                slot.1 = match json::stringify(&slot.1, "").map_err(|e| ex_diag(e, None))? {
+                slot.1 = match json::stringify(&slot.1, "").map_err(|e| ex_diag(*e, None))? {
                     Some(text) => v_str(text.as_str()),
                     None => Value::Undef,
                 };
