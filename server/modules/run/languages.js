@@ -16,9 +16,11 @@ const isProjectPath = (p) =>
   typeof p === 'string' && p !== '' && !p.startsWith('/') && !p.startsWith('-') && !p.includes('\0') &&
   !p.split('/').some((s) => s === '' || s === '..');
 // The entry first, then every project file with one of the given extensions (no duplicates). With contents and an entry that
-// defines a program, other files that define one too are left out: their mains would clash at link time.
+// defines a program, other files that define one too are left out: their mains would clash at link time. A `#define main`
+// (or undef) anywhere in the project, a header included, changes which mains exist, so then every file is kept as before.
+const RENAMES_MAIN = /(?:#|%:|\?\?=)\s*(?:define|undef)\s+main\b/;
 const sourcesFor = (entry, files, exts, contents = null, definesProgram = () => false) => {
-  const exclude = contents !== null && definesProgram(contents.get(entry) ?? '');
+  const exclude = contents !== null && ![...contents.values()].some((c) => RENAMES_MAIN.test(c)) && definesProgram(contents.get(entry) ?? '');
   const keep = (f) => exts.includes(ext(f)) && !(exclude && definesProgram(contents.get(f) ?? ''));
   return [...new Set([entry, ...files.filter(keep)])];
 };
@@ -98,23 +100,22 @@ function stripCode(src) {
   return parts.join('');
 }
 
-// Blanks preprocessor lines (and their continuations) and `#if 0` groups, keeping the line count. Expects stripCode output.
+// Blanks preprocessor lines and every line not known to be active: a `#if 0` branch is off, the #else of one is on, and any
+// other #if/#ifdef/#elif group is unknown, so its mains do not count. Keeps the line count. Expects stripCode output.
 function liveLines(code) {
-  let cont = false;
-  let zero = false;
-  let depth = 0;
+  const open = []; // one state per open #if: 'off' (#if 0 branch), 'on' (#else of #if 0), 'unknown'
+  let dead = 0; // open groups not in state 'on'; a line is live when there are none
   return code.split('\n').map((line) => {
-    const d = !cont && /^\s*#\s*(\w*)/.exec(line);
-    const drop = zero || cont || !!d;
-    cont = (!!d || cont) && /\\\s*$/.test(line);
+    const d = /^\s*#\s*(\w*)/.exec(line);
+    const live = dead === 0;
     if (d) {
-      if (zero) {
-        if (d[1].startsWith('if')) depth++;
-        else if (d[1] === 'endif') { if (depth) depth--; else zero = false; }
-        else if ((d[1] === 'else' || d[1] === 'elif') && !depth) zero = false;
-      } else if (/^\s*#\s*if\s+0\s*$/.test(line)) zero = true;
+      const k = d[1];
+      if (k === 'endif') { if (open.length && open.pop() !== 'on') dead--; }
+      else if (k.startsWith('if')) { open.push(/^\s*#\s*if\s+0\s*$/.test(line) ? 'off' : 'unknown'); dead++; }
+      else if (k === 'else' && open.at(-1) === 'off') { open[open.length - 1] = 'on'; dead--; }
+      else if (k === 'elif' && open.at(-1) === 'off') open[open.length - 1] = 'unknown';
     }
-    return drop ? '' : line;
+    return d || !live ? '' : line;
   }).join('\n');
 }
 
@@ -124,34 +125,42 @@ function liveLines(code) {
 const C_MAIN_TAIL = /^\s*(?:(?:__attribute__\s*\(\((?:[^()]|\([^()]*\))*\)\)|\[\[[^\]]*\]\])\s*)*(?:->[^;{]*)?(?:[\w*\[\]][\w*\[\]\s]*;\s*)*\{/;
 
 // A `main` at file scope (depth 0) that is not qualified (`Foo::main`) or a member (`x.main`, `p->main`), with a body after it.
-function isCMainDef(code, at) {
+// close[i] is the index of the `)` that closes the `(` at i, or -1 (see definesCMain).
+function isCMainDef(code, at, close) {
   let p = at - 1;
   while (p >= 0 && /\s/.test(code[p])) p--;
   if ([':', '.', '>'].includes(code[p])) return false;
   let q = at + 4;
   while (/\s/.test(code.charAt(q))) q++;
   if (code[q] !== '(') return false;
-  let close = -1;
-  let depth = 0;
-  const parens = /[()]/g;
-  parens.lastIndex = q;
-  for (let m; (m = parens.exec(code)); ) {
-    if (m[0] === '(') depth++;
-    else if (--depth === 0) { close = m.index; break; }
-  }
-  return close >= 0 && C_MAIN_TAIL.test(code.slice(close + 1, close + 401));
+  const end = close[q];
+  if (end < 0 || !C_MAIN_TAIL.test(code.slice(end + 1, end + 401))) return false;
+  // A static main is local to its file, so it links next to another main: not a program.
+  return !/\b(static|inline)\b/.test(code.slice(Math.max(0, at - 200), at).split(/[;{}]/).pop());
 }
 
 // C and C++: a file-scope main with a body. Calls, prototypes, members and methods in a class or namespace (depth > 0) do not match.
+// shortcut: a main behind a macro (DEF(main)), in an extern "C" { } block, under #ifndef or #if 1, or with <% %> braces is not seen,
+// so that file is kept as before and a clash there still fails as before. Upgrade when a folder with two programs keeps failing.
 function definesCMain(src) {
-  const code = liveLines(stripCode(src));
+  // Trigraphs and the %: digraph change the text the scan sees (`??=ifdef`), so such a file is not trusted.
+  if (/\?\?[=/'()!<>-]|%:/.test(src)) return false;
+  // Line splices come first: a `\` at a line end continues a // comment onto the next line.
+  const code = liveLines(stripCode(src.replace(/\\[ \t]*\r?\n/g, '')));
+  // Matching parens in one pass: a per-main scan for its `)` is quadratic on a run of unmatched `main((}}`.
+  const close = new Int32Array(code.length).fill(-1);
+  const stack = [];
+  for (let i = 0; i < code.length; i++) {
+    if (code[i] === '(') stack.push(i);
+    else if (code[i] === ')' && stack.length) close[stack.pop()] = i;
+  }
   const token = /[{}()]|\bmain\b/g;
   let depth = 0;
   for (let m; (m = token.exec(code)); ) {
     const t = m[0];
     if (t === '(' || t === '{') depth++;
     else if (t === ')' || t === '}') depth = Math.max(0, depth - 1);
-    else if (depth === 0 && isCMainDef(code, m.index)) return true;
+    else if (depth === 0 && isCMainDef(code, m.index, close)) return true;
   }
   return false;
 }
@@ -159,7 +168,7 @@ function definesCMain(src) {
 // Go: `package main` with `func main()`. A method (`func (t T) main()`) and a comment or string do not count.
 function definesGoMain(src) {
   const code = stripCode(src);
-  return /^[ \t]*package[ \t]+main\b/m.test(code) && /\bfunc\s+main\s*\(\s*\)/.test(code);
+  return /^[ \t\uFEFF]*package[ \t]+main\b/m.test(code) && /\bfunc\s+main\s*\(\s*\)/.test(code);
 }
 
 export const LANGUAGES = [

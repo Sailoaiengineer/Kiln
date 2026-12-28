@@ -240,13 +240,27 @@ describe('planRun', () => {
       'int main(void) { return 0; }', 'int\nmain(int argc, char **argv)\n{ return 0; }', 'void main() { }', 'signed main() { return 0; }',
       'int main(argc, argv)\nint argc;\nchar **argv;\n{ return 0; }', 'int main(void) __attribute__((noreturn)) { return 0; }',
       '__attribute__((unused)) int main(void) { return 0; }', 'int /* c */ main (void) {}',
-      '#if 0\nint x;\n#else\nint main(void) { return 0; }\n#endif',
+      '#if 0\nint x;\n#else\nint main(void) { return 0; }\n#endif', 'const char *s = "#if 0";\nint main(void) { return 0; }',
+      '/* x \\\n */ int main(void) { return 0; }', '#if 0\n#else\n#endif\nint main(void) { return 0; }',
     ]) assert.ok(excludedFrom('c', src), src);
     for (const src of [
       'int main(void);', 'int main(void) __attribute__((x));', 'int r = main();', 'void f(void) { main(); }', 'int domain(void) { return 1; }',
       'void main_loop(void) { }', 'const char *s = "int main(void) { }";', '// int main(void) { }', '/* int main(void) { } */',
       "char c = '(';", '#if 0\nint main(void) { }\n#endif', '#define M int main(void) { return 0; }',
+      '#ifdef TEST\nint main(void) { return 0; }\n#endif', '#ifdef TEST\r\nint main(void) { return 0; }\r\n#endif\r\n',
+      '#if defined(X)\nint main(void) { return 0; }\n#endif', 'static int main(void) { return 0; }',
+      'int twice(int x) { return 2 * x; }\n// note \\\nint main(void) { return 0; }',
+      '??=ifdef TEST\nint main(void) { return 0; }\n??=endif', '%:ifdef TEST\n%:endif\nint main(void) { return 0; }',
+      '#define main SDL_main\nint main(void) { return 0; }',
     ]) assert.ok(!excludedFrom('c', src), src);
+  });
+
+  test('a header or file that renames main with #define keeps every file, the old list', () => {
+    const files = new Map([
+      ['main.c', '#include "ren.h"\nint main(void) { return 0; }\n'], ['ren.h', '#define main SDL_main\n'],
+      ['gen.c', 'int main(void) { return 1; }\n'], ['util.c', 'int twice(int x) { return 2 * x; }\n'],
+    ]);
+    assert.deepEqual(planRun('c', 'main.c', files).steps[0].cmd.filter((x) => x.endsWith('.c')), ['main.c', 'gen.c', 'util.c']);
   });
 
   test('c++ mains: a trailing return type, attributes, raw strings and digit separators; a qualified or member main does not count', () => {
@@ -271,14 +285,16 @@ describe('planRun', () => {
     assert.deepEqual(planRun('go', 'main.go', notMain).steps[0].cmd, ['go', 'build', '-o', 'main', 'main.go', 'util.go']);
     const noEntryMain = new Map([['main.go', 'package main\n\nfunc helper() {}\n'], ['gen.go', 'package main\n\nfunc main() {}\n']]);
     assert.deepEqual(planRun('go', 'main.go', noEntryMain).steps[0].cmd, ['go', 'build', '-o', 'main', 'main.go', 'gen.go']);
+    const bom = new Map([['main.go', '\uFEFFpackage main\n\nfunc main() {}\n'], ['gen.go', 'package main\n\nfunc main() {}\n']]);
+    assert.deepEqual(planRun('go', 'main.go', bom).steps[0].cmd, ['go', 'build', '-o', 'main', 'main.go']);
   });
 
   test('detection is linear: 1 MB of hostile C, C++ and Go source is scanned in well under a second each', () => {
     const MB = 1 << 20;
     const rep = (s) => s.repeat(Math.ceil(MB / s.length)).slice(0, MB);
     const hostile = [
-      rep('main()->'), 'main(' + rep('a '), rep('main(('), 'main(a)' + rep(' a;'), rep('__attribute__(('), rep('main() '),
-      '/*' + rep('main() { '), '"' + rep('\\'), rep('R"abcdefghijklmnopq('), rep('#if 0\n#if 1\n'), rep('`'), rep("'1'"),
+      rep('main()->'), 'main(' + rep('a '), rep('main(('), 'main(a)' + rep(' a;'), rep('__attribute__(('), rep('main() '), rep('main((}}'),
+      '/*' + rep('main() { '), '"' + rep('\\'), rep('R"abcdefghijklmnopq('), rep('#if 0\n#if 1\n'), rep('#if 0\n#else\n#elif 1\n#endif\n'), rep('`'), rep("'1'"),
     ];
     for (const src of hostile) {
       for (const lang of ['c', 'cpp']) {
@@ -287,7 +303,7 @@ describe('planRun', () => {
         assert.ok(Date.now() - started < 1000, `${lang}: ${src.slice(0, 20)}`);
       }
     }
-    for (const src of [rep('func main() '), '/*' + rep('func main() '), rep('func    '), rep(' \n  package main ')]) {
+    for (const src of [rep('func main() '), '/*' + rep('func main() '), rep('func    '), rep(' \n  package main '), rep('x // c \\\n')]) {
       const started = Date.now();
       planRun('go', 'main.go', new Map([['main.go', 'package main\nfunc main() {}'], ['x.go', src]]));
       assert.ok(Date.now() - started < 1000, `go: ${src.slice(0, 20)}`);
