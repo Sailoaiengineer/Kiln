@@ -1,0 +1,13 @@
+{
+ "name": "scene error-modeler-no-project",
+ "files": {
+  "index.reel": "<reel title=\"Scene\">\n<scene alt=\"x\">\nimport from modeler\n</scene>\n</reel>\n"
+ },
+ "expect": {
+  "error": {
+   "message": "<import>: needs a project name — fix: write  import from modeler (Chair Shop) (chair)",
+   "line": 3,
+   "tag": "import"
+  }
+ }
+}

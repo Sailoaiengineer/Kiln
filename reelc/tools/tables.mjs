@@ -76,5 +76,11 @@ for (const t of tagNames) {
 }
 out.push('];');
 out.push('');
+// editor/tags.json values: the allowed values of an attribute, keyed "tag.attr" (or a common attribute like split)
+out.push('/// Allowed values per "tag.attr" (or a common attribute), in tags.json order.');
+out.push('pub static VALUES: &[(&str, &[&str])] = &[');
+for (const [k, vs] of Object.entries(tags.values)) out.push(`    (${JSON.stringify(k)}, &[${vs.map(v => JSON.stringify(v)).join(', ')}]),`);
+out.push('];');
+out.push('');
 writeFileSync(join(here, '../src/gen.rs'), out.join('\n'));
 console.log(`gen.rs: ${P.htmlDecodeTree.length} trie words, ${dm.length} decode-map entries, ${ranges.length} tag-name ranges, ${tagNames.length} Reel tags`);

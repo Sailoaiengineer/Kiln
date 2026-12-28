@@ -30,6 +30,15 @@ test('value completion for a known attribute, and none for an unknown one', () =
   assert.deepEqual(labels('<beat foo="|'), []);
 });
 
+test('value completion is per tag and attribute: mesh.shape, lamp.type, and a common attribute like split', () => {
+  assert.ok(labels('<mesh shape="|').includes('torus-knot'));
+  assert.ok(labels('<mesh material="|').includes('satin'));
+  assert.deepEqual(labels('<lamp type="|'), ['key', 'fill', 'rim', 'point', 'spot', 'area']);
+  assert.deepEqual(labels('<h1 split="|'), ['lines', 'words', 'chars']);
+  assert.deepEqual(labels('<scene env="|').slice(0, 2), ['studio', 'softbox']);
+  assert.deepEqual(labels('<mesh pos="|'), []);
+});
+
 test('component props complete inside a component tag', () => {
   const got = labels('<component name="card" props="title,body">\n</component>\n<card |');
   assert.ok(got.includes('title') && got.includes('body'));

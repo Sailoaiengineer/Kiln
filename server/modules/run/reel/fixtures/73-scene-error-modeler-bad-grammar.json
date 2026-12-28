@@ -1,0 +1,13 @@
+{
+ "name": "scene error-modeler-bad-grammar",
+ "files": {
+  "index.reel": "<reel title=\"Scene\">\n<scene alt=\"x\">\nimport from modeler (Chair Shop) and more words\n</scene>\n</reel>\n"
+ },
+ "expect": {
+  "error": {
+   "message": "<import>: \"(Chair Shop) and more words\" is not a project name — fix: write  import from modeler (Chair Shop) (chair)",
+   "line": 3,
+   "tag": "import"
+  }
+ }
+}

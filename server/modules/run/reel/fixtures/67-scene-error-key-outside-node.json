@@ -1,0 +1,13 @@
+{
+ "name": "scene error-key-outside-node",
+ "files": {
+  "index.reel": "<reel title=\"Scene\">\n<scene alt=\"x\"><beat at=\"0\"><key at=\"0\" /></beat></scene>\n</reel>\n"
+ },
+ "expect": {
+  "error": {
+   "message": "<key>: must be inside a mesh, group, lamp, import or scene — fix: put it in a node: <mesh><key at=\"0\">…</key></mesh>",
+   "line": 2,
+   "tag": "key"
+  }
+ }
+}

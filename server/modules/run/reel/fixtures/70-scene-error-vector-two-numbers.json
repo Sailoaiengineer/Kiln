@@ -1,0 +1,13 @@
+{
+ "name": "scene error-vector-two-numbers",
+ "files": {
+  "index.reel": "<reel title=\"Scene\">\n<scene alt=\"x\"><mesh shape=\"box\" pos=\"1 2\" /></scene>\n</reel>\n"
+ },
+ "expect": {
+  "error": {
+   "message": "<mesh>: pos=\"1 2\" needs one or three numbers — fix: write pos=\"0 1 0\"",
+   "line": 2,
+   "tag": "mesh"
+  }
+ }
+}

@@ -48,6 +48,7 @@ function genNode(rng, depth) {
 
 /** A full .reel page with a random body, usually valid enough to compile. */
 export function genMarkup(rng) {
+  if (rng.chance(0.35)) return genScenePage(rng);
   const attrs = rng.chance(0.9) ? ' title="t"' : '';
   const extra = rng.chance(0.3) ? ' look="none"' : '';
   let body = '';
@@ -94,4 +95,95 @@ export function genExpr(rng, depth = 0) {
   if (r < 0.93) return `a.reduce((acc, x) => acc, 0)`;
   if (r < 0.95) return `a.sort().length`;
   return `(${genExpr(rng, depth + 1)})`;
+}
+
+// ---- 3D scenes: <scene>, the nodes, keys, components and import from modeler. Mostly valid; broken values at a set rate ----
+const SHAPES = ['sphere', 'box', 'blob', 'lathe', 'tube', 'extrude', 'custom', 'vase', 'terrain', 'torus-knot', 'star', 'ring'];
+const MATS = ['gold', 'satin', 'glass', 'wire', 'emissive', 'ceramic', 'metal'];
+const VECS = ['"0 1 0"', '"1"', '"-2.5 0 1e2"', '"0 0 0"', '"2 1 2"', '"0.5 1 3"'];
+const PATHS = ['"0 1 5, 2 1 4"', '"0 1 5"', '"1 2 3, 4 5 6, 7 8 9"'];
+const UNITS = ['"0"', '"1"', '"0.5"', '"0.25"'];
+const SCENE_NUMS = ['"2"', '"-3"', '"0.25"', '"1e3"', '"6"', '"2.5"'];
+const POINTS = ['"0 0, 1 1"', '"0 0, 1 0.5, 0.6 2"', '"0 0, 0.6 0.1, 0.8 1, 0.5 2"', '"[[0,0,0],[1,0,0],[0,1,0]]"', '"[[0,0,0],[1,0,0],[0,1,0],[1,1,1]]"', '"0 0 0, 1 1 1"'];
+const FACES = ['"[[0,1,2]]"', '"[[0,1,2],[1,2,3]]"'];
+const SCATTERS = ['"ring 5"', '"box 4 2 4"', '"sphere 6"', '"grid 6"', '"surface 2"'];
+const HEIGHTS = ['"100vh"', '"80svh"', '"50%"', '"12px"', '"1.5rem"'];
+const ENVS = ['"sunset"', '"studio"', '"neon"', '"dawn"'];
+const QUALITIES = ['"low"', '"high"', '"medium"'];
+const ALTS = ['"A chair"', '"a &quot;b&quot; &lt;c&gt;"', '"x &amp; y"', '"{1 + 1} vases"'];
+const PROJECTS = ['"Chair Shop"', '"A &amp; B"', '"Lamps"', '"Ünï"'];
+const OBJECTS = ['"chair"', '"desk lamp"'];
+const BROKEN = ['"nope"', '"moon"', '"ultra"', '"1 2"', '"a b c"', '"{x}"', '"100"', '"1.5"', '"-1"', '"abc"', '"[[0,0]]"', '"[[0,1,9]]"', '"0 1 5,"', '""', '"x y, 1 2"'];
+const MODELER_OK = ['import from modeler (Chair Shop) (chair)', 'import from modeler (Chair Shop)', 'import from modeler "Chair Shop" chair', "import from modeler 'Lamps' 'desk lamp'", 'import from modeler Lamps desk', '  import from modeler (Indent) (obj)'];
+const MODELER_BAD = ['import from modeler', 'import from modeler is great.', 'import from modeler (x) and more', 'import from modeler ("")', 'import from modeler Chair Shop extra', 'import from modeler (a&b) (c<d)', 'import from modelerX (a)', 'import from modeler (a)\r'];
+const pickModeler = rng => (rng.chance(0.08) ? rng.pick(MODELER_BAD) : rng.pick(MODELER_OK));
+
+/** attributes from the pools; a set share of them broken */
+function sceneAttrs(rng, pairs) {
+  let out = '';
+  for (const [name, pool] of pairs) {
+    if (!rng.chance(0.45)) continue;
+    out += ` ${name}=${rng.chance(0.06) ? rng.pick(BROKEN) : rng.pick(pool)}`;
+  }
+  return out;
+}
+
+const NODE_ATTRS = {
+  mesh: [['shape', SHAPES], ['material', MATS], ['color', ['"#fff"', '"red"']], ['pos', VECS], ['rot', VECS], ['scale', VECS], ['size', VECS], ['detail', SCENE_NUMS], ['seed', SCENE_NUMS], ['opacity', UNITS], ['rough', UNITS], ['metal', UNITS], ['glow', SCENE_NUMS], ['spin', VECS], ['float', UNITS], ['count', SCENE_NUMS], ['scatter', SCATTERS], ['vary', UNITS], ['points', POINTS], ['faces', FACES], ['name', ['"a&amp;b"', '"n"']]],
+  group: [['pos', VECS], ['rot', VECS], ['scale', VECS], ['spin', VECS], ['float', UNITS], ['name', ['"g"']]],
+  lamp: [['type', ['"key"', '"fill"', '"rim"', '"area"', '"spot"']], ['color', ['"#fff"']], ['power', SCENE_NUMS], ['pos', VECS], ['target', PATHS], ['size', ['"2 3"', '"1"']], ['shadow', ['"soft"']]],
+  particles: [['type', ['"dust"', '"stars"', '"embers"']], ['count', SCENE_NUMS], ['color', ['"#fff"']], ['size', VECS], ['area', VECS], ['speed', SCENE_NUMS]],
+  ground: [['type', ['"shadow"', '"mirror"', '"water"']], ['color', ['"#111"']], ['y', SCENE_NUMS], ['size', ['"20"', '"0 0 0"']], ['rough', UNITS]],
+  key: [['at', ['"0"', '"1"', '"0.5"', '"0.25"']], ['pos', VECS], ['rot', VECS], ['scale', VECS], ['target', PATHS], ['fov', SCENE_NUMS], ['color', ['"#fff"']], ['opacity', UNITS], ['glow', SCENE_NUMS]],
+};
+const SCENE_ATTRS = [['pin', ['""']], ['length', ['"120%"', '"150"']], ['height', HEIGHTS], ['env', ENVS], ['quality', QUALITIES], ['bg', ['"none"', '"#000"']], ['fog', UNITS], ['exposure', SCENE_NUMS], ['bloom', SCENE_NUMS], ['dof', UNITS], ['camera', PATHS], ['target', PATHS], ['fov', SCENE_NUMS], ['orbit', SCENE_NUMS], ['drift', UNITS], ['scrub', ['"1"', '"instant"']], ['out', ['"fade"']], ['snap', ['"0 1"', '""']], ['class', ['"dark"']], ['id', ['"hero"']], ['data-mood', ['"calm"']]];
+
+function genNodeKid(rng, depth) {
+  const r = rng.next();
+  if (depth > 3) return `\n${pickModeler(rng)}\n`;
+  if (r < 0.08) return `\n${pickModeler(rng)}\n`;
+  if (r < 0.4) return `<key at=${rng.chance(0.93) ? rng.pick(['"0"', '"1"', '"0.5"', '"0.25"']) : rng.pick(BROKEN)}${sceneAttrs(rng, NODE_ATTRS.key.slice(1))} />`;
+  if (r < 0.5) return genSceneNode(rng, depth + 1);
+  if (r < 0.58) return `<each in="[1, 2]" as="i">${genSceneNode(rng, depth + 1)}</each>`;
+  if (r < 0.64) return `<if test="${rng.pick(['true', 'false', '1 == 1'])}">${genSceneNode(rng, depth + 1)}</if><else>${genSceneNode(rng, depth + 1)}</else>`;
+  if (r < 0.68) return `<when desktop>${genSceneNode(rng, depth + 1)}</when>`;
+  if (r < 0.72) return `<orb x="2">${rng.chance(0.5) ? '<key at="0" />' : ''}</orb>`;
+  if (r < 0.76) return `<beat at="0.5"><p>copy</p>${genSceneNode(rng, depth + 1)}</beat>`;
+  if (r < 0.8) return `<h1 split="words" from="opacity:0" at="0.1">Title {1 + 1}</h1>`;
+  if (r < 0.86) return `<import from="modeler" project=${rng.pick(PROJECTS)}${rng.chance(0.5) ? ` object=${rng.pick(OBJECTS)}` : ''}${sceneAttrs(rng, [['pos', VECS], ['spin', VECS], ['float', UNITS], ['name', ['"c"']]])}>${rng.chance(0.3) ? '<key at="0" />' : ''}</import>`;
+  return genSceneNode(rng, depth + 1);
+}
+
+function genSceneNode(rng, depth = 0) {
+  const kinds = Object.keys(NODE_ATTRS);
+  const kind = rng.chance(0.06) ? rng.pick(['scene', 'key', 'beat', 'p']) : rng.pick(kinds);
+  if (kind === 'scene') return `<scene alt="inner">${rng.pick(['', '<mesh shape="box" />'])}</scene>`;
+  if (kind === 'p') return `<p>x</p>`;
+  if (kind === 'beat') return `<beat at="0">${genSceneNode(rng, depth + 1)}</beat>`;
+  if (kind === 'key') return `<key at="0"${sceneAttrs(rng, NODE_ATTRS.key.slice(1))} />`;
+  const attrs = sceneAttrs(rng, NODE_ATTRS[kind]);
+  if (rng.chance(0.2)) return `<${kind}${attrs} />`;
+  let kids = '';
+  const n = rng.int(3);
+  for (let i = 0; i < n; i++) kids += genNodeKid(rng, depth + 1);
+  return `<${kind}${attrs}>${kids}${rng.chance(0.93) ? `</${kind}>` : ''}`;
+}
+
+/** A scene page: components, scenes with nodes, keys and import lines, sometimes broken on purpose */
+export function genScenePage(rng) {
+  let body = '';
+  if (rng.chance(0.4)) body += `<component name="orb" props="x"><mesh shape="sphere" pos="{x} 0 0"><slot /></mesh></component>\n`;
+  if (rng.chance(0.15)) body += `${rng.pick(['<script>', '<pre>', '<!--', '<style>'])}\n${pickModeler(rng)}\n${rng.pick(['</script>', '</pre>', '-->', '</style>', ''])}\n`;
+  const scenes = 1 + rng.int(2);
+  for (let s = 0; s < scenes; s++) {
+    if (rng.chance(0.04)) { body += genSceneNode(rng); continue; }
+    let inner = '';
+    const n = 1 + rng.int(4);
+    for (let i = 0; i < n; i++) inner += `\n  ${rng.chance(0.15) ? pickModeler(rng) + '\n  ' : ''}${genNodeKid(rng, 1)}`;
+    const alt = rng.chance(0.97) ? ` alt=${rng.pick(ALTS)}` : '';
+    body += `<scene${alt}${sceneAttrs(rng, SCENE_ATTRS)}>${inner}\n${rng.chance(0.97) ? '</scene>' : ''}\n`;
+  }
+  if (rng.chance(0.15)) body += `<p>${rng.pick(['We import from modeler (Chair) today.', 'text'])}</p>\n`;
+  if (rng.chance(0.3)) body += `${pickModeler(rng)}\n`;
+  return `<reel title="t">\n${body}</reel>`;
 }

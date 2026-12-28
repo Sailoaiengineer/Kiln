@@ -116,6 +116,9 @@ pub fn raw_get<'a>(raw: &'a [(String, String)], k: &str) -> Option<&'a str> {
     raw.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str())
 }
 
+/// A parsed expression, and whether its text names the 3D scope names __scene or __node
+pub type Parsed = (Result<Expr, String>, bool);
+
 pub struct Compiler<'e> {
     pub env: &'e dyn Env,
     pub root: String,
@@ -133,12 +136,17 @@ pub struct Compiler<'e> {
     pub rx_budget: u64,
     pub cx: Ctx,
     pub depth: usize,
-    /// parsed expressions by their text (each distinct text is parsed once)
-    pub expr_cache: std::collections::HashMap<Rc<str>, Rc<Result<Expr, String>>>,
+    /// parsed expressions by their text (each distinct text is parsed once); the flag says the text names __scene or __node
+    pub expr_cache: std::collections::HashMap<Rc<str>, Rc<Parsed>>,
     /// the same expressions by the address of their text (the text is compared on a hit)
-    pub expr_by_addr: std::collections::HashMap<(usize, usize), (Rc<str>, Rc<Result<Expr, String>>), std::hash::BuildHasherDefault<AddrHasher>>,
+    pub expr_by_addr: std::collections::HashMap<(usize, usize), (Rc<str>, Rc<Parsed>), std::hash::BuildHasherDefault<AddrHasher>>,
     /// how many scope names so far were not valid parameter names (0: ev need not check the scope)
     pub bad_names: usize,
+    /// inside a <scene> (compile.js scope.__scene); the 3D node a <key> may sit in (scope.__node)
+    pub in_scene: bool,
+    pub node_kind: Option<&'static str>,
+    /// scope.__node exists here (compile.js sets it on the scope of a Reel tag and a node's children)
+    pub node_scoped: bool,
 }
 
 /// Path normalisation like path.join: joins, resolves "." and "..". None when it escapes the root.
@@ -413,9 +421,17 @@ impl<'e> Compiler<'e> {
         self.cx.tick().map_err(|e| ex_diag(e, None))
     }
 
-    /// Parsed expression, cached per source text (a parse error is cached too).
+    /// Parsed expression, cached per source text (a parse error is cached too). compile.js keeps the 3D state in the
+    /// scope (__scene, __node): an expression that names them sees it, so they are added for such an expression only.
     pub fn ev(&mut self, expr_src: &str, scope: &Scope) -> CR<Value> {
         let parsed = self.parsed(expr_src);
+        let with_names;
+        let scope = if parsed.1 && self.node_scoped {
+            with_names = self.scene_names(scope);
+            &with_names
+        } else {
+            scope
+        };
         // a scope name that is not a valid parameter name makes every expression a SyntaxError
         if self.bad_names > 0 {
             for (k, _) in scope.iter() {
@@ -424,7 +440,7 @@ impl<'e> Compiler<'e> {
                 }
             }
         }
-        match &*parsed {
+        match &parsed.0 {
             Err(m) => Err(ex_diag(Ex::Js(m.clone()), Some(expr_src))),
             Ok(ast) => eval::eval(ast, scope, &mut self.cx).map_err(|e| ex_diag(e, Some(expr_src))),
         }
@@ -432,7 +448,19 @@ impl<'e> Compiler<'e> {
 
     /// The parsed expression for this text. Looked up by the address of the text first (the text is compared
     /// on a hit, so a reused address cannot give a wrong result), then by the text itself.
-    fn parsed(&mut self, expr_src: &str) -> Rc<Result<Expr, String>> {
+    /// The scope with __scene and __node as compile.js has them here (only for an expression that names them)
+    #[cold]
+    fn scene_names(&self, scope: &Scope) -> Scope {
+        let mut s2 = scope.clone();
+        if self.in_scene {
+            set_scope(&mut s2, "__scene", Value::Bool(true));
+        }
+        let node = self.node_kind.map(|k| Value::Str(Rc::from(k))).unwrap_or(Value::Null);
+        set_scope(&mut s2, "__node", node);
+        s2
+    }
+
+    fn parsed(&mut self, expr_src: &str) -> Rc<Parsed> {
         let key = (expr_src.as_ptr() as usize, expr_src.len());
         if let Some((text, p)) = self.expr_by_addr.get(&key) {
             if &**text == expr_src {
@@ -443,7 +471,8 @@ impl<'e> Compiler<'e> {
             Some((t, p)) => (Rc::clone(t), Rc::clone(p)),
             None => {
                 let text: Rc<str> = Rc::from(expr_src);
-                let p = Rc::new(expr::parse_expression(expr_src));
+                let names = expr_src.as_bytes().contains(&b'_') && (expr_src.contains("__scene") || expr_src.contains("__node"));
+                let p = Rc::new((expr::parse_expression(expr_src), names));
                 self.expr_cache.insert(Rc::clone(&text), Rc::clone(&p));
                 (text, p)
             }
@@ -624,7 +653,14 @@ impl<'e> Compiler<'e> {
         let t = d.tag(n);
         let known = tags::lookup(t);
         if let Some(Some(f)) = known {
-            return f(self, (doc, n), scope, out);
+            if tags::keeps_node(t) {
+                return f(self, (doc, n), scope, out);
+            }
+            let outer = (self.node_kind.take(), std::mem::replace(&mut self.node_scoped, true));
+            let r = f(self, (doc, n), scope, out);
+            self.node_kind = outer.0;
+            self.node_scoped = outer.1;
+            return r;
         }
         if self.components.contains_key(t) {
             return self.component(doc, n, scope, out);
@@ -634,6 +670,7 @@ impl<'e> Compiler<'e> {
                 self.warn(t, &format!("unknown tag <{}> (did you mean <{}>?)", t, m), Some((doc, n)), Some(&format!("use <{}> or a standard HTML tag", m)));
             }
         }
+        // plain HTML keeps the enclosing node (compile.js node() only clears it for the Reel tags)
         self.element(doc, n, scope, out)
     }
 
@@ -807,7 +844,215 @@ pub fn text_of_el(c: &Compiler, el: (usize, usize)) -> String {
     trim(&c.docs[el.0].text(el.1)).to_string()
 }
 
+/// The line form `import from modeler (Chair Shop) (chair)`, alone on its line, rewritten to the tag form on the same
+/// line (so line numbers hold) before parsing, as modelerLines() does in compile.js. Lines inside script, style, pre,
+/// textarea and comments are left alone, and so are lines that read as a sentence. One pass over the source.
+pub fn model_lines(src: &str) -> CR<std::borrow::Cow<'_, str>> {
+    if !src.contains("modeler") {
+        return Ok(std::borrow::Cow::Borrowed(src));
+    }
+    let raw = raw_ranges(src);
+    let mut out: Option<String> = None;
+    let mut copied = 0; // src[..copied] is already in out
+    let mut pi = 0; // the raw range at or after the line start
+    let mut s = 0; // candidate line start: 0, or just after a line terminator
+    while s <= src.len() {
+        while pi < raw.len() && raw[pi].1 <= s {
+            pi += 1;
+        }
+        if let Some(m) = modeler_line_at(src, s) {
+            let (indent, rest, line_end) = m;
+            let protected = pi < raw.len() && raw[pi].0 <= s;
+            if !protected {
+                let text_full = rest.strip_suffix('\r').unwrap_or(rest);
+                let text = crate::value::trim(text_full);
+                let cr = if rest.ends_with('\r') { "\r" } else { "" };
+                let rewritten = modeler_tag(src, s, text, indent, cr)?;
+                if let Some(tag) = rewritten {
+                    let o = out.get_or_insert_with(|| String::with_capacity(src.len() + 64));
+                    o.push_str(&src[copied..s]);
+                    o.push_str(&tag);
+                    copied = line_end;
+                }
+            }
+            if line_end >= src.len() {
+                break;
+            }
+            s = line_end + 1;
+            continue;
+        }
+        // next candidate: after the next line terminator (\n, \r, U+2028, U+2029) on or after s
+        match src[s..].find(['\n', '\r', '\u{2028}', '\u{2029}']) {
+            Some(off) => {
+                let t = s + off;
+                s = t + src[t..].chars().next().map(char::len_utf8).unwrap_or(1);
+            }
+            None => break,
+        }
+    }
+    Ok(match out {
+        None => std::borrow::Cow::Borrowed(src),
+        Some(mut o) => {
+            o.push_str(&src[copied..]);
+            std::borrow::Cow::Owned(o)
+        }
+    })
+}
+
+/// Where a line starts with `import from modeler` followed by the rest of the line: (indent, rest, line end).
+/// The rest runs to the next \n. None when the line does not start that way.
+fn modeler_line_at(src: &str, s: usize) -> Option<(&str, &str, usize)> {
+    let b = src.as_bytes();
+    let mut i = s;
+    while i < b.len() && (b[i] == b' ' || b[i] == b'\t') {
+        i += 1;
+    }
+    let indent = &src[s..i];
+    let eat = |word: &str, i: &mut usize| -> bool {
+        if src[*i..].starts_with(word) {
+            *i += word.len();
+            true
+        } else {
+            false
+        }
+    };
+    let blanks = |i: &mut usize| -> bool {
+        let start = *i;
+        while *i < b.len() && (b[*i] == b' ' || b[*i] == b'\t') {
+            *i += 1;
+        }
+        *i > start
+    };
+    let mut j = i;
+    if !eat("import", &mut j) || !blanks(&mut j) || !eat("from", &mut j) || !blanks(&mut j) || !eat("modeler", &mut j) {
+        return None;
+    }
+    if j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_' || b[j] == b'-') {
+        return None;
+    }
+    let end = src[j..].find('\n').map(|k| j + k).unwrap_or(src.len());
+    Some((indent, &src[j..end], end))
+}
+
+/// A name in the line form: (content, end). "(…)", "\"…\"", '…', or one bare word; None when there is none.
+fn modeler_name(text: &str, i: usize) -> Option<(&str, usize)> {
+    let c = text[i..].chars().next()?;
+    if c == '(' || c == '"' || c == '\'' {
+        let close = if c == '(' { ')' } else { c };
+        let body = &text[i + 1..];
+        for (k, ch) in body.char_indices() {
+            if ch == close {
+                return if k == 0 { None } else { Some((&body[..k], i + 1 + k + 1)) };
+            }
+            if ch == '\n' || (c == '(' && ch == '(') {
+                return None;
+            }
+        }
+        return None;
+    }
+    let end = text[i..].find(|ch: char| crate::regex::is_ws(ch) || "()\"'.,;:!?<>{}=".contains(ch)).map(|k| i + k).unwrap_or(text.len());
+    if end == i { None } else { Some((&text[i..end], end)) }
+}
+
+/// The content of a name, as compile.js pick() reads it: trimmed, then one pair of matching quotes removed
+fn modeler_pick(content: &str) -> &str {
+    let t = crate::value::trim(content);
+    let inner = t.len() >= 2 && (t.starts_with('"') && t.ends_with('"') || t.starts_with('\'') && t.ends_with('\''));
+    if inner && !t[1..t.len() - 1].contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+        crate::value::trim(&t[1..t.len() - 1])
+    } else {
+        t
+    }
+}
+
+/// The tag form for one line, Ok(None) when the line stays as it is (it reads as a sentence).
+/// Errors name the line, as compile.js does.
+fn modeler_tag(src: &str, at: usize, text: &str, indent: &str, cr: &str) -> CR<Option<String>> {
+    let parsed = modeler_name(text, 0).and_then(|(p, e)| {
+        if e == text.len() {
+            Some((p, None))
+        } else {
+            let k = text[e..].find(|ch: char| ch != ' ' && ch != '\t').map(|k| e + k).unwrap_or(text.len());
+            if k == e || k == text.len() { return None; }
+            let (o, oe) = modeler_name(text, k)?;
+            if oe == text.len() { Some((p, Some(o))) } else { None }
+        }
+    });
+    let project = parsed.map(|(p, _)| modeler_pick(p)).filter(|p| !p.is_empty());
+    let Some(project) = project else {
+        if !text.is_empty() && text.contains(['.', ',', ';', ':', '!', '?', '<', '>', '{', '}', '=']) {
+            return Ok(None); // a sentence, or markup, that starts with these words
+        }
+        let line = 1 + src[..at].matches('\n').count();
+        let msg = if text.is_empty() { "needs a project name".to_string() } else { format!("\"{}\" is not a project name", text) };
+        return Err(Diag { message: format!("<import>: {} — fix: write  import from modeler (Chair Shop) (chair)", msg), line: Some(line), tag: Some("import".into()), fix: None });
+    };
+    let object = parsed.and_then(|(_, o)| o).map(modeler_pick).filter(|o| !o.is_empty());
+    let object = object.map(|o| format!(" object=\"{}\"", esc_s(o))).unwrap_or_default();
+    Ok(Some(format!("{}<import from=\"modeler\" project=\"{}\"{} />{}", indent, esc_s(project), object, cr)))
+}
+
+/// Byte ranges of script, style, pre, textarea and comments, as the regex /<!--[\s\S]*?-->|<(script|style|pre|textarea)\b[\s\S]*?<\/\1\s*>/gi
+/// finds them. A closer that is missing once is missing for every later start, so the scan stays linear.
+fn raw_ranges(src: &str) -> Vec<(usize, usize)> {
+    const RAW: [&str; 4] = ["script", "style", "pre", "textarea"];
+    let b = src.as_bytes();
+    let mut out = vec![];
+    let mut no_comment = false;
+    let mut no_close = [false; 4];
+    let mut i = 0;
+    while let Some(off) = b[i..].iter().position(|&c| c == b'<') {
+        let p = i + off;
+        if !no_comment && src[p..].starts_with("<!--") {
+            match src[p + 4..].find("-->") {
+                Some(q) => {
+                    out.push((p, p + 4 + q + 3));
+                    i = p + 4 + q + 3;
+                    continue;
+                }
+                None => no_comment = true,
+            }
+        }
+        if let Some(k) = RAW.iter().position(|n| b.len() >= p + 1 + n.len() && b[p + 1..p + 1 + n.len()].eq_ignore_ascii_case(n.as_bytes())) {
+            let after = p + 1 + RAW[k].len();
+            let boundary = after >= b.len() || !(b[after].is_ascii_alphanumeric() || b[after] == b'_');
+            if boundary && !no_close[k] {
+                match raw_close(src, after, RAW[k]) {
+                    Some(e) => {
+                        out.push((p, e));
+                        i = e;
+                        continue;
+                    }
+                    None => no_close[k] = true,
+                }
+            }
+        }
+        i = p + 1;
+    }
+    out
+}
+
+/// The end of the first </name\s*> at or after `from` (name in any case), or None
+fn raw_close(src: &str, from: usize, name: &str) -> Option<usize> {
+    let mut at = from;
+    while let Some(off) = src[at..].find("</") {
+        let q = at + off;
+        let after = q + 2;
+        if src.len() >= after + name.len() && src.as_bytes()[after..after + name.len()].eq_ignore_ascii_case(name.as_bytes()) {
+            let rest = &src[after + name.len()..];
+            let ws = rest.len() - crate::value::trim_start(rest).len();
+            if rest[ws..].starts_with('>') {
+                return Some(after + name.len() + ws + 1);
+            }
+        }
+        at = q + 2;
+    }
+    None
+}
+
 pub fn run(src: &str, root: &str, env: &dyn Env) -> Result<Output, Diag> {
+    let converted = model_lines(src)?;
+    let src = &*converted;
     let nl: Vec<usize> = if src.is_ascii() {
         src.bytes().enumerate().filter(|(_, c)| *c == b'\n').map(|(i, _)| i).collect()
     } else {
@@ -832,6 +1077,9 @@ pub fn run(src: &str, root: &str, env: &dyn Env) -> Result<Output, Diag> {
         expr_cache: Default::default(),
         expr_by_addr: Default::default(),
         bad_names: 0,
+        in_scene: false,
+        node_kind: None,
+        node_scoped: false,
     };
     let body = c.compile_inner(src)?;
     Ok(Output { html: body, warnings: c.warnings })
@@ -869,11 +1117,14 @@ impl<'e> Compiler<'e> {
         }
         for i in d.query_all(el, "import") {
             let raw = d.attributes(i);
+            if raw_get(&raw, "from").is_some() {
+                continue; // import from modeler: a node or a model, see tags.rs
+            }
             let Some(src) = raw_get(&raw, "src").filter(|s| !s.is_empty()) else {
                 return self.fail("import", "needs src", Some((doc, i)), Some("add src=\"path/to/file.reel\""));
             };
             let text = self.read_rel("import", src)?;
-            let d2 = self.parse_doc(&text)?;
+            let d2 = self.parse_doc(&model_lines(&text)?)?;
             self.define(d2, ROOT, depth + 1)?;
         }
         Ok(())
@@ -1052,5 +1303,30 @@ fn strip_ext(s: &str) -> String {
     match s.rfind('.') {
         Some(i) if i + 1 < s.len() => s[..i].to_string(),
         _ => s.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_form_keeps_lines_and_skips_raw_blocks() {
+        let s = "<p>a</p>\nimport from modeler (Chair Shop) (chair)\n<script>\nimport from modeler (X)\n</script>";
+        let out = model_lines(s).unwrap();
+        assert_eq!(out, "<p>a</p>\n<import from=\"modeler\" project=\"Chair Shop\" object=\"chair\" />\n<script>\nimport from modeler (X)\n</script>");
+        assert_eq!(out.matches('\n').count(), s.matches('\n').count());
+    }
+
+    #[test]
+    fn missing_project_names_the_line() {
+        let e = model_lines("a\nb\nimport from modeler\n").unwrap_err();
+        assert_eq!(e.line, Some(3));
+        assert!(e.message.starts_with("<import>: needs a project name"));
+    }
+
+    #[test]
+    fn sentences_are_left_alone() {
+        assert_eq!(model_lines("We import from modeler (Chair).").unwrap(), "We import from modeler (Chair).");
     }
 }

@@ -2,6 +2,7 @@
 //! One function per tag. To add a tag: write its function and add one line to TAGS.
 use crate::compile::*;
 use crate::eval::Scope;
+use crate::json;
 use crate::html::Doc;
 use crate::value::*;
 use crate::{Diag, MAX_OUTPUT};
@@ -12,7 +13,7 @@ pub type TagFn = fn(&mut Compiler, El, &Scope, &mut String) -> CR<()>;
 
 /// Every Reel tag and its function. Names that are HTML tags are listed in HTML_TAGS (no function).
 const TAGS: &[(&str, TagFn)] = &[
-    ("component", t_nothing), ("import", t_nothing), ("snap", t_nothing),
+    ("component", t_nothing), ("import", t_import), ("snap", t_nothing),
     ("each", t_each), ("slot", t_slot), ("when", t_when), ("step", t_step), ("horizontal", t_horizontal),
     ("clip", t_clip), ("ride", t_ride), ("beat", t_beat), ("section", t_section), ("scramble", t_scramble),
     ("count", t_count), ("marquee", t_marquee), ("stack", t_stack), ("progress", t_progress), ("video", t_video),
@@ -22,7 +23,13 @@ const TAGS: &[(&str, TagFn)] = &[
     ("fine", t_fine), ("nav", t_nav), ("dust", t_dust), ("theme", t_theme), ("font", t_font), ("meta", t_meta), ("seo", t_seo),
     ("line", t_line), ("compare", t_compare), ("form", t_form), ("field", t_field), ("menu", t_menu), ("footer", t_footer),
     ("loader", t_loader), ("intro", t_intro), ("cursor", t_cursor), ("magnetic", t_magnetic), ("hover", t_hover),
+    ("scene", t_scene), ("mesh", t_mesh), ("group", t_group), ("lamp", t_lamp), ("particles", t_particles), ("ground", t_ground), ("key", t_key),
 ];
+
+/// The tags that pass the enclosing 3D node on to their children (each, when, key); every other tag starts none.
+pub fn keeps_node(name: &str) -> bool {
+    matches!(name, "each" | "when" | "key")
+}
 
 type Table = NameMap<&'static str, Option<TagFn>>;
 
@@ -688,21 +695,26 @@ fn t_model(c: &mut Compiler, el: El, scope: &Scope, out: &mut String) -> CR<()> 
         }
         None => Vec::new(),
     };
-    let pass = without(&a, &["src", "hdri", "auto-rotate"]);
+    model_html(out, &a, &ca)
+}
+
+/// The markup of a <model> with the attributes a (and the camera ca)
+fn model_html(out: &mut String, a: &[(&str, Value)], ca: &[(&str, Value)]) -> CR<()> {
+    let pass = without(a, &["src", "hdri", "auto-rotate"]);
     out.push_str("<div");
     extra(out, &pass, "reel-model")?;
     out.push_str(" data-model");
-    attr_write(out, "", "data-src", &attr_get(&a, "src"))?;
-    attr_write(out, "", "data-hdri", &attr_get(&a, "hdri"))?;
-    if defined(&a, "auto-rotate") {
+    attr_write(out, "", "data-src", &attr_get(a, "src"))?;
+    attr_write(out, "", "data-hdri", &attr_get(a, "hdri"))?;
+    if defined(a, "auto-rotate") {
         out.push_str(" data-auto-rotate");
     }
-    attr_write(out, "", "data-camera-path", &attr_get(&ca, "path"))?;
-    attr_write(out, "", "data-camera-target", &attr_get(&ca, "target"))?;
-    attr_write(out, "", "data-camera-fov", &attr_get(&ca, "fov"))?;
-    data(out, &a, &["shadow", "clip", "exposure", "tone", "env-intensity", "poster"])?;
-    attr_write_bare(out, "", "data-model-ao", &attr_get(&a, "ao"))?;
-    attr_write_bare(out, "", "data-model-bloom", &attr_get(&a, "bloom"))?;
+    attr_write(out, "", "data-camera-path", &attr_get(ca, "path"))?;
+    attr_write(out, "", "data-camera-target", &attr_get(ca, "target"))?;
+    attr_write(out, "", "data-camera-fov", &attr_get(ca, "fov"))?;
+    data(out, a, &["shadow", "clip", "exposure", "tone", "env-intensity", "poster"])?;
+    attr_write_bare(out, "", "data-model-ao", &attr_get(a, "ao"))?;
+    attr_write_bare(out, "", "data-model-bloom", &attr_get(a, "bloom"))?;
     out.push_str("><canvas></canvas></div>");
     Ok(())
 }
@@ -1370,4 +1382,396 @@ impl NonZeroish for f64 {
     fn is_normal_or_nonzero(&self) -> bool {
         !(*self == 0.0 || self.is_nan())
     }
+}
+
+// ---- 3D scenes: <scene>, the nodes (mesh, group, lamp, particles, ground, key) and import from modeler ----
+// Mirrors the 3D part of compile.js. Values are checked for plain mistakes only; the runtime reads the same strings.
+
+const VEC3: &[&str] = &["pos", "rot", "scale", "spin", "size", "area"];
+const PATHS: &[&str] = &["target", "camera"];
+const NUMS: &[&str] = &["detail", "seed", "glow", "count", "fov", "orbit", "exposure", "bloom", "power", "speed", "y"];
+const UNITS: &[&str] = &["at", "float", "vary", "drift", "dof", "fog", "opacity", "rough", "metal"];
+
+/// The allowed values of tag.attr, from editor/tags.json
+fn value_list(tag: &str, attr: &str) -> Option<&'static [&'static str]> {
+    crate::gen::VALUES.iter().find(|(k, _)| k.split_once('.') == Some((tag, attr))).map(|(_, v)| *v)
+}
+
+/// JS: String(s).trim() !== '' and Number(s) is finite
+fn is_num(s: &str) -> bool {
+    !trim(s).is_empty() && str_to_num(s).is_finite()
+}
+
+/// String(s).trim().split(/\s+/)
+fn words(s: &str) -> Vec<&str> {
+    split_ws(trim(s))
+}
+
+fn all_num(ws: &[&str]) -> bool {
+    ws.iter().all(|w| is_num(w))
+}
+
+/// "x y z", or one number; `sizes` are the word counts allowed
+fn is_vec(s: &str, sizes: &[usize]) -> bool {
+    let w = words(s);
+    sizes.contains(&w.len()) && all_num(&w)
+}
+
+/// "x y z, x y z, ...": every item has three numbers
+fn is_path(s: &str) -> bool {
+    s.split(',').all(|p| {
+        let w = words(p);
+        w.len() == 3 && all_num(&w)
+    })
+}
+
+/// A css length (\d*\.?\d+ then vh, svh, dvh, vw, px, rem, em or %), or auto
+fn css_height(s: &str) -> bool {
+    if s == "auto" {
+        return true;
+    }
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    ["vh", "svh", "dvh", "vw", "px", "rem", "em", "%"].iter().any(|u| match s.strip_suffix(u) {
+        Some(n) => match n.find('.') {
+            Some(i) => (n[..i].is_empty() || digits(&n[..i])) && digits(&n[i + 1..]),
+            None => digits(n),
+        },
+        None => false,
+    })
+}
+
+fn bad_value(c: &Compiler, tag: &str, el: El, k: &str, s: &str, msg: &str, fix: &str) -> CR<()> {
+    c.fail(tag, &format!("{}=\"{}\" {}", k, s, msg), Some(el), Some(fix))
+}
+
+/// check3d(): plain mistakes in the attribute values of a 3D tag (names, scatter, vectors, paths, numbers, 0 to 1)
+fn check3d(c: &mut Compiler, tag: &str, el: El, a: &[(&str, Value)]) -> CR<()> {
+    for (k, v) in a {
+        let s = to_str(v)?;
+        if *k == "scatter" {
+            scatter_check(c, el, &s)?;
+            continue;
+        }
+        if let Some(list) = value_list(tag, k) {
+            if !list.contains(&s.as_str()) {
+                let fix = match suggest_match(&s, list, 2) {
+                    Some(m) => format!("use {}=\"{}\"", k, m),
+                    None => format!("use one of: {}", list.join(", ")),
+                };
+                return c.fail(tag, &format!("{}=\"{}\" is not a known {}", k, s, k), Some(el), Some(&fix));
+            }
+        }
+        if *k == "height" {
+            if !css_height(&s) {
+                return bad_value(c, tag, el, k, &s, "is not a css height", "use height=\"100vh\" or height=\"80svh\"");
+            }
+        } else if VEC3.contains(k) {
+            let sizes: &[usize] = if *k == "size" { &[1, 2, 3] } else { &[1, 3] };
+            if !is_vec(&s, sizes) {
+                let msg = if *k == "size" { "needs one, two or three numbers" } else { "needs one or three numbers" };
+                return bad_value(c, tag, el, k, &s, msg, &format!("write {}=\"0 1 0\"", k));
+            }
+        } else if PATHS.contains(k) {
+            if !is_path(&s) {
+                return bad_value(c, tag, el, k, &s, "needs \"x y z\" or a path \"x y z, x y z\"", &format!("write {}=\"0 1 5\" or {}=\"0 1 5, 2 1 4\"", k, k));
+            }
+        } else if NUMS.contains(k) {
+            if !is_num(&s) {
+                return bad_value(c, tag, el, k, &s, "needs a number", &format!("write {}=\"2\"", k));
+            }
+        } else if UNITS.contains(k) && !(is_num(&s) && (0.0..=1.0).contains(&str_to_num(&s))) {
+            return bad_value(c, tag, el, k, &s, "needs a number from 0 to 1", &format!("write {}=\"0.5\"", k));
+        }
+    }
+    Ok(())
+}
+
+/// scatter="ring 5" or scatter="box 4 2 4": a known pattern, then a count (box: sizes)
+fn scatter_check(c: &Compiler, el: El, s: &str) -> CR<()> {
+    let w = words(s);
+    let name = w[0];
+    let rest = &w[1..];
+    let patterns = value_list("mesh", "scatter").unwrap_or(&[]);
+    if !patterns.contains(&name) {
+        return c.fail("mesh", &format!("scatter=\"{}\": \"{}\" is not a pattern", s, name), Some(el), Some(&format!("use one of: {}", patterns.join(", "))));
+    }
+    let ok = if name == "box" {
+        (rest.len() == 1 || rest.len() == 3) && all_num(rest)
+    } else {
+        rest.len() == 1 && {
+            let n = str_to_num(rest[0]);
+            n.is_finite() && n.fract() == 0.0 && n > 0.0
+        }
+    };
+    if !ok {
+        let need = if name == "box" { "sizes, like \"box 4 2 4\"".to_string() } else { format!("a count, like \"{} 6\"", name) };
+        return c.fail("mesh", &format!("scatter=\"{}\" needs {}", s, need), Some(el), None);
+    }
+    Ok(())
+}
+
+/// The open tag of a 3D node: data-* attributes in the order written (a bare attribute stays bare)
+fn node_open(out: &mut String, kind: &str, a: &[(&str, Value)]) -> CR<()> {
+    out.push_str("<div data-node=\"");
+    out.push_str(kind);
+    out.push('"');
+    for (k, v) in a {
+        attr_write_bare(out, if k.starts_with("data-") { "" } else { "data-" }, k, v)?;
+    }
+    out.push_str(" hidden>");
+    Ok(())
+}
+
+/// The children of a 3D node, with that node as the one a key sits in
+fn kids_in(c: &mut Compiler, el: El, scope: &Scope, node: &'static str, out: &mut String) -> CR<()> {
+    let outer = (c.node_kind.replace(node), std::mem::replace(&mut c.node_scoped, true));
+    let r = children(c, el, scope, out);
+    c.node_kind = outer.0;
+    c.node_scoped = outer.1;
+    r
+}
+
+/// inScene(): a 3D node must sit inside <scene>. Returns its attributes, checked.
+fn in_scene<'r>(c: &mut Compiler, tag: &str, el: El, scope: &Scope, raw: &'r [(String, String)]) -> CR<Attrs<'r>> {
+    if !c.in_scene {
+        return c.fail(tag, "must be inside <scene>", Some(el), Some("wrap it: <scene alt=\"what the picture shows\">…</scene>"));
+    }
+    let a = c.a(el, scope, raw)?;
+    check3d(c, tag, el, &a)?;
+    Ok(a)
+}
+
+/// threeNode(): the open tag, the children, the close tag
+fn three_node(c: &mut Compiler, kind: &'static str, el: El, scope: &Scope, a: &[(&str, Value)], out: &mut String) -> CR<()> {
+    node_open(out, kind, a)?;
+    kids_in(c, el, scope, kind, out)?;
+    out.push_str("</div>");
+    Ok(())
+}
+
+fn plain_node(c: &mut Compiler, kind: &'static str, el: El, scope: &Scope, out: &mut String) -> CR<()> {
+    let raw = c.raw_attrs(el);
+    let a = in_scene(c, kind, el, scope, &raw)?;
+    three_node(c, kind, el, scope, &a, out)
+}
+
+/// meshShape(): points and faces are passed on as they are, checked for plain mistakes. A custom shape's points and
+/// faces are JSON; lathe, tube and extrude take "x y, x y, ...".
+fn mesh_shape(c: &mut Compiler, el: El, a: &mut Attrs) -> CR<()> {
+    for k in ["points", "faces"] {
+        if let Some(slot) = a.iter_mut().find(|(n, _)| *n == k) {
+            if !matches!(slot.1, Value::Undef | Value::Str(_)) {
+                slot.1 = match json::stringify(&slot.1, "").map_err(|e| ex_diag(e, None))? {
+                    Some(text) => v_str(text.as_str()),
+                    None => Value::Undef,
+                };
+            }
+        }
+    }
+    let shape_s = match attr_get(a, "shape") {
+        Value::Str(s) => s.to_string(),
+        _ => String::new(),
+    };
+    let pointed = matches!(shape_s.as_str(), "lathe" | "tube" | "extrude");
+    let custom = shape_s == "custom";
+    if defined(a, "points") && !pointed && !custom {
+        c.warn("mesh", "points only works with lathe, tube, extrude or custom", Some(el), None);
+    }
+    if defined(a, "faces") && !custom {
+        c.warn("mesh", "faces only works with custom", Some(el), None);
+    }
+    if pointed {
+        let pts = attr_get(a, "points");
+        if matches!(pts, Value::Undef) {
+            return c.fail("mesh", &format!("shape=\"{}\" needs points", shape_s), Some(el), Some("add points=\"0 0, 1 0.5, 0.6 2\""));
+        }
+        let text = to_str(&pts)?;
+        let items: Vec<&str> = text.split(',').collect();
+        if items.len() < 2 || !items.iter().all(|p| {
+            let w = words(p);
+            (w.len() == 2 || w.len() == 3) && all_num(&w)
+        }) {
+            return c.fail("mesh", "points must be \"x y, x y, ...\" (two or more)", Some(el), Some("write points=\"0 0, 1 0.5, 0.6 2\""));
+        }
+    }
+    if !custom {
+        return Ok(());
+    }
+    let pts = json_array(c, el, a, "points", "write points=\"[[0,0,0],[1,0,0],[0,1,0]]\"")?;
+    let point3 = |p: &Value| match p {
+        Value::Arr(xs) => {
+            let xs = xs.borrow();
+            xs.len() == 3 && xs.iter().all(|x| matches!(x, Value::Num(n) if n.is_finite()))
+        }
+        _ => false,
+    };
+    if !pts.iter().all(point3) {
+        return c.fail("mesh", "points must be [[x, y, z], ...]", Some(el), Some("write points=\"[[0,0,0],[1,0,0],[0,1,0]]\""));
+    }
+    let n = pts.len();
+    let fs = json_array(c, el, a, "faces", "write faces=\"[[0,1,2]]\"")?;
+    let face_ok = |f: &Value| match f {
+        Value::Arr(ix) => {
+            let ix = ix.borrow();
+            ix.len() >= 3 && ix.iter().all(|i| matches!(i, Value::Num(v) if v.is_finite() && v.fract() == 0.0 && *v >= 0.0 && *v < n as f64))
+        }
+        _ => false,
+    };
+    if !fs.iter().all(face_ok) {
+        return c.fail("mesh", &format!("faces must list point numbers 0 to {}", n as i64 - 1), Some(el), Some("write faces=\"[[0,1,2]]\""));
+    }
+    Ok(())
+}
+
+/// JSON.parse of a custom shape's points or faces, as its items
+fn json_array(c: &Compiler, el: El, a: &[(&str, Value)], k: &str, fix: &str) -> CR<Vec<Value>> {
+    let v = attr_get(a, k);
+    if matches!(v, Value::Undef) {
+        return c.fail("mesh", &format!("shape=\"custom\" needs {}", k), Some(el), Some(fix));
+    }
+    let text = to_str(&v)?;
+    match json::parse(&text) {
+        Err(_) => c.fail("mesh", &format!("{} is not valid JSON", k), Some(el), Some(fix)),
+        Ok(Value::Arr(items)) => Ok(items.borrow().clone()),
+        Ok(_) => c.fail("mesh", &format!("{} must be a JSON array", k), Some(el), Some(fix)),
+    }
+}
+
+/// encodeURIComponent: the UTF-8 bytes, with all but A-Z a-z 0-9 - _ . ! ~ * ' ( ) as %XX
+fn encode_uri_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+/// scene: a section whose first child is the canvas; the 3D nodes and the overlay children follow it
+fn t_scene(c: &mut Compiler, el: El, scope: &Scope, out: &mut String) -> CR<()> {
+    if c.in_scene {
+        return c.fail("scene", "cannot be inside another <scene>", Some(el), Some("use one <scene> per picture"));
+    }
+    let raw = c.raw_attrs(el);
+    let a = c.a(el, scope, &raw)?;
+    if !attr_get(&a, "alt").truthy() {
+        return c.fail("scene", "needs alt=\"…\" describing the picture", Some(el), Some("add alt=\"a walnut desk lamp on grey stone\""));
+    }
+    check3d(c, "scene", el, &a)?;
+    let pinned = defined(&a, "pin");
+    let snap = snap_bits(c, el, scope, &a)?;
+    let mut cls = String::from("scene");
+    if pinned {
+        cls.push_str(" pinned");
+    }
+    let class = attr_get(&a, "class");
+    if class.truthy() {
+        cls.push(' ');
+        cls.push_str(&to_str(&class)?);
+    }
+    out.push_str("<section");
+    attr_write(out, "", "id", &attr_get(&a, "id"))?;
+    attr_str_write(out, "", "class", &cls);
+    out.push_str(" data-scene");
+    if pinned {
+        out.push_str(" data-pin");
+        attr_write(out, "", "data-length", &pct_or(&attr_get(&a, "length"), "150")?)?;
+    }
+    for (k, _) in raw.iter() {
+        if matches!(k.as_str(), "id" | "class" | "pin" | "length" | "snap" | "alt") {
+            continue;
+        }
+        attr_write_bare(out, if k.starts_with("data-") { "" } else { "data-" }, k, &attr_get(&a, k))?;
+    }
+    if defined(&a, "height") {
+        attr_str_write(out, "", "style", &format!("height: {}", to_str(&attr_get(&a, "height"))?));
+    }
+    out.push_str(&snap);
+    out.push('>');
+    out.push_str("<canvas class=\"scene-cv\" role=\"img\"");
+    attr_write(out, "", "aria-label", &attr_get(&a, "alt"))?;
+    out.push_str("></canvas>");
+    let outer_node = (c.node_kind.replace("scene"), std::mem::replace(&mut c.node_scoped, true));
+    let outer_scene = std::mem::replace(&mut c.in_scene, true);
+    let r = children(c, el, scope, out);
+    c.in_scene = outer_scene;
+    c.node_kind = outer_node.0;
+    c.node_scoped = outer_node.1;
+    r?;
+    out.push_str("</section>");
+    Ok(())
+}
+
+fn t_mesh(c: &mut Compiler, el: El, scope: &Scope, out: &mut String) -> CR<()> {
+    let raw = c.raw_attrs(el);
+    let mut a = in_scene(c, "mesh", el, scope, &raw)?;
+    mesh_shape(c, el, &mut a)?;
+    three_node(c, "mesh", el, scope, &a, out)
+}
+
+fn t_group(c: &mut Compiler, el: El, scope: &Scope, out: &mut String) -> CR<()> {
+    plain_node(c, "group", el, scope, out)
+}
+
+fn t_lamp(c: &mut Compiler, el: El, scope: &Scope, out: &mut String) -> CR<()> {
+    plain_node(c, "lamp", el, scope, out)
+}
+
+fn t_particles(c: &mut Compiler, el: El, scope: &Scope, out: &mut String) -> CR<()> {
+    plain_node(c, "particles", el, scope, out)
+}
+
+fn t_ground(c: &mut Compiler, el: El, scope: &Scope, out: &mut String) -> CR<()> {
+    plain_node(c, "ground", el, scope, out)
+}
+
+/// key: where a node, a light or the camera is at a point in the scroll. It sits in a mesh, group, lamp, import or scene.
+fn t_key(c: &mut Compiler, el: El, scope: &Scope, out: &mut String) -> CR<()> {
+    let raw = c.raw_attrs(el);
+    let a = in_scene(c, "key", el, scope, &raw)?;
+    if !matches!(c.node_kind, Some("mesh" | "group" | "lamp" | "asset" | "scene")) {
+        return c.fail("key", "must be inside a mesh, group, lamp, import or scene", Some(el), Some("put it in a node: <mesh><key at=\"0\">…</key></mesh>"));
+    }
+    if !defined(&a, "at") {
+        return c.fail("key", "needs at=\"0..1\"", Some(el), Some("add at=\"0\" for the start and at=\"1\" for the end"));
+    }
+    node_open(out, "key", &a)?;
+    out.push_str("</div>");
+    Ok(())
+}
+
+/// import from modeler: a model in a project of the modeler. Inside a scene it is a node; elsewhere a <model>.
+/// An <import src> is a component file and renders nothing here (define() loads it).
+fn t_import(c: &mut Compiler, el: El, scope: &Scope, out: &mut String) -> CR<()> {
+    let raw = c.raw_attrs(el);
+    if raw_get(&raw, "from").is_none() {
+        return Ok(());
+    }
+    let a = c.a(el, scope, &raw)?;
+    let from = attr_get(&a, "from");
+    if !matches!(&from, Value::Str(s) if &**s == "modeler") {
+        return c.fail("import", &format!("from=\"{}\" is not a source", to_str(&from)?), Some(el), Some("use from=\"modeler\""));
+    }
+    let project = attr_get(&a, "project");
+    if !project.truthy() {
+        return c.fail("import", "needs project=\"…\", the project name in your modeler", Some(el), Some("write import from modeler (Chair Shop) (chair)"));
+    }
+    let object = attr_get(&a, "object");
+    let object_part = if object.truthy() { encode_uri_component(&to_str(&object)?) } else { "_".to_string() };
+    let url = format!("modeler/{}/{}", encode_uri_component(&to_str(&project)?), object_part);
+    if !c.in_scene {
+        let d = Rc::clone(&c.docs[el.0]);
+        if d.kids(el.1).iter().any(|&k| d.is_elem(k)) {
+            return c.fail("import", "only works with nodes and keys inside <scene>", Some(el), Some("move the import inside <scene>"));
+        }
+        return model_html(out, &[("src", v_str(&url))], &[]);
+    }
+    let rest = without(&a, &["from", "project", "object", "src"]);
+    check3d(c, "import", el, &rest)?;
+    let mut all: Attrs = vec![("src", v_str(&url))];
+    all.extend(rest);
+    three_node(c, "asset", el, scope, &all, out)
 }

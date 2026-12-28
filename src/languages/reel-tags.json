@@ -12,7 +12,7 @@
     "split": "Splits text into spans: lines, words or chars."
   },
   "values": {
-    "pos": [
+    "beat.pos": [
       "bottom-left",
       "right"
     ],
@@ -27,6 +27,112 @@
     ],
     "for": [
       "page"
+    ],
+    "scene.env": [
+      "studio",
+      "softbox",
+      "sunset",
+      "night",
+      "dawn",
+      "gallery",
+      "neon",
+      "overcast"
+    ],
+    "scene.quality": [
+      "high",
+      "medium",
+      "low"
+    ],
+    "mesh.shape": [
+      "sphere",
+      "box",
+      "rounded-box",
+      "cylinder",
+      "capsule",
+      "cone",
+      "torus",
+      "torus-knot",
+      "plane",
+      "disc",
+      "ring",
+      "icosa",
+      "octa",
+      "tetra",
+      "dodeca",
+      "crystal",
+      "gem",
+      "blob",
+      "terrain",
+      "rock",
+      "vase",
+      "helix",
+      "tube",
+      "star",
+      "heart",
+      "arch",
+      "wave",
+      "lathe",
+      "extrude",
+      "custom"
+    ],
+    "mesh.material": [
+      "matte",
+      "satin",
+      "gloss",
+      "plastic",
+      "ceramic",
+      "clay",
+      "metal",
+      "chrome",
+      "gold",
+      "copper",
+      "steel",
+      "glass",
+      "frosted",
+      "ice",
+      "water",
+      "velvet",
+      "pearl",
+      "iridescent",
+      "holo",
+      "marble",
+      "wood",
+      "concrete",
+      "lava",
+      "emissive",
+      "toon",
+      "wire"
+    ],
+    "mesh.scatter": [
+      "sphere",
+      "box",
+      "ring",
+      "grid",
+      "spiral",
+      "surface"
+    ],
+    "lamp.type": [
+      "key",
+      "fill",
+      "rim",
+      "point",
+      "spot",
+      "area"
+    ],
+    "particles.type": [
+      "dust",
+      "stars",
+      "snow",
+      "embers",
+      "fireflies",
+      "bubbles"
+    ],
+    "ground.type": [
+      "shadow",
+      "mirror",
+      "gloss",
+      "grid",
+      "water"
     ]
   },
   "tags": {
@@ -85,9 +191,18 @@
       }
     },
     "import": {
-      "doc": "Pull in components from another .reel file.",
+      "doc": "Pull in components from a .reel file (src), or a saved model from the modeler (from=\"modeler\"). Inside <scene> it is a node; elsewhere a model.",
       "attrs": {
-        "src!": "Path to the .reel file."
+        "src": "Path to a .reel file, for components.",
+        "from": "modeler: a model saved in the built-in modeler.",
+        "project": "Project name in the modeler (required with from).",
+        "object": "Object name in the project. Leave out if the project has one object.",
+        "pos": "Position, \"x y z\".",
+        "rot": "Rotation in degrees, \"x y z\".",
+        "scale": "Size, \"x y z\" or one number.",
+        "spin": "Degrees per second, \"x y z\".",
+        "float": "Gentle bob, 0 to 1.",
+        "name": "Name for this node."
       }
     },
     "let": {
@@ -305,6 +420,116 @@
         "path!": "JSON array of points, or a file.",
         "target": "Point the camera looks at, [x,y,z].",
         "fov": "Lens field of view in degrees."
+      }
+    },
+    "scene": {
+      "doc": "A 3D picture behind the text. Put the 3D nodes and your text inside it.",
+      "attrs": {
+        "alt!": "What the picture shows, for screen readers.",
+        "id": "Anchor id.",
+        "pin": "Pin while scrolling. The camera moves with the scroll.",
+        "length": "Scroll length when pinned, in % of a screen. Default 150.",
+        "height": "Height of the picture, as CSS. Default 100vh.",
+        "env": "Light and reflections: studio, softbox, sunset, night, dawn, gallery, neon or overcast.",
+        "bg": "Background: a colour, env, or none to show the page behind.",
+        "fog": "Haze in the air, 0 to 1.",
+        "exposure": "Overall brightness. Default 1.",
+        "bloom": "Glow on bright parts. Restrained by default.",
+        "dof": "Depth of field, 0 to 1: far and near parts blur.",
+        "quality": "high, medium or low. Use low on old phones.",
+        "camera": "Camera position \"x y z\", or a path \"x y z, x y z, ...\" the camera travels with the scroll.",
+        "target": "Point the camera looks at, or a path of points.",
+        "fov": "Lens field of view in degrees.",
+        "orbit": "Slow automatic turn, in degrees per second.",
+        "drift": "Pointer parallax, 0 to 1. Default 0.15.",
+        "class": "Extra CSS classes.",
+        "scrub": "Seconds the picture trails the scroll, 0 to 3, or instant.",
+        "out": "Hand-off to the next section: fade, wipe, scale or none.",
+        "snap": "Snap to this section."
+      }
+    },
+    "mesh": {
+      "doc": "A 3D shape. Give it a shape and a material. Nest keys to animate it.",
+      "attrs": {
+        "shape": "The form: sphere, box, torus, blob, vase, custom and more.",
+        "material": "The surface: satin (default), gloss, metal, glass, gold, wood, emissive and more.",
+        "color": "Colour of the surface.",
+        "pos": "Position, \"x y z\".",
+        "rot": "Rotation in degrees, \"x y z\".",
+        "scale": "Size multiplier, \"x y z\" or one number.",
+        "size": "Dimensions, \"x y z\" or one number.",
+        "detail": "Smoothness of the shape. Higher is smoother and heavier.",
+        "seed": "Random seed for blob, rock, terrain and scatter.",
+        "opacity": "0 to 1.",
+        "rough": "Roughness, 0 to 1.",
+        "metal": "Metalness, 0 to 1.",
+        "glow": "Light the surface gives off.",
+        "spin": "Degrees per second, \"x y z\".",
+        "float": "Gentle bob, 0 to 1.",
+        "count": "Number of copies.",
+        "scatter": "Copies arranged in a pattern: sphere 6, box 4 2 4, ring 5, grid 6, spiral 5, surface 2.",
+        "vary": "How much each scattered copy differs, 0 to 1.",
+        "name": "Name for this node.",
+        "points": "For lathe, tube, extrude: \"x y, x y, ...\". For custom: JSON [[x, y, z], ...].",
+        "faces": "For custom only: JSON [[0, 1, 2], ...] using point numbers."
+      }
+    },
+    "group": {
+      "doc": "Moves its children together: one position, spin or float for all of them.",
+      "attrs": {
+        "pos": "Position, \"x y z\".",
+        "rot": "Rotation in degrees, \"x y z\".",
+        "scale": "Size multiplier, \"x y z\" or one number.",
+        "spin": "Degrees per second, \"x y z\".",
+        "float": "Gentle bob, 0 to 1.",
+        "name": "Name for this node."
+      }
+    },
+    "lamp": {
+      "doc": "A light. Key light first, then fill and rim. An area light is the softest.",
+      "attrs": {
+        "type": "key, fill, rim, point, spot or area. Default key.",
+        "color": "Light colour.",
+        "power": "Strength.",
+        "pos": "Position, \"x y z\".",
+        "target": "Point the light aims at, \"x y z\".",
+        "size": "Size of an area light, \"w h\" or one number.",
+        "shadow": "Whether it casts shadows."
+      }
+    },
+    "particles": {
+      "doc": "Dust, stars, snow, embers, fireflies or bubbles around the picture.",
+      "attrs": {
+        "type": "dust, stars, snow, embers, fireflies or bubbles.",
+        "count": "How many.",
+        "color": "Colour.",
+        "size": "Size of each one.",
+        "area": "Volume they fill, \"x y z\".",
+        "speed": "How fast they move."
+      }
+    },
+    "ground": {
+      "doc": "The floor. A soft contact shadow by default; or a mirror, gloss, grid or water.",
+      "attrs": {
+        "type": "shadow (default), mirror, gloss, grid or water.",
+        "color": "Colour of the floor.",
+        "y": "Height of the floor. Default 0.",
+        "size": "Size of the floor.",
+        "rough": "Roughness, 0 to 1."
+      }
+    },
+    "key": {
+      "doc": "A keyframe: where a node, the light or the camera is at a point in the scroll. Values blend between keys.",
+      "attrs": {
+        "at!": "Point in the scroll through the scene, 0 to 1.",
+        "pos": "Position, \"x y z\".",
+        "rot": "Rotation in degrees, \"x y z\".",
+        "scale": "Size multiplier, \"x y z\" or one number.",
+        "target": "Point to look at, \"x y z\".",
+        "fov": "Camera field of view in degrees.",
+        "color": "Colour.",
+        "opacity": "0 to 1.",
+        "glow": "Light given off."
       }
     },
     "scramble": {
