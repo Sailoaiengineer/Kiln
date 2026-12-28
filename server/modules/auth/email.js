@@ -59,7 +59,7 @@ export function mountEmail(ctx, { hashPassword, meOf }) {
     mailer.send({ to, subject, text, html }).catch((e) => ctx.log('error', `mail "${subject}" not sent: ${e.message}`));
   };
 
-  const sendVerification = (user) => mail(user.email, 'Verify your Kiln email', 'A Kiln account was created with this address. Open this link only if you created it: whoever did can sign in to it.',
+  const sendVerification = (user) => mail(user.email, 'Verify your Kiln email', 'Open this link only if you created the Kiln account that uses this address: whoever created it can sign in to it.',
     `${config.publicUrl}/#verify=${issue(user.id, 'verify', VERIFY_MS)}`);
   const sendReset = (user) => mail(user.email, 'Reset your Kiln password', 'Open this link to choose a new password for your Kiln account.',
     `${config.publicUrl}/#reset=${issue(user.id, 'reset', RESET_MS)}`);
