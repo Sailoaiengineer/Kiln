@@ -82,7 +82,7 @@ node tools/diff.mjs ../../reel --edge --fuzz 2000 --expr 1500 --data 300 --seed 
 
 - **Not tested on real phones, Firefox, Safari or a real graphics card.** The 3D work was checked in Chromium with software drawing, so real frame rates are unknown. Open the five example scenes on a phone and a normal PC before showing them to people. `field` is the heaviest.
 - Some hostile pages still take 0.5 to 0.7 seconds inside Kiln before they are refused. They run in a worker, so the server keeps answering.
-- Kiln was never load-tested for 100,000 people. See [docs/LOAD-TEST.md](docs/LOAD-TEST.md) for what was measured.
+- One Kiln server handles about 5,000 people online in normal use (measured; 7,500 overloads it). Going further needs several server processes. See [docs/LOAD-TEST.md](docs/LOAD-TEST.md).
 - Kiln project names can hold only letters, digits, dot, dash and underscore, so it is `chair-shop`, not `Chair Shop`.
 - A `.model.js` file's code runs in a Web Worker and is stopped after 10 seconds (an endless loop shows as a Problem). It has no `document` or `window` there, so it cannot draw on a page canvas or load image textures; use geometry, materials and `DataTexture`. The worker was checked in node only, not in a real browser.
 - Google Fonts are blocked in the live preview by its security policy, so pages show a fallback font there. They load on the published page.

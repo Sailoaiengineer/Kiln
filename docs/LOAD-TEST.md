@@ -1,3 +1,81 @@
+# Load tests
+
+Two tests live in `server/test/load/`. Neither is part of `npm test`.
+
+## Scale test: thousands of people across many projects (2026-12-28)
+
+`npm run test:scale` (in `server/`) answers a different question from the 50-member test below: how many people can be online at
+once on one Kiln server. The server runs in its own process on a database file; three client processes play the users.
+
+```sh
+cd server
+npm run test:scale -- --users 5000 --active 0.5 --typers 0.1 --logins-per-sec 20   # normal use
+npm run test:scale -- --users 3500                                                  # heavy use: everyone active
+KILN_SCALE_PROF=/tmp/prof npm run test:scale -- --users 5000                        # also write a CPU profile of the server
+```
+
+Each user has `/ws` (subscribed to their project channel) and their project's Yjs document with awareness, in projects of
+10 (`--per-project`). An active user moves their cursor once a second and posts in chat every 2 minutes; a typer also types
+2 keys a second; everyone calls `GET /api/auth/me` every 30 s. `--logins-per-sec` adds password logins. Budgets: typing and chat
+p95 150 ms, HTTP p95 250 ms, logins p95 1 s, 99% of deliveries, no failed connections.
+
+### Why these numbers
+
+100,000 sign-ups is not 100,000 people online. Tools like Kiln usually see 2 to 5% of their accounts online at the busiest
+hour, so the plan is **5,000 online at once**, with 7,500 and 9,000 tried as headroom. "Normal use" means half of the people
+online are active and 10% are typing; "heavy use" means everyone is active and 20% are typing.
+
+### Results (this machine: 4 vCPUs, 16 GB, Node 22; clients share the machine)
+
+| run | typing p95 | chat p95 | HTTP p95 | login p95 | server CPU (1 core = 100) | result |
+|---|---|---|---|---|---|---|
+| 5,000 online, normal use, 20 logins/s | 47 ms | 41 ms | 37 ms | 109 ms | avg 151% (scrypt threads included) | PASS |
+| 3,500 online, heavy use | 54 to 138 ms | 64 to 110 ms | 43 to 205 ms | | 90 to 98% | PASS, near the limit |
+| 5,000 online, heavy use | 154 to 328 ms | 0.3 to 2.4 s | 0.3 to 1.7 s | | 100% | FAIL: one core is full |
+| 7,500 online, normal use, 20 logins/s | 288 ms | 6.9 s | 5.7 s | 1.8 s | 100% main thread | FAIL |
+| 9,000 online, normal use | | | 10.6 s | 53 failed | | FAIL (also near this machine's 20,000 open-file limit) |
+
+Ranges are separate runs; near the limit runs differ a lot.
+
+### What breaks first
+
+1. **One CPU core.** The server is one Node process. Relaying typing and cursors (a WebSocket write per receiver per change)
+   fills one core at about 3,500 people in heavy use and between 5,000 and 7,500 in normal use. When it is full, everything
+   waits behind it: web requests went from milliseconds to seconds. Profiles show the time in `writev` (one system call per
+   frame) and Yjs/awareness work, not in SQLite.
+2. **Running code.** Each Run or terminal is a container with one CPU. Before this round there was no limit for the whole
+   server, so a few hundred people pressing Run at once would start a few hundred containers on the same machine.
+3. **Verification mail.** Resend accepts 2 requests a second by default; a burst of sign-ups lost mails.
+4. **Reel compiles** shared one worker, so one slow page held up everyone's.
+5. **Open files.** Each person online holds 2 to 3 sockets; the server needs an open-file limit well above that.
+
+### What changed (branch `claude/kiln-scale-100k`)
+
+- Sync: the member's role is cached on the socket (re-read every 5 s, and at once on any role change through
+  `services.sync.roleChanged`), sockets are indexed by user (joining no longer scans every socket), a frame is handled without
+  a promise once the room is loaded, and frames to one socket in one event-loop turn leave in one write. One timer flushes
+  every room's awareness. Measured gain: about 5 to 10% less CPU at the same load; the 100-member test below got faster
+  (scene p95 8 ms, awareness p95 61 ms at 100 members).
+- Session sweep: one query for all live sessions instead of one per socket. Statements on the request path are cached.
+- `KILN_MAX_RUNS` (2 per CPU) and `KILN_MAX_TERMINALS` (8 per CPU): over the cap, Run and Terminal answer 503 "try again in a minute".
+- Reel pages compile in up to 4 workers (CPUs minus one).
+- Mail leaves at `KILN_MAIL_PER_SEC` (2) and a 429 is tried again.
+- IPv6 clients count by their /64 for per-IP limits; login failures count per account and address.
+- Docker: `UV_THREADPOOL_SIZE=16`, open files 65,536.
+
+### What this does not prove
+
+- Clients and server share 4 vCPUs and talk over loopback, where each write also costs the receiving side's work. A real
+  server with its own CPU will do somewhat better; how much is not measured.
+- No real browsers, no real network, no TLS, no reverse proxy. Runs and terminals (containers) were not part of the load.
+- Each run lasted 40 to 60 s; slow memory growth over hours was not tested.
+
+### Going past about 5,000 online
+
+One process cannot use more than one core for the live relay. The next step is several Kiln processes, each owning some
+projects (the proxy routes `/yjs/project:<id>` by project), with a shared message bus (for example Redis) for chat and
+notifications, and Postgres instead of SQLite once there is more than one machine. That is a larger change and was not made.
+
 # Load test: 50 members on one project
 
 Scope: the group 3 target (50 members per project, 50 concurrent sockets editing one file, chatting and moving objects in the 3D scene, p95 server fan-out under 150 ms on this machine). The test lives in `server/test/load/` and is not part of `npm test`.
