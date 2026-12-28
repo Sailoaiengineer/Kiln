@@ -21,7 +21,11 @@ function pageInputs(files, entry) {
   const prefix = root ? `${root}/` : '';
   const src = files.get(entry);
   const pairs = [];
-  for (const [p, text] of files) if (p !== entry && p.startsWith(prefix) && typeof text === 'string') pairs.push([p, text]);
+  for (const p of files.keys()) { // keys() and get() only: the preview passes no real Map, and reads just the texts asked for
+    if (p === entry || !p.startsWith(prefix)) continue;
+    const text = files.get(p);
+    if (typeof text === 'string') pairs.push([p, text]);
+  }
   return { root, src: typeof src === 'string' ? src : undefined, pairs };
 }
 

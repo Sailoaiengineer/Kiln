@@ -140,3 +140,8 @@ test('text in the page and in its imports arrives intact, multi-byte characters 
   assert.equal(r.error, null);
   assert.match(r.html, /<p>ü<\/p>\s*café € 😀/);
 });
+
+test('files need only keys() and get(), as the preview passes them', () => {
+  const m = new Map([['index.reel', '<reel title="t"><data src="d.json" as="d" /><p>{d}</p></reel>'], ['d.json', '7']]);
+  assert.match(compileReel({ keys: () => m.keys(), get: (p) => m.get(p) }, 'index.reel').html, /<p>7<\/p>/);
+});
