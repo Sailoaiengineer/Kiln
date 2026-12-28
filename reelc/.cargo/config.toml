@@ -1,0 +1,3 @@
+# wasm32 build: 64 MB memory ceiling, 1 MB shadow stack (the compiler bounds its own recursion)
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=--max-memory=67108864", "-C", "link-arg=-zstack-size=1048576"]

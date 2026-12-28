@@ -1,0 +1,15 @@
+{
+ "name": "edge data bad json",
+ "files": {
+  "d.json": "{\"x\": 1, \"y\": \"b\", \"2\": \"two\", \"1\": \"one\", \"__proto__\": 5, \"list\": [1, 2.5, \"s\"], \"nested\": {\"deep\": [true, null]}}",
+  "bad.json": "{\"a\": }",
+  "index.reel": "<reel title=\"t\"><data src=\"bad.json\" as=\"d\" /></reel>"
+ },
+ "expect": {
+  "error": {
+   "message": "<data>: bad.json: Unexpected token '}', \"{\"a\": }\" is not valid JSON",
+   "line": 1,
+   "tag": "data"
+  }
+ }
+}

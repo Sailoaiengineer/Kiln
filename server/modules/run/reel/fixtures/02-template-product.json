@@ -1,0 +1,13 @@
+{
+ "name": "template product",
+ "files": {
+  "index.reel": "<reel title=\"[Product name]\"\n      description=\"[One sentence: what it is and who it is for.]\"\n      bg=\"auto\" accent=\"#e1001a\"\n      fonts=\"https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&family=JetBrains+Mono:wght@400;500&display=swap\">\n\n  <nav brand=\"[Brand]\" mark=\"[Mark]\" href=\"#hero\">\n    <a href=\"#hero\">Overview</a>\n    <a href=\"#numbers\">Numbers</a>\n    <a href=\"#end\">Buy</a>\n  </nav>\n\n  <clip id=\"hero\" seq=\"hero\" length=\"260%\" cue\n        alt=\"[What the product clip shows]\">\n    <beat at=\"0\" pos=\"bottom-left\">\n      <p class=\"eyebrow\">[Line · year]</p>\n      <h1 class=\"hero-title\"><span class=\"line\">[Name]</span></h1>\n    </beat>\n    <beat at=\"0.45\">\n      <p class=\"kicker\">Display</p>\n      <p class=\"big\">[Key display claim.]</p>\n    </beat>\n    <beat at=\"0.75\">\n      <p class=\"kicker\">Inside</p>\n      <p class=\"big\">[Key performance claim.]</p>\n    </beat>\n  </clip>\n\n  <bars id=\"numbers\" max=\"100\" unit=\"\" kicker=\"Compared\"\n        title=\"[Headline comparing this model to the last one.]\"\n        label=\"Bar chart comparing two models\">\n    <bar value=\"70\">Last year</bar>\n    <bar value=\"100\" now>This year</bar>\n    <facts>\n      <fact value=\"[n]\">[metric]</fact>\n      <fact value=\"[n]\">[metric]</fact>\n    </facts>\n  </bars>\n\n  <end id=\"end\">\n    <light>[Product name]</light>\n    <cta href=\"https://example.com\">See pricing</cta>\n  </end>\n\n  <dust />\n</reel>\n"
+ },
+ "expect": {
+  "error": {
+   "message": "<clip>: no frames for \"hero\": run  reel frames <clip.mp4> hero",
+   "line": 12,
+   "tag": "clip"
+  }
+ }
+}

@@ -1,0 +1,13 @@
+{
+ "name": "template portfolio",
+ "files": {
+  "index.reel": "<reel title=\"[Your name] — work\"\n      description=\"Selected projects and contact.\"\n      bg=\"#0c0c0c\" accent=\"#f2eeee\"\n      fonts=\"https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&display=swap\">\n\n  <nav brand=\"[Name]\" href=\"#hero\">\n    <a href=\"#work\">Work</a>\n    <a href=\"#end\">Contact</a>\n  </nav>\n\n  <clip id=\"hero\" seq=\"hero\" length=\"240%\" cue\n        alt=\"[Short description of the hero clip]\">\n    <beat at=\"0\" pos=\"bottom-left\">\n      <p class=\"eyebrow\">Portfolio</p>\n      <h1 class=\"hero-title\"><span class=\"line\">[Name]</span></h1>\n    </beat>\n    <beat at=\"0.55\">\n      <p class=\"big\">[One-line practice statement.]</p>\n    </beat>\n  </clip>\n\n  <section id=\"work\" pin length=\"160%\">\n    <beat at=\"0\">\n      <p class=\"eyebrow\">Selected</p>\n      <h2 class=\"big\">[Project one]</h2>\n      <p>[What you shipped, for whom.]</p>\n    </beat>\n    <beat at=\"0.5\">\n      <h2 class=\"big\">[Project two]</h2>\n      <p>[What you shipped, for whom.]</p>\n    </beat>\n  </section>\n\n  <end id=\"end\">\n    <light>Have a brief?</light>\n    <cta whatsapp=\"[number]\">Message on WhatsApp</cta>\n    <fine>Or email [you@domain].</fine>\n  </end>\n\n  <dust />\n</reel>\n"
+ },
+ "expect": {
+  "error": {
+   "message": "<clip>: no frames for \"hero\": run  reel frames <clip.mp4> hero",
+   "line": 11,
+   "tag": "clip"
+  }
+ }
+}

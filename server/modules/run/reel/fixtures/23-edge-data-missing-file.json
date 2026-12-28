@@ -1,0 +1,13 @@
+{
+ "name": "edge data missing file",
+ "files": {
+  "index.reel": "<reel title=\"t\"><data src=\"missing.json\" as=\"d\" /></reel>"
+ },
+ "expect": {
+  "error": {
+   "message": "<data>: missing.json not found",
+   "line": null,
+   "tag": "data"
+  }
+ }
+}
