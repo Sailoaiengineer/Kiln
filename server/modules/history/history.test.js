@@ -239,7 +239,7 @@ test('live edits not yet recorded are saved as a restore version before the file
     const res = await t.api('POST', `/api/projects/${pid}/history/versions/v_seeded/restore`, {}, owner.token);
     assert.equal(res.status, 200);
     assert.ok(res.data.savedVersionId && res.data.savedVersionId !== 'v_seeded');
-    assert.equal(text(c, 'p.txt'), 'old');
+    await until(() => text(c, 'p.txt') === 'old'); // the live update can land just after the HTTP reply
     const versions = await versionsOf(t, pid, owner.token, 'p.txt');
     const saved = versions.find((v) => v.id === res.data.savedVersionId);
     assert.equal(saved.reason, 'restore');

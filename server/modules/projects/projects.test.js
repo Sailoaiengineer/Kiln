@@ -501,6 +501,8 @@ test('listing projects and bootstrapping costs the same number of queries howeve
   const t = await boot();
   try {
     const f = fixture(t);
+    // Warm up first: statements used on every request (the session lookup) are prepared once and then cached.
+    await f.call('Viewer', 'GET', '/api/projects'); await f.call('Viewer', 'GET', '/api/bootstrap');
     const small = await queriesDuring(t, () => f.call('Viewer', 'GET', '/api/projects'));
     const bootSmall = await queriesDuring(t, () => f.call('Viewer', 'GET', '/api/bootstrap'));
     for (let i = 0; i < 4; i++) {
