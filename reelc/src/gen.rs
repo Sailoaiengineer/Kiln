@@ -864,7 +864,7 @@ pub static TAG_ATTRS: &[(&str, &[&str])] = &[
     ("model", &["src", "hdri", "auto-rotate", "shadow", "clip", "exposure", "tone", "env-intensity", "poster", "bloom", "ao", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
     ("camera", &["path", "target", "fov", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
     ("scene", &["alt", "id", "pin", "length", "height", "env", "bg", "fog", "exposure", "bloom", "dof", "quality", "camera", "target", "fov", "orbit", "drift", "class", "scrub", "out", "snap", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
-    ("mesh", &["shape", "material", "color", "pos", "rot", "scale", "size", "detail", "seed", "opacity", "rough", "metal", "glow", "spin", "float", "count", "scatter", "vary", "name", "points", "faces", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
+    ("mesh", &["shape", "material", "color", "pos", "rot", "scale", "size", "detail", "seed", "opacity", "rough", "metal", "glow", "spin", "float", "count", "wave", "scatter", "vary", "name", "points", "faces", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
     ("group", &["pos", "rot", "scale", "spin", "float", "name", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
     ("lamp", &["type", "color", "power", "pos", "target", "size", "shadow", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),
     ("particles", &["type", "count", "color", "size", "area", "speed", "class", "from", "to", "ease", "stagger", "dur", "parallax", "split"]),

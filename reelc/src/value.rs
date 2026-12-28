@@ -22,6 +22,44 @@ pub enum Value {
     Native(crate::builtins::Native),
 }
 
+impl Value {
+    /// Moves the elements of an array or object this value uniquely owns into `out`
+    fn detach(&mut self, out: &mut Vec<Value>) {
+        match self {
+            Value::Arr(a) => {
+                if let Some(c) = Rc::get_mut(a) {
+                    out.append(c.get_mut());
+                }
+            }
+            Value::Obj(o) => {
+                if let Some(c) = Rc::get_mut(o) {
+                    out.append(&mut c.get_mut().vals);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Nested arrays and objects (a reduce that wraps its accumulator, say) are freed from a loop, not one call per level.
+impl Drop for Value {
+    #[inline]
+    fn drop(&mut self) {
+        if matches!(self, Value::Arr(_) | Value::Obj(_)) {
+            free_nested(self);
+        }
+    }
+}
+
+#[inline(never)]
+fn free_nested(v: &mut Value) {
+    let mut todo = Vec::new();
+    v.detach(&mut todo);
+    while let Some(mut v) = todo.pop() {
+        v.detach(&mut todo);
+    }
+}
+
 /// An object with own properties only, in insertion order (JS ordering is applied when listing keys).
 /// Small objects are searched in place; a key index is kept once there are more keys than that.
 #[derive(Default)]
@@ -304,7 +342,7 @@ pub fn num_to_string(x: f64) -> String {
     if neg { format!("-{}", body) } else { body }
 }
 
-/// Number.prototype.toFixed(f) with the spec's round-half-up on the exact binary value.
+/// Number.prototype.toFixed(f): the exact binary value rounded half up to f decimals (the spec's "larger n").
 pub fn to_fixed(x: f64, f: usize) -> String {
     if x.is_nan() {
         return "NaN".into();
@@ -312,38 +350,129 @@ pub fn to_fixed(x: f64, f: usize) -> String {
     if x.abs() >= 1e21 || x.is_infinite() {
         return num_to_string(x);
     }
-    let neg = x < 0.0;
-    let exact = format!("{:.1100}", x.abs());
-    let (int, frac) = exact.split_once('.').unwrap();
-    let mut digits: Vec<u8> = int.bytes().chain(frac.bytes().take(f)).map(|b| b - b'0').collect();
-    let round_up = frac.as_bytes().get(f).map(|b| *b >= b'5').unwrap_or(false);
-    if round_up {
-        let mut i = digits.len();
-        loop {
-            if i == 0 {
-                digits.insert(0, 1);
-                break;
-            }
-            i -= 1;
-            if digits[i] == 9 {
-                digits[i] = 0;
-            } else {
-                digits[i] += 1;
-                break;
-            }
-        }
+    let mut digits = round_scaled(x.abs(), f);
+    if digits.len() <= f {
+        digits.insert_str(0, &"0".repeat(f + 1 - digits.len()));
     }
     let int_len = digits.len() - f;
-    let mut out = String::new();
-    if neg {
+    let mut out = String::with_capacity(digits.len() + 2);
+    if x < 0.0 {
         out.push('-');
     }
-    out.extend(digits[..int_len].iter().map(|d| (d + b'0') as char));
+    out.push_str(&digits[..int_len]);
     if f > 0 {
         out.push('.');
-        out.extend(digits[int_len..].iter().map(|d| (d + b'0') as char));
+        out.push_str(&digits[int_len..]);
     }
     out
+}
+
+/// The decimal digits of floor(x * 10^f + 1/2) for a finite x >= 0, computed exactly. With x = m * 2^e (m the 53-bit
+/// mantissa) this is integer arithmetic: A = m * 10^f, then A << e, or (A + 2^(k-1)) >> k for e = -k.
+fn round_scaled(x: f64, f: usize) -> String {
+    let bits = x.to_bits();
+    let biased = ((bits >> 52) & 0x7ff) as i32;
+    let frac = bits & ((1 << 52) - 1);
+    let (m, e) = if biased == 0 { (frac, -1074) } else { (frac | (1 << 52), biased - 1075) };
+    let mut a = Big::from_u64(m);
+    let mut left = f;
+    while left >= 9 {
+        a.mul_small(1_000_000_000);
+        left -= 9;
+    }
+    a.mul_small(10u32.pow(left as u32));
+    if e >= 0 {
+        a.shl(e as usize).to_decimal()
+    } else {
+        let k = (-e) as usize;
+        a.add_bit(k - 1);
+        a.shr(k).to_decimal()
+    }
+}
+
+/// A non-negative integer as little-endian 32-bit limbs, with the operations toFixed needs.
+struct Big(Vec<u32>);
+
+impl Big {
+    fn from_u64(v: u64) -> Big {
+        let mut b = Big(vec![v as u32, (v >> 32) as u32]);
+        b.trim();
+        b
+    }
+    fn trim(&mut self) {
+        while self.0.len() > 1 && self.0[self.0.len() - 1] == 0 {
+            self.0.pop();
+        }
+    }
+    fn mul_small(&mut self, m: u32) {
+        let mut carry = 0u64;
+        for limb in self.0.iter_mut() {
+            let t = *limb as u64 * m as u64 + carry;
+            *limb = t as u32;
+            carry = t >> 32;
+        }
+        if carry > 0 {
+            self.0.push(carry as u32);
+        }
+    }
+    fn add_bit(&mut self, bit: usize) {
+        let mut j = bit / 32;
+        if j >= self.0.len() {
+            self.0.resize(j + 1, 0);
+        }
+        let mut carry = 1u64 << (bit % 32);
+        while carry > 0 {
+            if j == self.0.len() {
+                self.0.push(0);
+            }
+            let t = self.0[j] as u64 + carry;
+            self.0[j] = t as u32;
+            carry = t >> 32;
+            j += 1;
+        }
+    }
+    fn shl(&self, bits: usize) -> Big {
+        let (words, b) = (bits / 32, bits % 32);
+        let mut out = vec![0u32; self.0.len() + words + 1];
+        for (i, &limb) in self.0.iter().enumerate() {
+            let v = (limb as u64) << b;
+            out[i + words] |= v as u32;
+            out[i + words + 1] |= (v >> 32) as u32;
+        }
+        let mut r = Big(out);
+        r.trim();
+        r
+    }
+    fn shr(&self, bits: usize) -> Big {
+        let (words, b) = (bits / 32, bits % 32);
+        let limb = |i: usize| self.0.get(i).copied().unwrap_or(0) as u64;
+        let mut out: Vec<u32> = (0..self.0.len().saturating_sub(words)).map(|i| ((limb(i + words + 1) << 32 | limb(i + words)) >> b) as u32).collect();
+        if out.is_empty() {
+            out.push(0);
+        }
+        let mut r = Big(out);
+        r.trim();
+        r
+    }
+    fn to_decimal(&self) -> String {
+        let mut limbs = self.0.clone();
+        let mut chunks: Vec<u32> = vec![];
+        while limbs.iter().any(|&l| l != 0) {
+            let mut rem = 0u64;
+            for limb in limbs.iter_mut().rev() {
+                let cur = rem << 32 | *limb as u64;
+                *limb = (cur / 1_000_000_000) as u32;
+                rem = cur % 1_000_000_000;
+            }
+            chunks.push(rem as u32);
+        }
+        let Some(top) = chunks.pop() else { return "0".into() };
+        let mut s = top.to_string();
+        for c in chunks.iter().rev() {
+            s.push_str(&format!("{:09}", c));
+        }
+        s
+    }
 }
 
 /// StringToNumber (ToNumber of a string).
@@ -466,5 +595,72 @@ pub fn str_cmp(a: &str, b: &str) -> std::cmp::Ordering {
         a.cmp(b)
     } else {
         a.encode_utf16().cmp(b.encode_utf16())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::to_fixed;
+
+    /// The former implementation: the exact decimal expansion (1100 digits), then round half up. Slow, but exact.
+    fn to_fixed_by_expansion(x: f64, f: usize) -> String {
+        if x.is_nan() {
+            return "NaN".into();
+        }
+        if x.abs() >= 1e21 || x.is_infinite() {
+            return super::num_to_string(x);
+        }
+        let neg = x < 0.0;
+        let exact = format!("{:.1100}", x.abs());
+        let (int, frac) = exact.split_once('.').unwrap();
+        let mut digits: Vec<u8> = int.bytes().chain(frac.bytes().take(f)).map(|b| b - b'0').collect();
+        if frac.as_bytes().get(f).map(|b| *b >= b'5').unwrap_or(false) {
+            let mut i = digits.len();
+            loop {
+                if i == 0 {
+                    digits.insert(0, 1);
+                    break;
+                }
+                i -= 1;
+                if digits[i] == 9 {
+                    digits[i] = 0;
+                } else {
+                    digits[i] += 1;
+                    break;
+                }
+            }
+        }
+        let int_len = digits.len() - f;
+        let mut out = String::new();
+        if neg {
+            out.push('-');
+        }
+        out.extend(digits[..int_len].iter().map(|d| (d + b'0') as char));
+        if f > 0 {
+            out.push('.');
+            out.extend(digits[int_len..].iter().map(|d| (d + b'0') as char));
+        }
+        out
+    }
+
+    #[test]
+    fn to_fixed_matches_the_exact_expansion() {
+        let mut vals = vec![0.0, -0.0, 0.5, 1.5, 2.5, -2.5, 1.005, 0.125, 8.345, 1e-7, -1e-7, 1e-300, 5e-324, 123456.789, 1e20, 999.9999, 0.1 + 0.2, 1.0 / 3.0, 9007199254740993.0];
+        let mut s: u64 = 0x9E37_79B9_7F4A_7C15;
+        for _ in 0..300 {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            let x = f64::from_bits(s);
+            if x.is_finite() && x.abs() < 1e22 {
+                vals.push(x);
+            }
+            vals.push((s % 100_000) as f64 / 1000.0);
+        }
+        for x in vals {
+            for f in [0usize, 1, 2, 3, 7, 20, 100] {
+                assert_eq!(to_fixed(x, f), to_fixed_by_expansion(x, f), "x={:e} f={}", x, f);
+            }
+        }
     }
 }

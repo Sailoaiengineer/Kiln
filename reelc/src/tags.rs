@@ -273,7 +273,7 @@ fn t_each(c: &mut Compiler, el: El, scope: &Scope, out: &mut String) -> CR<()> {
     };
     let index_name = get("index").unwrap_or("index");
     let list = c.ev(inn, scope)?;
-    let Value::Arr(items) = list else {
+    let Value::Arr(items) = &list else {
         return c.fail("each", &format!("in=\"{}\" is not a list", inn), Some(el), Some("in= must evaluate to an array"));
     };
     let items: Vec<Value> = items.borrow().clone();
@@ -1498,13 +1498,10 @@ fn scatter_check(c: &Compiler, el: El, s: &str) -> CR<()> {
     let ok = if name == "box" {
         (rest.len() == 1 || rest.len() == 3) && all_num(rest)
     } else {
-        rest.len() == 1 && {
-            let n = str_to_num(rest[0]);
-            n.is_finite() && n.fract() == 0.0 && n > 0.0
-        }
+        rest.len() == 1 && is_num(rest[0]) && str_to_num(rest[0]) > 0.0
     };
     if !ok {
-        let need = if name == "box" { "sizes, like \"box 4 2 4\"".to_string() } else { format!("a count, like \"{} 6\"", name) };
+        let need = if name == "box" { "sizes, like \"box 4 2 4\"".to_string() } else { format!("a size, like \"{} 6\"", name) };
         return c.fail("mesh", &format!("scatter=\"{}\" needs {}", s, need), Some(el), None);
     }
     Ok(())
@@ -1568,7 +1565,7 @@ fn mesh_shape(c: &mut Compiler, el: El, a: &mut Attrs) -> CR<()> {
             }
         }
     }
-    let shape_s = match attr_get(a, "shape") {
+    let shape_s = match &attr_get(a, "shape") {
         Value::Str(s) => s.to_string(),
         _ => String::new(),
     };
@@ -1630,7 +1627,7 @@ fn json_array(c: &Compiler, el: El, a: &[(&str, Value)], k: &str, fix: &str) -> 
         return c.fail("mesh", &format!("shape=\"custom\" needs {}", k), Some(el), Some(fix));
     }
     let text = to_str(&v)?;
-    match json::parse(&text) {
+    match &json::parse(&text) {
         Err(_) => c.fail("mesh", &format!("{} is not valid JSON", k), Some(el), Some(fix)),
         Ok(Value::Arr(items)) => Ok(items.borrow().clone()),
         Ok(_) => c.fail("mesh", &format!("{} must be a JSON array", k), Some(el), Some(fix)),

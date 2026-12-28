@@ -11,7 +11,7 @@ const TAGS = ['div', 'p', 'span', 'a', 'b', 'i', 'em', 'li', 'ul', 'ol', 'h1', '
 const REEL = ['beat', 'bars', 'bar', 'line', 'point', 'compare', 'side', 'facts', 'fact', 'cta', 'fine', 'end', 'light', 'nav', 'logo', 'stack', 'marquee', 'scramble', 'count', 'step', 'section', 'horizontal', 'when', 'menu', 'form', 'field', 'video', 'image', 'audio', 'still', 'model', 'haze', 'grain', 'vignette', 'progress', 'loader', 'intro', 'cursor', 'magnetic', 'hover', 'meta', 'seo', 'theme', 'font', 'dust', 'let', 'if', 'else', 'each', 'data', 'snap', 'slot', 'component', 'shader', 'bloom', 'fog', 'lightrays', 'snap', 'clip', 'ride', 'bogus', 'beet', 'camera', 'bar'];
 const ATTRS = ['class', 'id', 'href', 'src', 'alt', 'value', 'max', 'label', 'pos', 'at', 'from', 'to', 'pin', 'snap', 'length', 'frames', 'seq', 'name', 'as', 'in', 'test', 'whatsapp', 'type', 'title', 'data-x', 'aria-label', 'style', 'lenght', 'split', 'parallax', 'bg', 'ink', 'fonts', 'brand', 'mark', 'for', 'to', 'speed', 'reverse', 'phone', 'desktop', 'required', 'hidden', 'rows', 'placeholder', 'start', 'end', 'strength', 'scale', 'unit', 'kicker', 'title', 'props', 'src', 'css', 'look', 'lang', 'description', 'jsonld', 'url', 'image', 'color', 'count', 'index', 'text', '__proto__', 'constructor', 'toString', 'Id', 'DATA-X'];
 const VALUES = ['"a"', "'b'", '"1"', '""', '"{x}"', '"{1+2}"', '"{nope}"', '"{ a }"', '"{a[0]}"', '"x &amp; y &lt;z&gt; &quot;q&quot; &copy; &#65; &#x42; &nbsp;"', '"&amp"', '"&notit;"', '"&amp;amp;"', "\"it's\"", '"a\nb"', '"120%"', '"0.5"', '"-3"', '"http://x.y"', '"https://x.y/z"', '"/a.webp"', '"#top"', '"{[1,2]}"', '"{s}"', '"{n}"', '"{true}"', '"{null}"', '"{undefined}"', "'{o.x}'", '"{o}"', '""', '"  spaced  "', 'unquoted', 'a/b', '{x}', '"a{b"', '"{{x}}"'];
-const TEXT = ['hello', ' ', '  ', '\n', '\n\n  \n', 'x & y', '&amp;', '&lt;b&gt;', '&nbsp;x', '&copy;', '&#128;', '&#0;', '&#xD800;', '&unknown;', '{n}', '{s}', '{ spaced }', '{a[1]}', '{o.x}', '<', '>', '"', "'", '&', '&amp', '{x', 'y}', '{}', '{ }', 'héllo wörld 😀', '\t', 'Ünïcode', 'AI-written seamless cutting-edge', '{"a"}', '{`t${n}`}', '{1/3}', '{0.1 + 0.2}'];
+const TEXT = ['\r\n', '\r', 'a\r\nb', '\u{1F600}\u{10FFFF}', 'x\u0301', 'hello', ' ', '  ', '\n', '\n\n  \n', 'x & y', '&amp;', '&lt;b&gt;', '&nbsp;x', '&copy;', '&#128;', '&#0;', '&#xD800;', '&unknown;', '{n}', '{s}', '{ spaced }', '{a[1]}', '{o.x}', '<', '>', '"', "'", '&', '&amp', '{x', 'y}', '{}', '{ }', 'héllo wörld 😀', '\t', 'Ünïcode', 'AI-written seamless cutting-edge', '{"a"}', '{`t${n}`}', '{1/3}', '{0.1 + 0.2}'];
 
 const q = s => (s.includes('"') ? `'${s}'` : `"${s}"`);
 
@@ -46,8 +46,28 @@ function genNode(rng, depth) {
   return `<${tag}${attrs}>${kids}${close}`;
 }
 
+// components with slots used inside each / if / let / nested components; mostly valid, sometimes broken on purpose
+const COMBO_LISTS = ['[1, 2, 3]', '["a", "b"]', '[]', 'a', 's', '[1, [2]]', 'o', '"ab"', 'null'];
+const COMBO_TESTS = ['1 > 0', 'i', '0', 'i === 2', 'a.length', 'nope', '!i'];
+function genComboNode(rng, depth) {
+  const r = rng.next();
+  if (depth > 2 || r < 0.2) return rng.pick(['<card x="1" y="2">in</card>', '<card>no props</card>', '<card x="{i}" y="{i * 2}">{i}<slot /></card>', '<slot />', '<b>{i}</b>', 'text {i} ', '<card x="{i}" y="{i}"><slot>deep</slot></card>']);
+  if (r < 0.45) return `<each in="${rng.pick(COMBO_LISTS)}" as="i">${genComboNode(rng, depth + 1)}${genComboNode(rng, depth + 1)}</each>`;
+  if (r < 0.6) return `<if test="${rng.pick(COMBO_TESTS)}">${genComboNode(rng, depth + 1)}</if><else>${genComboNode(rng, depth + 1)}</else>`;
+  if (r < 0.7) return `<let name="${rng.pick(['i', 'x', 'k', 'n'])}" value="{${rng.pick(['1+1', '"s"', '[1,2]', 'null', 'i * 3'])}}" />${genComboNode(rng, depth + 1)}`;
+  if (r < 0.8) return `<card x="{i}" y="{${rng.pick(['i', 'x', 'undefined'])}}"><card x="${rng.pick(['"q"', '{i}'])}" y="3">${genComboNode(rng, depth + 1)}</card></card>`;
+  return `<div class="w">${genComboNode(rng, depth + 1)}</div>`;
+}
+function genComboPage(rng) {
+  let body = rng.chance(0.9) ? `<component name="card" props="x, y"><div class="c" title="{x}">{y} <slot /></div></component>\n` : '';
+  const n = 1 + rng.int(3);
+  for (let i = 0; i < n; i++) body += genComboNode(rng, 0) + '\n';
+  return `<reel title="t">${body}</reel>`;
+}
+
 /** A full .reel page with a random body, usually valid enough to compile. */
 export function genMarkup(rng) {
+  if (rng.chance(0.1)) return genComboPage(rng);
   if (rng.chance(0.35)) return genScenePage(rng);
   const attrs = rng.chance(0.9) ? ' title="t"' : '';
   const extra = rng.chance(0.3) ? ' look="none"' : '';
@@ -122,7 +142,7 @@ const UNITS = ['"0"', '"1"', '"0.5"', '"0.25"'];
 const SCENE_NUMS = ['"2"', '"-3"', '"0.25"', '"1e3"', '"6"', '"2.5"'];
 const POINTS = ['"0 0, 1 1"', '"0 0, 1 0.5, 0.6 2"', '"0 0, 0.6 0.1, 0.8 1, 0.5 2"', '"[[0,0,0],[1,0,0],[0,1,0]]"', '"[[0,0,0],[1,0,0],[0,1,0],[1,1,1]]"', '"0 0 0, 1 1 1"'];
 const FACES = ['"[[0,1,2]]"', '"[[0,1,2],[1,2,3]]"'];
-const SCATTERS = ['"ring 5"', '"box 4 2 4"', '"sphere 6"', '"grid 6"', '"surface 2"'];
+const SCATTERS = ['"ring 5"', '"box 4 2 4"', '"sphere 6"', '"grid 6"', '"surface 2"', '"ring 2.5"', '"sphere 0.5"', '"grid 1e1"', '"ring 0"', '"ring -1"', '"box 1 2"', '"surface 0x10"', '"ring  "'];
 const HEIGHTS = ['"100vh"', '"80svh"', '"50%"', '"12px"', '"1.5rem"'];
 const ENVS = ['"sunset"', '"studio"', '"neon"', '"dawn"'];
 const QUALITIES = ['"low"', '"high"', '"medium"'];
@@ -145,7 +165,7 @@ function sceneAttrs(rng, pairs) {
 }
 
 const NODE_ATTRS = {
-  mesh: [['shape', SHAPES], ['material', MATS], ['color', ['"#fff"', '"red"']], ['pos', VECS], ['rot', VECS], ['scale', VECS], ['size', VECS], ['detail', SCENE_NUMS], ['seed', SCENE_NUMS], ['opacity', UNITS], ['rough', UNITS], ['metal', UNITS], ['glow', SCENE_NUMS], ['spin', VECS], ['float', UNITS], ['count', SCENE_NUMS], ['scatter', SCATTERS], ['vary', UNITS], ['points', POINTS], ['faces', FACES], ['name', ['"a&amp;b"', '"n"']]],
+  mesh: [['shape', SHAPES], ['material', MATS], ['color', ['"#fff"', '"red"']], ['pos', VECS], ['rot', VECS], ['scale', VECS], ['size', VECS], ['detail', SCENE_NUMS], ['seed', SCENE_NUMS], ['opacity', UNITS], ['rough', UNITS], ['metal', UNITS], ['glow', SCENE_NUMS], ['spin', VECS], ['float', UNITS], ['count', SCENE_NUMS], ['wave', ['"0"', '"2.5"', '"4"', '"-1"', '"1e0"']], ['scatter', SCATTERS], ['vary', UNITS], ['points', POINTS], ['faces', FACES], ['name', ['"a&amp;b"', '"n"']]],
   group: [['pos', VECS], ['rot', VECS], ['scale', VECS], ['spin', VECS], ['float', UNITS], ['name', ['"g"']]],
   lamp: [['type', ['"key"', '"fill"', '"rim"', '"area"', '"spot"']], ['color', ['"#fff"']], ['power', SCENE_NUMS], ['pos', VECS], ['target', PATHS], ['size', ['"2 3"', '"1"']], ['shadow', ['"soft"']]],
   particles: [['type', ['"dust"', '"stars"', '"embers"']], ['count', SCENE_NUMS], ['color', ['"#fff"']], ['size', VECS], ['area', VECS], ['speed', SCENE_NUMS]],

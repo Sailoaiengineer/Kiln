@@ -227,7 +227,7 @@ pub fn call_native(n: &Native, args: Vec<Value>, _cx: &mut Ctx) -> R<Value> {
             if !matches!(arg(&args, 1), Value::Undef | Value::Null) {
                 return js("JSON.stringify with a replacer is not supported in Reel expressions");
             }
-            let indent = match arg(&args, 2) {
+            let indent = match &arg(&args, 2) {
                 Value::Num(x) => " ".repeat((x.clamp(0.0, 10.0)) as usize),
                 Value::Str(s) => s.chars().take(10).collect(),
                 _ => String::new(),
@@ -450,7 +450,7 @@ fn array_method(a: &ArrRef, name: &str, args: Vec<Value>, cx: &mut Ctx) -> R<Val
             let mut out = vec![];
             for (i, it) in items.iter().enumerate() {
                 cx.tick()?;
-                let r = call_callable(&f, vec![it.clone(), Value::Num(i as f64), arr_v.clone()], cx)?;
+                let r = call_callable(&f, &[it.clone(), Value::Num(i as f64), arr_v.clone()], cx)?;
                 match name {
                     "map" => out.push(r),
                     "filter" => if r.truthy() { out.push(it.clone()) },
@@ -485,7 +485,7 @@ fn array_method(a: &ArrRef, name: &str, args: Vec<Value>, cx: &mut Ctx) -> R<Val
             };
             for (i, v) in it {
                 cx.tick()?;
-                acc = call_callable(&f, vec![acc, v.clone(), Value::Num(i as f64), arr_v.clone()], cx)?;
+                acc = call_callable(&f, &[acc, v.clone(), Value::Num(i as f64), arr_v.clone()], cx)?;
             }
             acc
         }
@@ -567,7 +567,7 @@ fn array_method(a: &ArrRef, name: &str, args: Vec<Value>, cx: &mut Ctx) -> R<Val
             } else {
                 cb_check()?;
                 merge_sort(&mut vals, &mut |x, y| {
-                    let r = to_number(&call_callable(&f, vec![x.clone(), y.clone()], cx)?)?;
+                    let r = to_number(&call_callable(&f, &[x.clone(), y.clone()], cx)?)?;
                     Ok(r.is_nan() || r <= 0.0)
                 })?;
                 vals
@@ -813,7 +813,7 @@ fn string_method(s: &JsStr, name: &str, args: Vec<Value>, cx: &mut Ctx) -> R<Val
                 let matched = &u[p..p + search.len()];
                 let rep: Vec<u16> = match &repl {
                     Value::Func(_) | Value::Native(_) => {
-                        units(&to_string(&call_callable(&repl, vec![strv(from_utf16(matched)), Value::Num(p as f64), Value::Str(s.clone())], cx)?)?)
+                        units(&to_string(&call_callable(&repl, &[strv(from_utf16(matched)), Value::Num(p as f64), Value::Str(s.clone())], cx)?)?)
                     }
                     other => expand_repl(&to_string(other)?, &u, p, matched),
                 };

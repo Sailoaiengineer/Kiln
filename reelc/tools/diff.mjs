@@ -1,9 +1,11 @@
 // Differential test: compile.js (the reference, in-process) against reelc (--json, native binary) on the
 // same folder. Usage:
 //   node tools/diff.mjs <reel-dir> [--reelc target/release/reelc] [--recorded cases.jsonl]
-//                       [--edge] [--fuzz N] [--expr N] [--seed S] [--max-show 5]
-// Exit 1 when any case differs. A case whose reference throws a non-Reel error is reported as a crash
-// and not compared (compile.js has no message for those).
+//                       [--edge] [--fuzz N] [--expr N] [--data N] [--seed S] [--max-show 5] [--categories]
+// Exit 1 when any case differs or reelc dies. A case whose reference throws a non-Reel error (a JS TypeError or
+// RangeError) is a 'crash': not compared, but reelc must end without dying. An 'intended' case is one reelc refuses
+// with 'not supported in Reel expressions' while compile.js accepts the source, or an edge case with a declared reason.
+// --categories lists every crash and intended case with what reelc said.
 import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, dirname, resolve } from 'node:path';
@@ -75,6 +77,11 @@ function runRust(dir) {
   return JSON.parse(out);
 }
 
+/** runRust for a case the reference crashed on: a dead process (panic, abort, signal) is reported, not thrown */
+function runRustSafe(dir) {
+  try { return { result: runRust(dir) }; } catch (e) { return { died: `${e.signal || 'exit ' + e.status}: ${String(e.stderr || e.message).split('\n')[0].slice(0, 200)}` }; }
+}
+
 const norm = r => (r.ok ? { ok: true, html: r.html, warnings: r.warnings.map(w => ({ message: w.message, line: w.line ?? null })) }
   : { ok: false, error: { message: r.error.message, line: r.error.line ?? null, tag: r.error.tag ?? null } });
 
@@ -93,22 +100,62 @@ function diffOf(a, b) {
   return null;
 }
 
-const stats = { total: 0, same: 0, ok: 0, err: 0, crash: 0, diff: 0, intended: 0 };
+// attribute names that compile.js cannot handle (see check)
+const PROTO_ATTR = /(\s)(constructor|__proto__|toString|hasOwnProperty|valueOf)(?=[\s=\/>])/g;
+const stats = { total: 0, same: 0, ok: 0, err: 0, crash: 0, crashRustOk: 0, crashRustErr: 0, rustDied: 0, diff: 0, intended: 0, intendedDeclared: 0 };
 const shown = [];
 const crashes = [];
+// the categories are listed so that a masked difference can be seen: what reelc said for each crash / intended case
+const cats = { crash: [], intended: [] };
+const catMsgs = {};
 let caseNo = 0;
 function check(label, src, files = {}, intended = null) {
   stats.total++;
   const dir = materialise(caseNo++, { ...files, 'index.reel': src });
-  const ref = runRef(src, dir);
-  if (ref.crash) { stats.crash++; if (crashes.length < 6) crashes.push(`${label}: ${ref.crash}`); return; }
+  let ref = runRef(src, dir);
+  // compile.js throws on an attribute named like an Object.prototype member (its attributes lookup returns the
+  // inherited function). Rename those attributes and compare again, so the rest of such a page is still checked.
+  if (ref.crash && PROTO_ATTR.test(src)) {
+    const renamed = src.replace(PROTO_ATTR, (m, pre, name) => `${pre}pn-${name}`);
+    const dir2 = materialise(caseNo++, { ...files, 'index.reel': renamed });
+    const ref2 = runRef(renamed, dir2);
+    if (!ref2.crash) {
+      stats.renamedCompared = (stats.renamedCompared || 0) + 1;
+      const rust2 = runRust(dir2);
+      const b2 = rust2.ok ? { ok: true, html: rust2.html, warnings: rust2.warnings } : { ok: false, error: rust2.error };
+      const d2 = diffOf(norm(ref2), norm(b2));
+      if (d2) { stats.diff++; if (shown.length < maxShow) shown.push(`${label} (proto attrs renamed)\n  src: ${JSON.stringify(renamed).slice(0, 400)}\n  ${d2.slice(0, 900)}`); }
+      else { stats.same++; if (ref2.ok) stats.ok++; else stats.err++; }
+      if (!flag('--keep')) rmSync(dir2, { recursive: true, force: true });
+      if (!flag('--keep')) rmSync(dir, { recursive: true, force: true });
+      return;
+    }
+    if (!flag('--keep')) rmSync(dir2, { recursive: true, force: true });
+  }
+  if (ref.crash) {
+    // compile.js threw a JS error (not a Reel error): nothing to compare, but reelc must still end cleanly
+    stats.crash++;
+    if (crashes.length < 6) crashes.push(`${label}: ${ref.crash}`);
+    const got = runRustSafe(dir);
+    if (got.died) { stats.rustDied++; shown.push(`${label}\n  src: ${JSON.stringify(src).slice(0, 400)}\n  reelc died: ${got.died}`); }
+    else if (got.result.ok) stats.crashRustOk++; else stats.crashRustErr++;
+    if (cats.crash.length < 400) cats.crash.push(`${label} | ref ${ref.crash} | reelc ${got.died ? 'DIED ' + got.died : got.result.ok ? 'ok' : 'error: ' + got.result.error.message.slice(0, 120)}`);
+    if (!flag('--keep')) rmSync(dir, { recursive: true, force: true });
+    return;
+  }
   const rust = runRust(dir);
   const b = rust.ok ? { ok: true, html: rust.html, warnings: rust.warnings } : { ok: false, error: rust.error };
   const d = diffOf(norm(ref), norm(b));
-  // an unsupported construct (named by reelc) is intended when compile.js accepted the source
+  // an unsupported construct is intended only when compile.js accepted the source and reelc names the construct
   const unsupported = !rust.ok && /not supported in Reel expressions/.test(rust.error?.message ?? '');
   if (d && (intended || unsupported)) {
     stats.intended++;
+    if (intended) stats.intendedDeclared++;
+    // both reject, and only the text differs: compile.js fails at run time or with a JS syntax error, reelc names the construct
+    else if (!ref.ok) stats.intendedBothReject = (stats.intendedBothReject || 0) + 1;
+    if (cats.intended.length < 400) cats.intended.push(`${label} | ${intended ? 'declared: ' + intended + ' | ' : ''}diff: ${d.slice(0, 200)}`);
+    const key = (rust.error?.message ?? '').replace(/^<[^>]*>: /, '').slice(0, 90);
+    catMsgs[key] = (catMsgs[key] || 0) + 1;
   } else if (d) {
     stats.diff++;
     if (shown.length < maxShow) shown.push(`${label}\n  src: ${JSON.stringify(src).slice(0, 400)}\n  ${d.slice(0, 900)}`);
@@ -150,6 +197,10 @@ if (opt('--expr', null)) {
 }
 rmSync(work, { recursive: true, force: true });
 console.log(JSON.stringify(stats));
+if (flag('--categories')) {
+  for (const k of ['crash', 'intended']) for (const l of cats[k]) console.log(k.toUpperCase() + ' ' + l);
+  for (const [m, n] of Object.entries(catMsgs).sort((a, b) => b[1] - a[1])) console.log(`INTENDED-MSG ${n} ${m}`);
+}
 for (const s of shown) console.log('DIFF ' + s);
 for (const c of crashes) console.log('REF-CRASH ' + c);
-process.exitCode = stats.diff ? 1 : 0;
+process.exitCode = stats.diff || stats.rustDied ? 1 : 0;

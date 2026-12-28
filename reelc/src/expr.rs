@@ -470,6 +470,74 @@ pub enum Expr {
     PrefixCall(Box<Expr>),
 }
 
+/// Moves a boxed child out of its box, leaving a leaf behind
+fn take_child(b: &mut Box<Expr>, out: &mut Vec<Expr>) {
+    out.push(std::mem::replace(&mut **b, Expr::Lit(Value::Undef)));
+}
+
+impl Expr {
+    /// Moves the direct children into `out`, leaving leaves behind
+    fn detach(&mut self, out: &mut Vec<Expr>) {
+        match self {
+            Expr::Lit(_) | Expr::Ident(_) | Expr::Arrow(..) => {}
+            Expr::Template(_, xs) | Expr::Comma(xs) => out.append(xs),
+            Expr::Array(items) => out.extend(items.drain(..).map(|(_, e)| e)),
+            Expr::Object(props) => out.extend(props.drain(..).map(|(_, e)| e)),
+            Expr::Un(_, x) | Expr::Member(x, _, _) | Expr::Group(x) | Expr::PrefixCall(x) => take_child(x, out),
+            Expr::Bin(_, a, b) | Expr::Log(_, a, b) | Expr::Index(a, b, _) => {
+                take_child(a, out);
+                take_child(b, out);
+            }
+            Expr::Cond(a, b, c) => {
+                take_child(a, out);
+                take_child(b, out);
+                take_child(c, out);
+            }
+            Expr::Call(f, args, _) => {
+                take_child(f, out);
+                out.append(args);
+            }
+        }
+    }
+}
+
+/// A long chain (a + b + ... with thousands of terms) is a tree as deep as the chain: freeing it recursively would
+/// overflow the stack, so the children are freed from a loop.
+impl Drop for Expr {
+    #[inline]
+    fn drop(&mut self) {
+        // only a node with a compound child can head a deep tree; a leaf or a node of leaves is freed as usual
+        if self.has_compound_child() {
+            free_children(self);
+        }
+    }
+}
+
+impl Expr {
+    fn has_compound_child(&self) -> bool {
+        let compound = |e: &Expr| !matches!(e, Expr::Lit(_) | Expr::Ident(_));
+        match self {
+            Expr::Lit(_) | Expr::Ident(_) | Expr::Arrow(..) => false,
+            Expr::Un(_, x) | Expr::Member(x, _, _) | Expr::Group(x) | Expr::PrefixCall(x) => compound(x),
+            Expr::Bin(_, a, b) | Expr::Log(_, a, b) | Expr::Index(a, b, _) => compound(a) || compound(b),
+            Expr::Cond(a, b, c) => compound(a) || compound(b) || compound(c),
+            Expr::Call(f, args, _) => compound(f) || args.iter().any(compound),
+            Expr::Template(_, xs) | Expr::Comma(xs) => xs.iter().any(compound),
+            Expr::Array(items) => items.iter().any(|(_, e)| compound(e)),
+            Expr::Object(props) => props.iter().any(|(_, e)| compound(e)),
+        }
+    }
+}
+
+#[inline(never)]
+fn free_children(e: &mut Expr) {
+    let mut todo = Vec::new();
+    e.detach(&mut todo);
+    while let Some(mut e) = todo.pop() {
+        e.detach(&mut todo);
+    }
+}
+
 const INVALID_PREFIX: &str = "Invalid left-hand side expression in prefix operation";
 
 /// What a `++`/`--` operand that is not a plain name does: a call is evaluated and then fails at
@@ -680,6 +748,9 @@ impl<'a> Parser<'a> {
         if self.depth > MAX_PARSE_DEPTH {
             return Err("expression is nested too deeply".into());
         }
+        if crate::stack::exhausted() {
+            return Err(crate::stack::OVERFLOW.into());
+        }
         Ok(())
     }
     fn leave(&mut self) {
@@ -817,6 +888,9 @@ impl<'a> Parser<'a> {
     }
 
     fn binary(&mut self, min_prec: u8) -> PResult<Expr> {
+        if crate::stack::exhausted() {
+            return Err(crate::stack::OVERFLOW.into());
+        }
         let mut left = self.unary()?;
         while let Some((prec, op)) = self.binop_info() {
             if prec < min_prec {
@@ -841,6 +915,9 @@ impl<'a> Parser<'a> {
     }
 
     fn unary_inner(&mut self) -> PResult<Expr> {
+        if crate::stack::exhausted() {
+            return Err(crate::stack::OVERFLOW.into());
+        }
         let u = match self.peek() {
             Tok::P("-") => Some(Un::Neg),
             Tok::P("+") => Some(Un::Plus),
