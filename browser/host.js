@@ -37,7 +37,7 @@ export async function createBrowserApp({ secretKey, fetch, onWrite, log = (l, ..
   ctx.services.mailer = createMailer(config, log);
   for (const m of modules) migrate(db, m.migrations ?? []);
   for (const m of modules) await m.init?.(ctx);
-  router.get('/api/health', () => ({ ok: true, version: '0.4.0', app: true }), { public: true });
+  router.get('/api/health', () => ({ ok: true, version: '0.5.0', app: true }), { public: true });
   const tokenOf = (req) => {
     const h = req.headers.authorization;
     if (h?.startsWith('Bearer ')) return h.slice(7);

@@ -98,7 +98,7 @@ export async function createApp(overrides = {}) {
     socket.write('HTTP/1.1 404 Not Found\r\n\r\n'); socket.destroy();
   });
 
-  router.get('/api/health', () => ({ ok: true, version: '0.4.0' }), { public: true });
+  router.get('/api/health', () => ({ ok: true, version: '0.5.0' }), { public: true });
 
   return {
     ctx, server,

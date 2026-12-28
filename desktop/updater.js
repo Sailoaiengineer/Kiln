@@ -38,6 +38,7 @@ export function createUpdater({ updater, packaged, platform, appImage, log = () 
 
   // Retrying a failed download keeps the version it was for; a failed check has none.
   async function download() {
+    if (state.status === 'error' && !state.version) return check({ manual: true });
     if (!(state.status === 'available' || (state.status === 'error' && state.version))) return state;
     set({ status: 'downloading', percent: 0, message: null });
     try {

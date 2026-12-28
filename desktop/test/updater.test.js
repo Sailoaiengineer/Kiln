@@ -155,3 +155,12 @@ test('a ready update is not checked again, and a stray update-available does not
   u.emit('update-available', { version: '0.6.0' });
   assert.equal(updater.state.status, 'ready');
 });
+
+test('Try again after a failed check runs the check again', async () => {
+  let offline = true;
+  const u = fakeUpdater({ check: async () => { if (offline) throw new Error('offline'); u.emit('update-not-available'); } });
+  const up = createUpdater({ updater: u, ...WIN });
+  assert.equal((await up.check({ manual: true })).status, 'error');
+  offline = false;
+  assert.equal((await up.download()).status, 'idle');
+});
