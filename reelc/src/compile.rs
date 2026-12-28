@@ -119,7 +119,7 @@ pub fn raw_get<'a>(raw: &'a [(String, String)], k: &str) -> Option<&'a str> {
 pub struct Compiler<'e> {
     pub env: &'e dyn Env,
     pub root: String,
-    /// char indexes of the newlines of the main source (for error lines)
+    /// UTF-16 indexes of the newlines of the main source (for error lines)
     pub nl: Vec<usize>,
     pub docs: Vec<Rc<Doc>>,
     pub components: BTreeMap<String, Rc<Comp>>,
@@ -808,10 +808,11 @@ pub fn text_of_el(c: &Compiler, el: (usize, usize)) -> String {
 }
 
 pub fn run(src: &str, root: &str, env: &dyn Env) -> Result<Output, Diag> {
+    // UTF-16 units, as lineAt counts them: Doc::start is a UTF-16 index too (bytes when the source is ASCII)
     let nl: Vec<usize> = if src.is_ascii() {
         src.bytes().enumerate().filter(|(_, c)| *c == b'\n').map(|(i, _)| i).collect()
     } else {
-        src.chars().enumerate().filter(|(_, c)| *c == '\n').map(|(i, _)| i).collect()
+        src.chars().scan(0usize, |u, c| { let at = *u; *u += c.len_utf16(); Some((at, c)) }).filter(|(_, c)| *c == '\n').map(|(i, _)| i).collect()
     };
     let mut c = Compiler {
         env,

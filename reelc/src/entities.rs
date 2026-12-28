@@ -253,9 +253,10 @@ impl<'a> Dec<'a> {
 }
 
 /// decodeHTML (Legacy) / decodeHTMLAttribute (Attribute), exactly as node-html-parser calls them.
-pub fn decode(input: &str, mode: Mode) -> String {
+/// Text without a '&' is returned as it is.
+pub fn decode(input: &str, mode: Mode) -> std::borrow::Cow<'_, str> {
     if !input.contains('&') {
-        return input.to_string();
+        return std::borrow::Cow::Borrowed(input);
     }
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
@@ -276,5 +277,5 @@ pub fn decode(input: &str, mode: Mode) -> String {
         }
     }
     out.push_str(&input[last.min(input.len())..]);
-    out
+    std::borrow::Cow::Owned(out)
 }
