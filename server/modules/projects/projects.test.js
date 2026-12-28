@@ -520,7 +520,7 @@ test('listing projects and bootstrapping costs the same number of queries howeve
   } finally { await t.close(); }
 });
 
-test('invite links carry the creator\'s current authority: dead once the creator leaves, dropped below Admin, capped after a transfer', async () => {
+test('invite links carry the creator\'s current authority: dead once the creator leaves, capped when demoted or after a transfer', async () => {
   const t = await boot();
   try {
     const left = fixture(t);
@@ -532,9 +532,10 @@ test('invite links carry the creator\'s current authority: dead once the creator
     const demoted = fixture(t);
     const demotedLink = (await demoted.call('Admin', 'POST', demoted.url('/invites'), { role: 'Editor' })).data.token;
     assert.equal((await demoted.call('Owner', 'PATCH', demoted.url(`/members/${demoted.id('Admin')}`), { role: 'Viewer' })).status, 200);
+    assert.equal((await t.api('GET', `/api/invites/${demotedLink}`)).status, 200, 'a demotion does not turn the link off');
     const newcomer = makeUser(t.ctx.db, 'Late B');
-    assert.equal((await t.api('POST', `/api/invites/${demotedLink}/accept`, {}, newcomer.token)).status, 410, 'a creator who fell below Admin no longer adds anyone');
-    assert.equal(demoted.roleOf(newcomer.user.id), null);
+    assert.equal((await t.api('POST', `/api/invites/${demotedLink}/accept`, {}, newcomer.token)).data.role, 'Viewer', 'a creator demoted to Viewer grants Viewer at most');
+    assert.equal(demoted.roleOf(newcomer.user.id), 'Viewer');
 
     const moved = fixture(t);
     const adminLink = (await moved.call('Owner', 'POST', moved.url('/invites'), { role: 'Admin' })).data.token;

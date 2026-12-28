@@ -57,7 +57,7 @@ const NO_EXPIRY = 8640000000000000; // expires_at: the largest time a Date holds
 const limitOut = (n) => (n === NO_LIMIT ? null : n);
 const expiryOut = (t) => (t === NO_EXPIRY ? null : t);
 const inviteStatus = (i, now = Date.now()) => (i.revokedAt ? 'revoked' : i.uses >= i.maxUses ? 'used up' : i.expiresAt <= now ? 'expired' : 'active');
-const INVITE_CEILING = { Owner: 'Admin', Admin: 'Editor' }; // highest role each inviter can grant
+const INVITE_CEILING = { Owner: 'Admin', Admin: 'Editor', Editor: 'Viewer', Viewer: 'Viewer' }; // highest role each inviter can grant; a demotion caps a link, never turns it off
 const PERSONAL_SHARE = 'Your personal workspace is just for you. Create a project to work with others.';
 const PERSONAL_DELETE = "Your personal workspace can't be deleted.";
 
@@ -159,7 +159,7 @@ export default {
       if (count >= config.maxMembers) throw new HttpError(409, `This project has reached its ${config.maxMembers}-member limit`);
       db.prepare('INSERT INTO members (project_id, user_id, role, added_at) VALUES (?,?,?,?)').run(projectId, userId, role, at);
     };
-    // A link has its creator's authority at redeem time: none once they left or fell below Admin, never above their current ceiling.
+    // A link has its creator's authority at redeem time: none once they left, never above their current ceiling.
     const inviteRole = (inv) => {
       const ceiling = INVITE_CEILING[roleIn(db, inv.projectId, inv.createdBy)];
       if (!ceiling) return null;

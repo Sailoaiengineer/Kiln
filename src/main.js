@@ -1403,7 +1403,10 @@ rt.on('notification', (n) => { S.notifs.unshift(n); renderNotifs(); toast(n.text
 rt.on('project.member', async (m) => {
   if (m.projectId !== S.project) return;
   if (m.userId === D.me && !m.role) { if (S.leaving === m.projectId) return; toast(m.deleted ? 'This project was deleted' : 'You were removed from this project', 'triangle-alert'); return afterProjectGone(m.projectId); }
-  if (!m.role) S.lastInvite = null; // someone was removed or left, which turned off every invite link of the project
+  if (!m.role) { // someone was removed or left, which turned off every invite link of the project, also one in an open Share dialog
+    S.lastInvite = null;
+    if ($('#sh-link')) { $('#sh-link').value = ''; $('#sh-copy').hidden = true; }
+  }
   await loadBootstrap(S.project); ed?.setReadOnly(!canEdit()); M?.refreshEditable?.(); refreshHistory(); renderOnline();
   if (S.route === 'prefs') loadSettingsData();
 });
