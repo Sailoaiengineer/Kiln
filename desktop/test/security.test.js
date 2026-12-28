@@ -453,7 +453,7 @@ describe('hardenSession', () => {
 describe('preload.cjs', () => {
   const src = readFileSync(join(here, '..', 'preload.cjs'), 'utf8');
 
-  function loadPreload({ platform = 'linux' } = {}) {
+  function loadPreload({ platform = 'linux', replies = {} } = {}) {
     const exposed = {};
     const requested = [];
     const ipc = { invokes: [], sends: [], listeners: {}, removed: [] };
@@ -462,7 +462,7 @@ describe('preload.cjs', () => {
         exposeInMainWorld(name, api) { exposed[name] = api; },
       },
       ipcRenderer: {
-        invoke(channel, ...args) { ipc.invokes.push([channel, args]); return Promise.resolve('1.2.3'); },
+        invoke(channel, ...args) { ipc.invokes.push([channel, args]); return Promise.resolve(channel in replies ? replies[channel] : '1.2.3'); },
         send(channel, ...args) { ipc.sends.push([channel, args]); },
         on(channel, fn) { (ipc.listeners[channel] ??= []).push(fn); },
         removeListener(channel, fn) { ipc.removed.push([channel, fn]); ipc.listeners[channel] = (ipc.listeners[channel] ?? []).filter((f) => f !== fn); },
@@ -481,7 +481,8 @@ describe('preload.cjs', () => {
   test('exposes exactly the documented keys under window.kilnDesktop and nothing else', () => {
     const { exposed, api } = loadPreload();
     assert.deepEqual(Object.keys(exposed), ['kilnDesktop']);
-    assert.deepEqual(Object.keys(api).sort(), ['isDesktop', 'onDeepLink', 'openServerPicker', 'openSignIn', 'platform', 'saveSignIn', 'signInStatus', 'version']);
+    assert.deepEqual(Object.keys(api).sort(), ['isDesktop', 'onDeepLink', 'openServerPicker', 'openSignIn', 'platform', 'saveSignIn', 'signInStatus', 'update', 'version']);
+    assert.deepEqual(Object.keys(api.update).sort(), ['download', 'install', 'onState']);
   });
 
   test('values have the expected types and never expose ipcRenderer or a channel bridge', () => {
@@ -558,5 +559,46 @@ describe('preload.cjs', () => {
   test('onDeepLink rejects a non-function', () => {
     const { api } = loadPreload();
     assert.throws(() => api.onDeepLink('/p/1'), { name: 'TypeError' });
+  });
+
+  const idle = { status: 'idle', version: null, percent: null, message: null };
+  const ready = { status: 'ready', version: '0.5.0', percent: 100, message: null };
+
+  test('update.onState delivers the current state, then each change that is a valid state', async () => {
+    const { api, ipc } = loadPreload({ replies: { 'kiln:update:get': idle } });
+    const got = [];
+    api.update.onState((state) => got.push(state));
+    const [listener] = ipc.listeners['kiln:update:state'];
+    await new Promise((resolve) => setImmediate(resolve));
+    listener({}, ready);
+    listener({}, { status: 'exploded' });
+    listener({}, { ...idle, percent: 'high' });
+    listener({}, null);
+    assert.deepEqual(ipc.invokes.at(-1), ['kiln:update:get', []]);
+    assert.deepEqual(got, [idle, ready]);
+  });
+
+  test('update.onState returns an unsubscribe that stops delivery, even for a reply still on its way', async () => {
+    const { api, ipc } = loadPreload({ replies: { 'kiln:update:get': idle } });
+    const got = [];
+    const off = api.update.onState((state) => got.push(state));
+    const [listener] = ipc.listeners['kiln:update:state'];
+    off();
+    listener({}, ready);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(got, []);
+    assert.deepEqual(ipc.removed, [['kiln:update:state', listener]]);
+  });
+
+  test('update.onState rejects a non-function', () => {
+    const { api } = loadPreload();
+    assert.throws(() => api.update.onState(idle), { name: 'TypeError' });
+  });
+
+  test('update.download and update.install invoke only their channels and resolve to nothing', async () => {
+    const { api, ipc } = loadPreload();
+    assert.equal(await api.update.download(), undefined);
+    assert.equal(await api.update.install(), undefined);
+    assert.deepEqual(ipc.invokes, [['kiln:update:download', []], ['kiln:update:install', []]]);
   });
 });

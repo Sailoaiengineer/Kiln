@@ -94,6 +94,15 @@ test('desktop app signs up, creates a project and keeps the page sandboxed', { s
     assert.equal(bridge.requireType, 'undefined', 'require is not defined in the page');
     assert.equal(bridge.processType, 'undefined', 'process is not defined in the page');
 
+    // The update API reports a state. A development run is not packaged, so it never checks and stays idle.
+    const update = await page.evaluate(() => new Promise((resolve) => {
+      const off = window.kilnDesktop.update.onState((state) => {
+        off();
+        resolve(state);
+      });
+    }));
+    assert.equal(update.status, 'idle', 'the update state is idle in a development run');
+
     // window.open to an outside site must not create an Electron window.
     const countWindows = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length);
     const before = await countWindows();

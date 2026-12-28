@@ -35,3 +35,21 @@ test('the server resource also excludes data/, databases and screenshots', () =>
   assert.ok(excludes(server.filter, DB_FILE), 'server does not exclude *.db');
   assert.ok(excludes(server.filter, SCREENSHOTS), 'server does not exclude screenshots');
 });
+
+// Auto-update: installed apps find updates in a public releases repo, never with a token.
+test('publishing goes to the public kiln-releases repo, and the release scripts publish', () => {
+  assert.deepEqual(build.publish, { provider: 'github', owner: 'Sailoaiengineer', repo: 'kiln-releases' });
+  assert.ok(build.files.includes('updater.js'), 'updater.js is in the app');
+  const pkg = JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8'));
+  for (const os of ['mac', 'win', 'linux']) {
+    assert.match(pkg.scripts[`release:${os}`], /electron-builder .*--publish always/);
+  }
+  for (const script of Object.values(pkg.scripts).filter((s) => s.includes('electron-builder'))) {
+    assert.ok(!/GH_TOKEN|ghp_|github_pat_/.test(script), 'no token in a script');
+  }
+});
+
+test('the NSIS installer keeps the assisted flow that auto-update relies on', () => {
+  assert.equal(build.nsis.oneClick, false);
+  assert.equal(build.nsis.allowToChangeInstallationDirectory, true);
+});

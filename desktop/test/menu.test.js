@@ -54,3 +54,16 @@ test('accelerators are set and switch server and about call their actions', () =
     if (i.accelerator) assert.match(i.accelerator, /^[A-Za-z0-9+]+$/);
   }
 });
+
+test('Check for Updates is in the app menu on macOS and under Help elsewhere', () => {
+  let checks = 0;
+  const actions = { switchServer() {}, about() {}, checkForUpdates: () => checks++ };
+  const item = (tpl, label) => flat(tpl).find((i) => i.label === label);
+  const mac = buildMenuTemplate({ platform: 'darwin', isDev: false, actions });
+  assert.equal(find(mac, 'Help').submenu.some((i) => i.label === 'Check for Updates…'), false);
+  item(mac, 'Check for Updates…').click();
+  const win = buildMenuTemplate({ platform: 'win32', isDev: false, actions });
+  assert.equal(find(win, 'Help').submenu.at(-1).label, 'Check for Updates…');
+  item(win, 'Check for Updates…').click();
+  assert.equal(checks, 2);
+});
