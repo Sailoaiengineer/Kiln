@@ -5,6 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { Buffer } from 'node:buffer';
 import { Worker, isMainThread } from 'node:worker_threads';
+import { availableParallelism } from 'node:os';
 
 const WASM = new URL('./reelc.wasm', import.meta.url);
 let compiled = null; // WebAssembly.Module, read on first use
@@ -82,21 +83,23 @@ export function compileReel(files, entry) {
 }
 
 // The server compiles pages in a worker: the step limits stop endless pages, but one built to be slow can still take
-// seconds, and on the main thread that would freeze Kiln for everyone. One worker, one page at a time; a page over TIME_MS is refused.
+// seconds, and on the main thread that would freeze Kiln for everyone. A few workers, one page each; a page over TIME_MS is refused.
+// More than one, so one person's slow page does not hold up everyone else's.
 const TIME_MS = 2000;
 const MAX_WAITING = 50;
 const RECENT = 16; // unchanged pages: the last results, by project and entry (the least recently used goes first)
 const RECENT_TEXT = 8 << 20; // a page with more text than this is not kept
+const WORKERS = Math.max(1, Math.min(4, availableParallelism() - 1));
 // shortcut: one queue for all projects, upgrade: a queue per project if Reel pages have to wait
 const waiting = []; // { key, page, promise, resolve }
 const recent = new Map(); // key -> { page, result }
-let busy = null; // the job in the worker
-// Started when the module loads (the first page would otherwise wait ~25 ms for Node to start it). Not in a worker itself.
-let worker = isMainThread ? spawn() : null;
+let running = 0; // jobs in workers
+// One is started when the module loads (the first page would otherwise wait ~25 ms for Node to start it), the rest on demand.
+const idle = isMainThread ? [spawn()] : [];
 
 function spawn() {
   const w = new Worker(new URL('./worker.js', import.meta.url));
-  w.on('error', () => { if (worker === w) worker = null; }); // an idle worker that dies is replaced by the next page
+  w.on('error', () => { const i = idle.indexOf(w); if (i >= 0) idle.splice(i, 1); }); // an idle worker that dies is replaced on demand
   w.unref(); // an idle worker must not hold the process open
   return w;
 }
@@ -136,16 +139,18 @@ export function compileReelApart(projectId, files, entry) {
 }
 
 function next() {
-  if (busy || !waiting.length) return;
-  const job = busy = waiting.shift();
-  const w = worker ??= spawn();
+  while (running < WORKERS && waiting.length) start(waiting.shift(), idle.pop() ?? spawn());
+}
+
+function start(job, w) {
+  running++;
   // a trap is not kept: its result depends on what the instance compiled before
   const finish = (result, broken, keep) => {
     clearTimeout(timer);
     w.off('message', onMessage);
     w.off('error', onError);
-    if (broken) { worker = null; w.terminate(); }
-    busy = null;
+    if (broken) w.terminate(); else idle.push(w);
+    running--;
     if (keep) remember(job.key, job.page, result);
     job.resolve(result);
     next();

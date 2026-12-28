@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compileReel, compileReelApart } from './index.js';
+import { availableParallelism } from 'node:os';
 
 // Fixtures are compile.js's own output (tools/fixtures.mjs in reelc/), so this runs without the Reel repo.
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'fixtures');
@@ -108,6 +109,17 @@ test('hostile: a trap (out of wasm memory) is an error, and the next compile wor
   assert.ok(r.error, 'a 14 MB page is refused');
   assert.match(r.error.message, /too large|too deeply|failed/);
   assert.equal(compileReel(page('<p>ok</p>'), 'index.reel').error, null);
+});
+
+test('a slow page does not hold up the next person\'s page: pages compile in several workers', { skip: availableParallelism() < 2 && 'one CPU: one worker' }, async () => {
+  const list = JSON.stringify(Array.from({ length: 40 }, (_, i) => i));
+  const slow = page(`<let name="l" value='{${list}}' />${'<each in="l" as="a">'.repeat(5)}<if test="false">x</if>${'</each>'.repeat(5)}`);
+  let slowDone = false;
+  const pending = compileReelApart('slow', slow, 'index.reel').then((r) => { slowDone = true; return r; });
+  const quick = await compileReelApart('quick', page('<p>quick</p>'), 'index.reel');
+  assert.match(quick.html, /<p>quick<\/p>/);
+  assert.equal(slowDone, false, 'the quick page did not wait for the slow one');
+  assert.ok((await pending).error);
 });
 
 test('a page built to be slow is cut off without blocking the server, and the next page still compiles', async () => {
