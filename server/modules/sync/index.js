@@ -14,6 +14,7 @@ import { createLimiter } from '../../lib/ratelimit.js';
 const NAME_RE = /^(project|scene):[A-Za-z0-9_-]{1,64}$/;
 // One paste, or everything typed offline, is one Yjs update, and a refused one stops the client's sync for good.
 const MAX_MSG = 16 * 1024 * 1024;
+const ROLE_TTL_MS = 5000; // a socket's cached role is re-read this often; projects calls roleChanged() at once on a change
 const RATE = { windowMs: 1000, max: 100 }; // Yjs and awareness frames per socket per second (awareness bursts are normal)
 const AWARENESS_FLUSH_MS = 50; // awareness changes in one window go to each client as one frame
 const MAX_DOC_TEXT = 50 * 1024 * 1024; // stored state bytes per doc (encodeStateAsUpdate), enforced in applyEdit
@@ -155,6 +156,7 @@ export default {
     const docHooks = { load: new Set(), unload: new Set() }; // fn(name, doc), before a doc is destroyed (history flushes here)
     const runHooks = (set, name, doc) => { for (const fn of set) { try { fn(name, doc); } catch (e) { ctx.log('error', e); } } };
     const conns = new Set();
+    const byUser = new Map(); // user id -> Set<conn>, so per-user lookups do not scan every socket
     const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MSG });
     const heartbeat = createHeartbeat({ pingMs: lim.pingMs });
     const rate = createLimiter(lim.rate); // keyed by connection id
@@ -164,10 +166,24 @@ export default {
     const roleOf = (projectId, userId) => roleStmt.get(projectId, userId)?.role ?? null;
 
     // The first full copy of a big project can exceed maxBuffered by itself, so it does not count while it is on its way.
+    // Frames for one socket within one turn of the event loop go out in one write: at a few thousand people online the
+    // system call per frame, not the Yjs work, was most of the server's time. Nothing waits longer than the current turn.
+    const corked = new Set();
+    let uncorkQueued = false;
+    const uncorkAll = () => { uncorkQueued = false; for (const s of corked) s.uncork(); corked.clear(); };
     const send = (conn, bytes) => {
       if (conn.initial && conn.ws.bufferedAmount <= lim.maxBuffered) conn.initial = 0;
+      const sock = conn.ws._socket; // ws has no public cork; its socket is a plain net.Socket
+      if (sock && !corked.has(sock)) {
+        sock.cork(); corked.add(sock);
+        if (!uncorkQueued) { uncorkQueued = true; setImmediate(uncorkAll); }
+      }
       return sendBounded(conn.ws, bytes, lim.maxBuffered + conn.initial);
     };
+    // One timer for every room's awareness, so each socket gets its presence changes in the same turn (and write) as the rest.
+    const awareDue = new Set();
+    let awareTick = null;
+    const flushDueAwareness = () => { awareTick = null; const due = [...awareDue]; awareDue.clear(); for (const room of due) flushAwareness(room); };
     const projectStmt = db.prepare('SELECT 1 FROM projects WHERE id = ?');
     const projectGone = (name) => !projectStmt.get(name.slice(name.indexOf(':') + 1));
 
@@ -197,7 +213,7 @@ export default {
 
     // Echoing a client its own state is harmless: y-protocols ignores a state whose clock it already has.
     function flushAwareness(room) {
-      room.awareTimer = null;
+      if (rooms.get(room.name) !== room) return; // unloaded or dropped since it was due
       const ids = [...room.awarePending]; room.awarePending.clear();
       if (!ids.length || !room.conns.size) return;
       const msg = awarenessFrame(room.awareness, ids);
@@ -207,7 +223,7 @@ export default {
     function unload(room) {
       if (!persist(room)) { room.unloadTimer = setTimeout(() => scheduleUnload(room), RETRY_MS); return; }
       runHooks(docHooks.unload, room.name, room.doc);
-      rooms.delete(room.name); clearTimeout(room.awareTimer); room.awareness.destroy(); room.doc.destroy();
+      rooms.delete(room.name); awareDue.delete(room); room.awareness.destroy(); room.doc.destroy();
     }
 
     function scheduleUnload(room) {
@@ -231,7 +247,7 @@ export default {
           const awareness = new awarenessProtocol.Awareness(doc);
           awareness.setLocalState(null); // the server holds no presence of its own
           // bytes bounds the stored state from above; exact says it equals the state's size (see applyEdit).
-          const room = { name, doc, bytes: Y.encodeStateAsUpdate(doc).byteLength, exact: true, applying: false, pendingItems: pendingItemCount(doc), awareness, conns: new Set(), dirtySince: null, saveTimer: null, unloadTimer: null, holdUntil: 0, awarePending: new Set(), awareTimer: null };
+          const room = { name, doc, bytes: Y.encodeStateAsUpdate(doc).byteLength, exact: true, applying: false, pendingItems: pendingItemCount(doc), awareness, conns: new Set(), dirtySince: null, saveTimer: null, unloadTimer: null, holdUntil: 0, awarePending: new Set() };
           // Relay awareness changes; a connection that changed a client's state owns it until it closes.
           awareness.on('update', ({ added, updated, removed }, origin) => {
             if (origin?.controlled) {
@@ -239,7 +255,8 @@ export default {
               for (const id of removed) origin.controlled.delete(id);
             }
             for (const id of [...added, ...updated, ...removed]) room.awarePending.add(id);
-            room.awareTimer ??= setTimeout(() => flushAwareness(room), AWARENESS_FLUSH_MS);
+            awareDue.add(room);
+            awareTick ??= setTimeout(flushDueAwareness, AWARENESS_FLUSH_MS);
           });
           doc.on('update', (update, origin) => {
             // Client updates are charged in applyEdit (it also sees pending structs, which emit no update event).
@@ -307,8 +324,14 @@ export default {
     }
 
     // Sync step 1 is answered for everyone; viewers' step 2 and updates are dropped, never applied or relayed.
+    // The role is cached on the socket: reading it from SQLite on every frame was the biggest per-frame cost at scale.
+    const roleFor = (conn) => {
+      if (Date.now() - conn.roleAt > ROLE_TTL_MS) { conn.role = roleOf(conn.projectId, conn.user.id); conn.roleAt = Date.now(); }
+      return conn.role;
+    };
+
     function receive(room, conn, data) {
-      const role = roleOf(conn.projectId, conn.user.id);
+      const role = roleFor(conn);
       if (!role) return conn.ws.close(4403, 'Not a project member');
       const dec = decoding.createDecoder(data);
       try {
@@ -335,20 +358,32 @@ export default {
       try { name = decodeURIComponent(url.pathname.slice('/yjs/'.length)); } catch { /* keep '' */ }
       if (!NAME_RE.test(name)) return ws.close(4400, 'Bad document name');
       const projectId = name.slice(name.indexOf(':') + 1);
-      if (!roleOf(projectId, user.id)) return ws.close(4403, 'Not a project member');
-      if ([...conns].filter(c => c.user.id === user.id).length >= 20) return ws.close(4408, 'Too many live connections');
-      const conn = { ws, user, projectId, room: null, closed: false, controlled: new Set(), id: ++seq, initial: 0 };
-      conns.add(conn);
+      const role = roleOf(projectId, user.id);
+      if (!role) return ws.close(4403, 'Not a project member');
+      const mine = byUser.get(user.id) ?? new Set();
+      if (mine.size >= 20) return ws.close(4408, 'Too many live connections');
+      const conn = { ws, user, projectId, room: null, closed: false, controlled: new Set(), id: ++seq, initial: 0, role, roleAt: Date.now() };
+      conns.add(conn); mine.add(conn); byUser.set(user.id, mine);
       heartbeat.track(ws);
       const fail = (e) => { ctx.log('error', e); ws.close(1011, 'Internal error'); };
-      // Messages are handled strictly in order, after the room has loaded.
-      let chain = loadRoom(name).then((room) => { if (!conn.closed) join(room, conn); }).catch(fail);
-      const queue = (fn) => { chain = chain.then(() => conn.room && fn(conn.room)).catch(fail); };
+      // Messages are handled strictly in order, after the room has loaded. Once it has and nothing is waiting, a message is
+      // handled at once instead of through a promise per frame.
+      let ready = false; let waiting = 0;
+      let chain = loadRoom(name).then((room) => { if (!conn.closed) join(room, conn); ready = true; }).catch(fail);
+      const queue = (fn) => {
+        if (ready && !waiting) { try { if (conn.room) fn(conn.room); } catch (e) { fail(e); } return; }
+        waiting++;
+        chain = chain.then(() => conn.room && fn(conn.room)).catch(fail).finally(() => { waiting--; });
+      };
       ws.on('message', (data, isBinary) => {
         if (!rate.take(conn.id)) return ws.close(1008, 'Rate limit exceeded');
         if (isBinary) queue((room) => receive(room, conn, data));
       });
-      ws.on('close', () => { conn.closed = true; conns.delete(conn); rate.reset(conn.id); queue(() => leave(conn)); });
+      ws.on('close', () => {
+        conn.closed = true; conns.delete(conn); rate.reset(conn.id);
+        mine.delete(conn); if (!mine.size && byUser.get(user.id) === mine) byUser.delete(user.id);
+        queue(() => leave(conn));
+      });
     }
 
     wss.on('error', (e) => ctx.log('warn', 'yjs server', e.message));
@@ -395,7 +430,11 @@ export default {
       onDocLoad(fn) { docHooks.load.add(fn); },
       onDocUnload(fn) { docHooks.unload.add(fn); },
       disconnectUser(projectId, userId) {
-        for (const c of [...conns]) if (c.projectId === projectId && c.user.id === userId) c.ws.close(4403, 'Removed from project');
+        for (const c of [...(byUser.get(userId) ?? [])]) if (c.projectId === projectId) c.ws.close(4403, 'Removed from project');
+      },
+      // A member's role changed: their open sockets read it again before their next frame.
+      roleChanged(projectId, userId) {
+        for (const c of byUser.get(userId) ?? []) if (c.projectId === projectId) c.roleAt = -Infinity;
       },
     };
 
@@ -406,7 +445,8 @@ export default {
         if (room) {
           rooms.delete(name);
           for (const c of room.conns) c.room = null;
-          for (const t of [room.saveTimer, room.unloadTimer, room.awareTimer]) clearTimeout(t);
+          for (const t of [room.saveTimer, room.unloadTimer]) clearTimeout(t);
+          awareDue.delete(room);
           room.awareness.destroy(); room.doc.destroy();
         }
         db.prepare('DELETE FROM yjs_docs WHERE name = ?').run(name);
@@ -414,11 +454,11 @@ export default {
     };
 
     closers.set(ctx, () => {
-      heartbeat.close(); rate.close();
+      heartbeat.close(); rate.close(); clearTimeout(awareTick); awareDue.clear();
       for (const c of conns) { c.room = null; c.ws.terminate(); }
-      conns.clear();
+      conns.clear(); byUser.clear();
       for (const room of rooms.values()) {
-        persist(room); clearTimeout(room.unloadTimer); clearTimeout(room.awareTimer);
+        persist(room); clearTimeout(room.unloadTimer);
         runHooks(docHooks.unload, room.name, room.doc);
         room.awareness.destroy(); room.doc.destroy();
       }

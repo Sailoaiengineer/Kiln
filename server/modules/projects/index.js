@@ -151,7 +151,11 @@ export default {
       db.prepare('INSERT INTO notifications (id, user_id, type, icon, text, at) VALUES (?,?,?,?,?,?)').run(id, userId, type, icon, text, at);
       hub.toUser(userId, { t: 'notification', ...notifView({ id, type, icon, text, at }) });
     };
-    const pushMember = (projectId, userId, role) => hub.publish('project:' + projectId, { t: 'project.member', projectId, userId, role });
+    // Every role change and removal goes through here, so live document sockets also pick up the new role at once.
+    const pushMember = (projectId, userId, role) => {
+      ctx.services.sync?.roleChanged?.(projectId, userId);
+      hub.publish('project:' + projectId, { t: 'project.member', projectId, userId, role });
+    };
     // Every path that adds a member goes through here so the cap holds. Call it inside tx(): a refusal then rolls back the caller's work too.
     const addMember = (projectId, userId, role, at = Date.now()) => {
       if (isPersonal(projectId)) throw new HttpError(403, PERSONAL_SHARE);
