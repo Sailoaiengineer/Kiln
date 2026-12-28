@@ -164,8 +164,8 @@ test('invites: admin-only roles, token stored hashed, accept rules, maxUses, exp
     assert.equal(created.status, 200);
     const { token, url, maxUses, role } = created.data;
     assert.equal(role, 'Editor');
-    assert.equal(maxUses, 10);
-    assert.equal(url, `${t.ctx.config.publicUrl}/#invite=${token}`);
+    assert.equal(maxUses, null, 'no use limit by default');
+    assert.equal(url,`${t.ctx.config.publicUrl}/#invite=${token}`);
     assert.deepEqual(db.prepare('SELECT token_hash FROM invites').all().map((r) => r.token_hash), [sha256(token)]);
     assert.ok(!JSON.stringify(db.prepare('SELECT * FROM invites').all()).includes(token), 'raw token is not stored');
     const list = (await f.call('Admin', 'GET', f.url('/invites'))).data;
@@ -634,5 +634,101 @@ test('the personal workspace can be renamed by its Owner', async () => {
     assert.equal(renamed.data.name, 'Notes');
     assert.equal(renamed.data.personal, true);
     assert.equal((await t.api('POST', '/api/projects/personal', undefined, solo.token)).data.id, pid, 'a rename does not create a second workspace');
+  } finally { await t.close(); }
+});
+
+test('a link without explicit limits has no use cap and no expiry: it works past 10 uses and after 400 days', async (nt) => {
+  const t = await boot();
+  try {
+    const f = fixture(t);
+    const link = (await f.call('Admin', 'POST', f.url('/invites'), { role: 'Viewer' })).data;
+    assert.deepEqual([link.maxUses, link.expiresAt], [null, null]);
+    for (let i = 0; i < 12; i++) assert.equal((await t.api('POST', `/api/invites/${link.token}/accept`, {}, makeUser(t.ctx.db, `Joiner ${i}`).token)).status, 200, `join ${i + 1}`);
+    const row = (await f.call('Admin', 'GET', f.url('/invites'))).data[0];
+    assert.deepEqual([row.status, row.uses, row.maxUses, row.expiresAt], ['active', 12, null, null]);
+
+    nt.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    nt.mock.timers.tick(400 * DAY);
+    assert.equal((await t.api('GET', `/api/invites/${link.token}`)).status, 200, 'still open 400 days on');
+    assert.equal((await t.api('POST', `/api/invites/${link.token}/accept`, {}, makeUser(t.ctx.db, 'Late').token)).status, 200);
+  } finally { await t.close(); }
+});
+
+test('explicit maxUses and days still limit a link', async (nt) => {
+  const t = await boot();
+  try {
+    const f = fixture(t);
+    const capped = (await f.call('Admin', 'POST', f.url('/invites'), { role: 'Viewer', maxUses: 2 })).data;
+    assert.deepEqual([capped.maxUses, capped.expiresAt], [2, null]);
+    const join = (name) => t.api('POST', `/api/invites/${capped.token}/accept`, {}, makeUser(t.ctx.db, name).token);
+    assert.equal((await join('One')).status, 200);
+    assert.equal((await join('Two')).status, 200);
+    assert.equal((await join('Three')).status, 410, 'the third use is refused');
+
+    nt.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const timed = (await f.call('Admin', 'POST', f.url('/invites'), { role: 'Viewer', days: 1 })).data;
+    assert.deepEqual([timed.maxUses, timed.expiresAt], [null, Date.now() + DAY]);
+    nt.mock.timers.tick(DAY + 1000);
+    assert.equal((await t.api('GET', `/api/invites/${timed.token}`)).status, 410, 'a one-day link expires');
+    assert.equal((await t.api('POST', `/api/invites/${timed.token}/accept`, {}, makeUser(t.ctx.db, 'Late').token)).status, 410);
+  } finally { await t.close(); }
+});
+
+test('removing a member turns off every open invite link of the project, and no other project\'s', async () => {
+  const t = await boot();
+  try {
+    const f = fixture(t);
+    const other = makeProject(t.ctx.db, f.id('Owner'), 'other');
+    const mine = (await f.call('Admin', 'POST', f.url('/invites'), { role: 'Viewer' })).data.token;
+    const kept = (await t.api('POST', `/api/projects/${other}/invites`, { role: 'Viewer' }, f.tok('Owner'))).data.token;
+    assert.deepEqual((await f.call('Owner', 'DELETE', f.url(`/members/${f.id('Viewer')}`))).data, { ok: true, revoked: 1 });
+    assert.equal(f.roleOf(f.id('Viewer')), null);
+
+    const dead = await t.api('GET', `/api/invites/${mine}`);
+    assert.equal(dead.status, 410);
+    assert.match(dead.data.error, /revoked/);
+    assert.equal((await t.api('POST', `/api/invites/${mine}/accept`, {}, makeUser(t.ctx.db, 'Late').token)).status, 410);
+    assert.equal((await t.api('GET', `/api/invites/${kept}`)).status, 200, 'another project keeps its links');
+    assert.equal((await f.call('Owner', 'DELETE', f.url(`/members/${f.id('Editor')}`))).data.revoked, 0, 'no active link is left to turn off');
+  } finally { await t.close(); }
+});
+
+test('a member who leaves turns off the links too, so the leaver cannot rejoin with an old one', async () => {
+  const t = await boot();
+  try {
+    const f = fixture(t);
+    const link = (await f.call('Admin', 'POST', f.url('/invites'), { role: 'Viewer' })).data.token;
+    assert.deepEqual((await f.call('Editor', 'DELETE', f.url(`/members/${f.id('Editor')}`))).data, { ok: true, revoked: 1 });
+    assert.equal((await t.api('POST', `/api/invites/${link}/accept`, {}, f.tok('Editor'))).status, 410, 'the leaver cannot use it');
+    assert.equal(f.roleOf(f.id('Editor')), null, 'the leaver is not added back');
+    assert.equal((await t.api('POST', `/api/invites/${link}/accept`, {}, f.tok('Outsider'))).status, 410);
+  } finally { await t.close(); }
+});
+
+test('demoting a member does not turn off invite links', async () => {
+  const t = await boot();
+  try {
+    const f = fixture(t);
+    const link = (await f.call('Admin', 'POST', f.url('/invites'), { role: 'Viewer' })).data.token;
+    assert.equal((await f.call('Owner', 'PATCH', f.url(`/members/${f.id('Editor')}`), { role: 'Viewer' })).status, 200);
+    assert.equal((await t.api('GET', `/api/invites/${link}`)).status, 200);
+    assert.equal((await t.api('POST', `/api/invites/${link}/accept`, {}, makeUser(t.ctx.db, 'Newcomer').token)).status, 200);
+  } finally { await t.close(); }
+});
+
+test('an accept racing a removal either joins before the link dies or is refused after it, never both', async () => {
+  const t = await boot();
+  try {
+    const f = fixture(t);
+    const link = (await f.call('Admin', 'POST', f.url('/invites'), { role: 'Viewer' })).data.token;
+    const racer = makeUser(t.ctx.db, 'Racer');
+    const [accepted, removed] = await Promise.all([
+      t.api('POST', `/api/invites/${link}/accept`, {}, racer.token),
+      f.call('Owner', 'DELETE', f.url(`/members/${f.id('Viewer')}`)),
+    ]);
+    assert.deepEqual(removed.data, { ok: true, revoked: 1 }, 'the link is still active when the removal runs, in either order');
+    assert.equal((await t.api('GET', `/api/invites/${link}`)).status, 410);
+    if (accepted.status === 200) assert.equal(f.roleOf(racer.user.id), 'Viewer');
+    else { assert.equal(accepted.status, 410); assert.equal(f.roleOf(racer.user.id), null); }
   } finally { await t.close(); }
 });

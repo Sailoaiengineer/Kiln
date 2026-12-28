@@ -51,6 +51,11 @@ const starterFiles = (name, description) => ({
 // Display helpers matching src/data.js: activity time '12:42 PM', notification time '5m'.
 const clock = (at) => { const d = new Date(at), h = d.getHours(); return `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
 const ago = (at) => { const m = Math.floor((Date.now() - at) / 60000); return m < 60 ? `${Math.max(m, 1)}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
+// A link with no limit stores these sentinels (the columns are NOT NULL) and the API shows null for them.
+const NO_LIMIT = 2147483647; // max_uses; far above the 50 an explicit maxUses can ask for
+const NO_EXPIRY = 8640000000000000; // expires_at: the largest time a Date holds
+const limitOut = (n) => (n === NO_LIMIT ? null : n);
+const expiryOut = (t) => (t === NO_EXPIRY ? null : t);
 const inviteStatus = (i, now = Date.now()) => (i.revokedAt ? 'revoked' : i.uses >= i.maxUses ? 'used up' : i.expiresAt <= now ? 'expired' : 'active');
 const INVITE_CEILING = { Owner: 'Admin', Admin: 'Editor' }; // highest role each inviter can grant
 const PERSONAL_SHARE = 'Your personal workspace is just for you. Create a project to work with others.';
@@ -264,7 +269,12 @@ export default {
       if (target === 'Owner') throw new HttpError(403, self ? 'Transfer ownership before leaving' : 'The Owner cannot be removed');
       if (!self && target === 'Admin' && caller !== 'Owner') throw new HttpError(403, 'Only the Owner removes Admin');
       const project = row(params.id);
-      db.prepare('DELETE FROM members WHERE project_id = ? AND user_id = ?').run(params.id, params.userId);
+      // Open links are the project's, not the member's: any removal turns them all off, in the same transaction as the delete.
+      const revoked = tx(db, () => {
+        db.prepare('DELETE FROM members WHERE project_id = ? AND user_id = ?').run(params.id, params.userId);
+        const at = Date.now();
+        return db.prepare('UPDATE invites SET revoked_at = ? WHERE project_id = ? AND revoked_at IS NULL AND expires_at > ? AND uses < max_uses').run(at, params.id, at).changes;
+      });
       if (self) logActivity(params.id, user.id, 'Left the project');
       else {
         logActivity(params.id, user.id, 'Removed a member', userName(params.userId));
@@ -275,7 +285,7 @@ export default {
       ctx.services.sync?.disconnectUser?.(params.id, params.userId);
       ctx.services.chatRealtime?.revoke?.(params.userId, params.id);
       fire(hooks.memberRemoved, params.id, params.userId);
-      return { ok: true };
+      return { ok: true, revoked }; // revoked: how many open links this removal turned off
     });
 
     r.post('/api/projects/:id/transfer', ({ params, body, user }) => {
@@ -304,14 +314,14 @@ export default {
       const role = body.role === undefined ? 'Editor' : grantableOf(body.role);
       if (role === 'Admin' && caller !== 'Owner') throw new HttpError(403, 'Only the Owner invites Admin');
       const email = body.email === undefined ? '' : emailOf(body.email);
-      const maxUses = body.maxUses === undefined ? 10 : intOf(body.maxUses, 'maxUses', 1, 50);
-      const days = body.days === undefined ? 7 : intOf(body.days, 'days', 1, 30);
+      const maxUses = body.maxUses === undefined ? NO_LIMIT : intOf(body.maxUses, 'maxUses', 1, 50);
+      const days = body.days === undefined ? null : intOf(body.days, 'days', 1, 30);
       const token = randomBytes(24).toString('base64url');
-      const at = Date.now(), expiresAt = at + days * DAY, id = newId('i_');
+      const at = Date.now(), expiresAt = days === null ? NO_EXPIRY : at + days * DAY, id = newId('i_');
       db.prepare(`INSERT INTO invites (id, project_id, token_hash, role, email, max_uses, created_by, created_at, expires_at)
         VALUES (?,?,?,?,?,?,?,?,?)`).run(id, params.id, sha256(token), role, email, maxUses, user.id, at, expiresAt);
       logActivity(params.id, user.id, 'Created an invite link', `${role}${email ? ' for ' + email : ''}`);
-      return { id, role, email, maxUses, uses: 0, expiresAt, token, url: `${config.publicUrl}/#invite=${token}` };
+      return { id, role, email, maxUses: limitOut(maxUses), uses: 0, expiresAt: expiryOut(expiresAt), token, url: `${config.publicUrl}/#invite=${token}` };
     }, { limit: { windowMs: HOUR, max: 30, key: 'user' } });
 
     r.get('/api/projects/:id/invites', ({ params, user }) => {
@@ -323,7 +333,7 @@ export default {
         .flatMap(({ revokedAt, creator, ...i }) => {
           const role = inviteRole({ projectId: params.id, createdBy: creator, role: i.role });
           if (!role) return [];
-          return [{ ...i, role, status: inviteStatus({ revokedAt, uses: i.uses, maxUses: i.maxUses, expiresAt: i.expiresAt }, now) }]; });
+          return [{ ...i, role, status: inviteStatus({ revokedAt, uses: i.uses, maxUses: i.maxUses, expiresAt: i.expiresAt }, now), maxUses: limitOut(i.maxUses), expiresAt: expiryOut(i.expiresAt) }]; });
     });
 
     r.delete('/api/projects/:id/invites/:inviteId', ({ params, user }) => {
