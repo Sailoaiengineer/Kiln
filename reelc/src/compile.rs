@@ -295,12 +295,12 @@ impl<'e> Compiler<'e> {
     }
 
     pub fn fail<T>(&self, tag: &str, msg: &str, el: Option<(usize, usize)>, fix: Option<&str>) -> CR<T> {
-        let line = el.and_then(|(d, n)| self.line_of(self.docs[d].nodes[n].start));
+        let line = el.and_then(|(d, n)| self.line_of(self.docs[d].start(n)));
         Err(fail_diag(tag, msg, line, fix))
     }
 
     pub fn warn(&mut self, tag: &str, msg: &str, el: Option<(usize, usize)>, fix: Option<&str>) {
-        let line = el.and_then(|(d, n)| self.line_of(self.docs[d].nodes[n].start));
+        let line = el.and_then(|(d, n)| self.line_of(self.docs[d].start(n)));
         let hint = fix.map(|f| format!(" — fix: {}", f)).unwrap_or_default();
         self.warnings.push(Diag { message: format!("<{}>: {}{}", tag, msg, hint), line, tag: Some(tag.to_string()), fix: fix.map(|s| s.to_string()) });
     }
@@ -388,7 +388,7 @@ impl<'e> Compiler<'e> {
 
     /// The children of a node as node indexes.
     pub fn kids_of(&self, el: (usize, usize)) -> Vec<usize> {
-        self.docs[el.0].nodes[el.1].kids.clone()
+        self.docs[el.0].kids(el.1).to_vec()
     }
 
     /// kids(el, scope): renders children in order; let/data/if/else act on the siblings after them.
@@ -401,9 +401,9 @@ impl<'e> Compiler<'e> {
             let local: &Scope = owned.as_ref().unwrap_or(scope);
             let node_is_el = self.docs[doc].is_elem(n);
             if !node_is_el {
-                let raw = &self.docs[doc].nodes[n].raw;
+                let raw = self.docs[doc].raw(n);
                 if raw.contains('{') {
-                    let raw = raw.clone();
+                    let raw = raw.to_string();
                     out.push_str(&self.text_in(&raw, local)?);
                 } else {
                     out.push_str(raw);
@@ -441,7 +441,7 @@ impl<'e> Compiler<'e> {
                 let cond = self.ev(&test, local)?.truthy();
                 last_if = Some(cond);
                 if cond {
-                    let kids = self.docs[doc].nodes[n].kids.clone();
+                    let kids = self.docs[doc].kids(n).to_vec();
                     out.push_str(&self.kids(doc, &kids, local)?);
                 }
                 continue;
@@ -450,7 +450,7 @@ impl<'e> Compiler<'e> {
                     return self.fail("else", "must come right after an <if>", Some((doc, n)), None);
                 }
                 if last_if == Some(false) {
-                    let kids = self.docs[doc].nodes[n].kids.clone();
+                    let kids = self.docs[doc].kids(n).to_vec();
                     out.push_str(&self.kids(doc, &kids, local)?);
                 }
             } else {
@@ -479,7 +479,7 @@ impl<'e> Compiler<'e> {
     /// node(n, scope): one child that is not let/data/if/else
     pub fn node(&mut self, doc: usize, n: usize, scope: &Scope) -> CR<String> {
         if !self.docs[doc].is_elem(n) {
-            let raw = self.docs[doc].nodes[n].raw.clone();
+            let raw = self.docs[doc].raw(n).to_string();
             return self.text_in(&raw, scope);
         }
         self.tick()?;
@@ -735,7 +735,7 @@ impl<'e> Compiler<'e> {
 
     fn compile_inner(&mut self, src: &str) -> CR<String> {
         let doc = self.parse_doc(src)?;
-        let reel = self.docs[doc].nodes[ROOT].kids.iter().copied().find(|&n| self.docs[doc].is_named(n, "reel"));
+        let reel = self.docs[doc].kids(ROOT).iter().copied().find(|&n| self.docs[doc].is_named(n, "reel"));
         let Some(reel) = reel else {
             return Err(fail_diag("reel", "the file needs one <reel> root tag", None, Some("wrap the page in <reel title=\"...\">...</reel>")));
         };

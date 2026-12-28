@@ -326,7 +326,7 @@ impl<'e> Compiler<'e> {
 
     /// findSnap: the first <snap> at any depth (document order)
     fn find_snap(&self, doc: usize, n: usize) -> Option<usize> {
-        for &k in &self.docs[doc].nodes[n].kids {
+        for &k in self.docs[doc].kids(n) {
             if !self.docs[doc].is_elem(k) {
                 continue;
             }
@@ -501,7 +501,7 @@ impl<'e> Compiler<'e> {
         if !attr_get(&a, "src").truthy() {
             return self.fail("model", "needs src", Some(el), Some("add src=\"/model.glb\""));
         }
-        let cam = self.docs[el.0].nodes[el.1].kids.iter().copied().find(|&k| self.docs[el.0].is_named(k, "camera"));
+        let cam = self.docs[el.0].kids(el.1).iter().copied().find(|&k| self.docs[el.0].is_named(k, "camera"));
         let mut ca: Attrs = vec![];
         if let Some(c) = cam {
             ca = self.a((el.0, c), scope)?;
@@ -540,7 +540,7 @@ impl<'e> Compiler<'e> {
     }
 
     fn element_children_named(&self, el: El, name: &str) -> Vec<usize> {
-        self.docs[el.0].nodes[el.1].kids.iter().copied().filter(|&k| self.docs[el.0].is_named(k, name)).collect()
+        self.docs[el.0].kids(el.1).iter().copied().filter(|&k| self.docs[el.0].is_named(k, name)).collect()
     }
 
     fn t_bars(&mut self, el: El, scope: &Scope) -> CR<String> {
@@ -549,7 +549,7 @@ impl<'e> Compiler<'e> {
             return self.fail("bars", "needs max (the value of a full-height bar)", Some(el), Some("add max=\"320\""));
         }
         let bars: Vec<usize> = self.element_children_named(el, "bar");
-        let rest_kids: Vec<usize> = self.docs[el.0].nodes[el.1].kids.iter().copied().filter(|&k| !self.docs[el.0].is_named(k, "bar")).collect();
+        let rest_kids: Vec<usize> = self.docs[el.0].kids(el.1).iter().copied().filter(|&k| !self.docs[el.0].is_named(k, "bar")).collect();
         let unit = match attr_get(&a, "unit") {
             u if u.truthy() => format!(" {}", vstr(&u)?),
             _ => String::new(),
@@ -675,7 +675,7 @@ impl<'e> Compiler<'e> {
         if !defined(&a, "brand") && logo.is_none() {
             return Ok(self.element(el.0, el.1, scope)?);
         }
-        let kids = self.docs[el.0].nodes[el.1].kids.clone();
+        let kids = self.docs[el.0].kids(el.1).to_vec();
         let mut links = String::new();
         for k in kids {
             if !self.docs[el.0].is_elem(k) || Some(k) == logo {
@@ -826,7 +826,7 @@ impl<'e> Compiler<'e> {
         if pts.len() < 2 {
             return self.fail("line", "needs at least two <point value> children", None, None);
         }
-        let rest_kids: Vec<usize> = self.docs[el.0].nodes[el.1].kids.iter().copied().filter(|&k| !self.docs[el.0].is_named(k, "point")).collect();
+        let rest_kids: Vec<usize> = self.docs[el.0].kids(el.1).iter().copied().filter(|&k| !self.docs[el.0].is_named(k, "point")).collect();
         let unit = if attr_get(&a, "unit").truthy() { format!(" {}", vstr(&attr_get(&a, "unit"))?) } else { String::new() };
         let mut vals = vec![];
         for &p in &pts {
@@ -891,7 +891,7 @@ impl<'e> Compiler<'e> {
         if sides.len() != 2 {
             return self.fail("compare", "needs exactly two <side value> children", None, None);
         }
-        let rest_kids: Vec<usize> = self.docs[el.0].nodes[el.1].kids.iter().copied().filter(|&k| !self.docs[el.0].is_named(k, "side")).collect();
+        let rest_kids: Vec<usize> = self.docs[el.0].kids(el.1).iter().copied().filter(|&k| !self.docs[el.0].is_named(k, "side")).collect();
         let unit = if attr_get(&a, "unit").truthy() { format!(" {}", vstr(&attr_get(&a, "unit"))?) } else { String::new() };
         let mut vals = vec![];
         for &s in &sides {

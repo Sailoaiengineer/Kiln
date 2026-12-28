@@ -230,6 +230,20 @@ impl Doc {
         &self.nodes[idx].tag
     }
 
+    /// raw text of a text node
+    pub fn raw(&self, idx: usize) -> &str {
+        &self.nodes[idx].raw
+    }
+
+    pub fn kids(&self, idx: usize) -> &[usize] {
+        &self.nodes[idx].kids
+    }
+
+    /// char index of the tag in the source (-1 when unknown)
+    pub fn start(&self, idx: usize) -> i64 {
+        self.nodes[idx].start
+    }
+
     pub fn is_elem(&self, idx: usize) -> bool {
         self.nodes[idx].element
     }
