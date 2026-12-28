@@ -10,6 +10,7 @@ pub mod html;
 pub mod json;
 pub mod pool;
 pub mod regex;
+pub mod stack;
 pub mod tags;
 pub mod value;
 #[cfg(target_arch = "wasm32")]

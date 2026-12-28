@@ -36,32 +36,13 @@ impl std::hash::Hasher for NameHasher {
     }
 }
 
-/// A hasher for addresses (the expression cache keys): a multiplicative mix, not for text
-#[derive(Default)]
-pub struct AddrHasher(u64);
-
-impl std::hash::Hasher for AddrHasher {
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0.rotate_left(8) ^ b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        }
-    }
-    fn write_usize(&mut self, n: usize) {
-        self.0 = (self.0 ^ n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(32);
-    }
-    fn finish(&self) -> u64 {
-        let h = self.0;
-        (h ^ (h >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9) ^ (h >> 32)
-    }
-}
-
 /// A map keyed by fixed names (tag names), with the NameHasher
 pub type NameMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<NameHasher>>;
 
 /// t.toLowerCase() is in `list` (ASCII names: no allocation for ASCII tag names)
 pub fn lower_in(t: &str, list: &[&str]) -> bool {
     if t.is_ascii() {
-        list.iter().any(|x| x.eq_ignore_ascii_case(t))
+        list.iter().any(|x| x.len() == t.len() && x.eq_ignore_ascii_case(t))
     } else {
         let l = t.to_lowercase();
         list.contains(&l.as_str())
@@ -138,8 +119,6 @@ pub struct Compiler<'e> {
     pub depth: usize,
     /// parsed expressions by their text (each distinct text is parsed once); the flag says the text names __scene or __node
     pub expr_cache: std::collections::HashMap<Rc<str>, Rc<Parsed>>,
-    /// the same expressions by the address of their text (the text is compared on a hit)
-    pub expr_by_addr: std::collections::HashMap<(usize, usize), (Rc<str>, Rc<Parsed>), std::hash::BuildHasherDefault<AddrHasher>>,
     /// how many scope names so far were not valid parameter names (0: ev need not check the scope)
     pub bad_names: usize,
     /// inside a <scene> (compile.js scope.__scene); the 3D node a <key> may sit in (scope.__node)
@@ -461,23 +440,12 @@ impl<'e> Compiler<'e> {
     }
 
     fn parsed(&mut self, expr_src: &str) -> Rc<Parsed> {
-        let key = (expr_src.as_ptr() as usize, expr_src.len());
-        if let Some((text, p)) = self.expr_by_addr.get(&key) {
-            if &**text == expr_src {
-                return Rc::clone(p);
-            }
+        if let Some(p) = self.expr_cache.get(expr_src) {
+            return Rc::clone(p);
         }
-        let (text, p) = match self.expr_cache.get_key_value(expr_src) {
-            Some((t, p)) => (Rc::clone(t), Rc::clone(p)),
-            None => {
-                let text: Rc<str> = Rc::from(expr_src);
-                let names = expr_src.as_bytes().contains(&b'_') && (expr_src.contains("__scene") || expr_src.contains("__node"));
-                let p = Rc::new((expr::parse_expression(expr_src), names));
-                self.expr_cache.insert(Rc::clone(&text), Rc::clone(&p));
-                (text, p)
-            }
-        };
-        self.expr_by_addr.insert(key, (text, Rc::clone(&p)));
+        let names = expr_src.as_bytes().contains(&b'_') && (expr_src.contains("__scene") || expr_src.contains("__node"));
+        let p = Rc::new((expr::parse_expression(expr_src), names));
+        self.expr_cache.insert(Rc::from(expr_src), Rc::clone(&p));
         p
     }
 
@@ -1051,6 +1019,7 @@ fn raw_close(src: &str, from: usize, name: &str) -> Option<usize> {
 }
 
 pub fn run(src: &str, root: &str, env: &dyn Env) -> Result<Output, Diag> {
+    crate::stack::begin();
     let converted = model_lines(src)?;
     let src = &*converted;
     // UTF-16 units, as lineAt counts them: Doc::start is a UTF-16 index too (bytes when the source is ASCII)
@@ -1076,7 +1045,6 @@ pub fn run(src: &str, root: &str, env: &dyn Env) -> Result<Output, Diag> {
         cx: Ctx { steps: 0, max_steps: MAX_STEPS },
         depth: 0,
         expr_cache: Default::default(),
-        expr_by_addr: Default::default(),
         bad_names: 0,
         in_scene: false,
         node_kind: None,
@@ -1329,5 +1297,52 @@ mod tests {
     #[test]
     fn sentences_are_left_alone() {
         assert_eq!(model_lines("We import from modeler (Chair).").unwrap(), "We import from modeler (Chair).");
+    }
+
+    /// Compiles `src` with no files, on a thread with a stack of `stack` bytes
+    fn compile_on_stack(src: &str, stack: usize) -> Result<String, String> {
+        struct NoFiles;
+        impl Env for NoFiles {
+            fn read(&self, _: &str) -> Option<String> {
+                None
+            }
+            fn frame_count(&self, _: &str) -> Option<usize> {
+                None
+            }
+            fn edge_color(&self, _: &str) -> Result<String, String> {
+                Err("no frames".into())
+            }
+        }
+        let src = src.to_string();
+        std::thread::Builder::new().stack_size(stack).spawn(move || run(&src, "", &NoFiles).map(|o| o.html).map_err(|d| d.message)).unwrap().join().unwrap()
+    }
+    /// On a thread with an 8 MB stack, the size of the CLI's main thread
+    fn compile_big_stack(src: &str) -> Result<String, String> {
+        compile_on_stack(src, 8 << 20)
+    }
+
+    /// Runaway recursion ends with the RangeError message, not a stack overflow (which aborts the process)
+    #[test]
+    fn runaway_recursion_is_a_clean_error() {
+        let err = compile_big_stack(r#"<reel title="t"><p>{(g => g(g))(g => g(g))}</p></reel>"#).unwrap_err();
+        assert!(err.ends_with("Maximum call stack size exceeded"), "{}", err);
+        let err = compile_big_stack(&format!(r#"<reel title="t"><p>{{{}x}}</p></reel>"#, "!".repeat(100_000))).unwrap_err();
+        assert!(err.ends_with("Maximum call stack size exceeded"), "{}", err);
+    }
+
+    /// A long operator chain is a deep tree: it compiles, and it is freed without recursing per term
+    #[test]
+    fn long_chain_compiles() {
+        let src = format!(r#"<reel title="t"><p>{{{}}}</p></reel>"#, vec!["1"; 10_000].join(" + "));
+        assert!(compile_big_stack(&src).unwrap().contains("<p>10000</p>"));
+    }
+
+    /// Arrays nested 100,000 deep are freed without recursing per level
+    #[test]
+    fn deeply_nested_values_are_freed() {
+        let zeros = vec!["0"; 100_000].join(",");
+        let src = format!(r#"<reel title="t"><let name="a" value="{{[{}]}}" /><p>{{a.reduce((acc, x) => [acc], 0).length}}</p></reel>"#, zeros);
+        // on the wasm build's 1 MB stack, a recursive free would overflow
+        assert!(compile_on_stack(&src, 1 << 20).unwrap().contains("<p>1</p>"));
     }
 }

@@ -11,7 +11,9 @@ pub type Scope = Vec<(Rc<str>, Value)>;
 /// scope it was created in (`base`). Nothing is copied when a call runs.
 #[derive(Clone, Copy)]
 struct Env<'a> {
-    local: &'a [(Rc<str>, Value)],
+    /// the parameters of the running arrow function and their arguments
+    names: &'a [Rc<str>],
+    values: &'a [Value],
     base: &'a Scope,
 }
 
@@ -86,7 +88,13 @@ fn find<'a>(entries: &'a [(Rc<str>, Value)], name: &Rc<str>) -> Option<&'a Value
 }
 
 fn lookup(env: Env, name: &Rc<str>) -> Option<Value> {
-    find(env.local, name).or_else(|| find(env.base, name)).cloned()
+    // the same rule as find(): interned names by address, then by text
+    let p = name.as_ptr();
+    let local = env.names.iter().rposition(|k| k.as_ptr() == p && k.len() == name.len()).or_else(|| env.names.iter().rposition(|k| **k == **name));
+    match local {
+        Some(i) => Some(env.values[i].clone()),
+        None => find(env.base, name).cloned(),
+    }
 }
 
 /// Identifier resolution: scope first, then the few globals Reel supports.
@@ -108,6 +116,9 @@ pub fn to_string(v: &Value) -> R<String> {
         Value::Num(n) => num_to_string(*n),
         Value::Str(s) => s.to_string(),
         Value::Arr(a) => {
+            if crate::stack::exhausted() {
+                return js(crate::stack::OVERFLOW);
+            }
             let items = a.borrow().clone();
             let mut parts = Vec::with_capacity(items.len());
             for it in &items {
@@ -135,8 +146,8 @@ pub fn to_number(v: &Value) -> R<f64> {
         Value::Bool(b) => *b as u8 as f64,
         Value::Num(n) => *n,
         Value::Str(s) => str_to_num(s),
-        other => match to_primitive(other)? {
-            Value::Str(s) => str_to_num(&s),
+        other => match &to_primitive(other)? {
+            Value::Str(s) => str_to_num(s),
             _ => f64::NAN,
         },
     })
@@ -164,13 +175,13 @@ fn add(a: &Value, b: &Value) -> R<Value> {
     let pa = to_primitive(a)?;
     let pb = to_primitive(b)?;
     if matches!(pa, Value::Str(_)) || matches!(pb, Value::Str(_)) {
-        let x = match pa {
-            Value::Str(s) => s,
-            other => JsStr::from(to_string(&other)?),
+        let x = match &pa {
+            Value::Str(s) => s.clone(),
+            other => JsStr::from(to_string(other)?),
         };
-        let y = match pb {
-            Value::Str(s) => s,
-            other => JsStr::from(to_string(&other)?),
+        let y = match &pb {
+            Value::Str(s) => s.clone(),
+            other => JsStr::from(to_string(other)?),
         };
         return Ok(Value::Str(JsStr::concat(&x, &y)));
     }
@@ -224,23 +235,30 @@ pub fn binary(op: Bin, a: &Value, b: &Value) -> R<Value> {
 }
 
 /// Calls a function value (an arrow function or a built-in) with the given arguments.
-pub fn call_callable(f: &Value, args: Vec<Value>, cx: &mut Ctx) -> R<Value> {
+pub fn call_callable(f: &Value, args: &[Value], cx: &mut Ctx) -> R<Value> {
     call_value(f, args, cx, "value")
 }
 
-fn call_value(f: &Value, args: Vec<Value>, cx: &mut Ctx, text: &str) -> R<Value> {
+fn call_value(f: &Value, args: &[Value], cx: &mut Ctx, text: &str) -> R<Value> {
     match f {
         Value::Func(c) => call_closure(c, args, cx),
-        Value::Native(n) => builtins::call_native(n, args, cx),
+        Value::Native(n) => builtins::call_native(n, args.to_vec(), cx),
         _ => js(format!("{} is not a function", text)),
     }
 }
 
-pub fn call_closure(c: &Closure, args: Vec<Value>, cx: &mut Ctx) -> R<Value> {
+pub fn call_closure(c: &Closure, args: &[Value], cx: &mut Ctx) -> R<Value> {
     cx.tick()?;
-    let mut it = args.into_iter();
-    let frame: Vec<(Rc<str>, Value)> = c.params.iter().map(|p| (p.clone(), it.next().unwrap_or(Value::Undef))).collect();
-    eval_env(&c.body, Env { local: &frame, base: &c.scope }, cx)
+    let n = c.params.len();
+    // a parameter with no argument is undefined
+    let padded: Vec<Value>;
+    let values: &[Value] = if args.len() >= n {
+        &args[..n]
+    } else {
+        padded = (0..n).map(|i| args.get(i).cloned().unwrap_or(Value::Undef)).collect();
+        &padded
+    };
+    eval_env(&c.body, Env { names: &c.params, values, base: &c.scope }, cx)
 }
 
 /// Text of a callee for "x is not a function" (V8 prints the source of simple callees).
@@ -256,6 +274,9 @@ fn callee_text(e: &Expr) -> String {
 /// Evaluates a chain element; None means an optional `?.` short-circuited the chain.
 #[inline(never)]
 fn eval_chain(e: &Expr, env: Env, cx: &mut Ctx) -> R<Option<Value>> {
+    if crate::stack::exhausted() {
+        return js(crate::stack::OVERFLOW);
+    }
     match e {
         Expr::Member(obj, name, optional) => {
             let Some(base) = eval_chain(obj, env, cx)? else { return Ok(None) };
@@ -289,7 +310,7 @@ fn eval_chain(e: &Expr, env: Env, cx: &mut Ctx) -> R<Option<Value>> {
                 return Ok(None);
             }
             let argv = eval_args(args, env, cx)?;
-            Ok(Some(call_value(&f, argv, cx, &callee_text(callee))?))
+            Ok(Some(call_value(&f, &argv, cx, &callee_text(callee))?))
         }
         other => Ok(Some(eval_env(other, env, cx)?)),
     }
@@ -304,12 +325,16 @@ fn eval_args(args: &[Expr], env: Env, cx: &mut Ctx) -> R<Vec<Value>> {
 }
 
 pub fn eval(e: &Expr, scope: &Scope, cx: &mut Ctx) -> R<Value> {
-    eval_env(e, Env { local: &[], base: scope }, cx)
+    eval_env(e, Env { names: &[], values: &[], base: scope }, cx)
 }
 
 /// The hot forms are handled here; the rest in eval_other (kept out of this frame).
 fn eval_env(e: &Expr, env: Env, cx: &mut Ctx) -> R<Value> {
     cx.tick()?;
+    // every 32 steps: each level of this recursion takes a step, so the stack grows by at most 32 levels between checks
+    if cx.steps & 31 == 0 && crate::stack::exhausted() {
+        return js(crate::stack::OVERFLOW);
+    }
     match e {
         Expr::Lit(v) => Ok(v.clone()),
         Expr::Ident(n) => ident(env, n),
@@ -418,7 +443,7 @@ fn eval_other(e: &Expr, env: Env, cx: &mut Ctx) -> R<Value> {
         }
         Expr::Arrow(params, body, src) => {
             let mut captured = env.base.clone();
-            captured.extend(env.local.iter().cloned());
+            captured.extend(env.names.iter().cloned().zip(env.values.iter().cloned()));
             Value::Func(Rc::new(Closure { params: params.clone(), body: body.clone(), scope: Rc::new(captured), src: src.clone() }))
         }
         Expr::PrefixCall(x) => {
