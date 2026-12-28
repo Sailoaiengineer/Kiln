@@ -25,7 +25,7 @@ export const onCommandsChanged = (f) => { subs.add(f); return () => subs.delete(
 
 // 'Ctrl+Shift+P' -> matches a KeyboardEvent. isMac swaps Ctrl for Meta.
 export function matchesKeys(keys, e, isMac = false) {
-  if (!keys) return false;
+  if (!keys || e.getModifierState?.('AltGraph')) return false; // AltGr types letters (Windows reports it as Ctrl+Alt)
   const parts = keys.split('+'); const key = parts.pop().toLowerCase();
   const want = { ctrl: parts.includes('Ctrl'), shift: parts.includes('Shift'), alt: parts.includes('Alt') };
   const ctrl = isMac ? e.metaKey : e.ctrlKey;

@@ -107,7 +107,7 @@ function runActive() {
 export function openQuickInput({ value = '', rowsFor }) {
   const layer = document.querySelector('#layer');
   if (!layer) return;
-  const restore = document.activeElement;
+  const restore = layer.contains(document.activeElement) ? open?.restore : document.activeElement; // reopened from inside itself: keep the first target
   layer.innerHTML = `<div class="qi-scrim" id="qi-scrim"></div><div class="quick-input" role="dialog" aria-label="Quick Input">
     <input class="qi-input" id="qi-input" role="combobox" aria-autocomplete="list" aria-controls="qi-list" aria-expanded="true" autocomplete="off" spellcheck="false" value="${esc(value)}">
     <div class="qi-list" id="qi-list" role="listbox"></div></div>`;
@@ -118,11 +118,13 @@ export function openQuickInput({ value = '', rowsFor }) {
   input.setSelectionRange(input.value.length, input.value.length);
   input.addEventListener('input', () => { open.active = 0; paint(); });
   input.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return; // Enter that confirms IME text
     if (e.key === 'ArrowDown') { e.preventDefault(); setActive(open.active + 1); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(open.active - 1); }
     else if (e.key === 'PageDown') { e.preventDefault(); setActive(open.active + 10); }
     else if (e.key === 'PageUp') { e.preventDefault(); setActive(open.active - 10); }
     else if (e.key === 'Enter') { e.preventDefault(); runActive(); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeQuick(); } // back to where the person was typing
   });
   list.addEventListener('mousemove', (e) => { const r = e.target.closest('.qi-row'); if (r && +r.dataset.i !== open.active) setActive(+r.dataset.i); });
   list.addEventListener('click', (e) => { const r = e.target.closest('.qi-row'); if (r) { setActive(+r.dataset.i); runActive(); } });

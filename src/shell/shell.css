@@ -3,6 +3,8 @@
 /* Menu bar (inside the 30px title bar; the title bar itself is a drag region) */
 .tb-menu { display: flex; align-items: center; height: 30px; -webkit-app-region: no-drag; }
 .tb-menu-btn { height: 22px; padding: 0 8px; border: 0; border-radius: 4px; background: none; color: var(--text); font: 13px/22px var(--font); cursor: default; }
+/* The menu keeps its full width; the command center gives way instead of the labels running together. */
+@media (min-width: 1000px) { .titlebar { grid-template-columns: minmax(max-content, 1fr) minmax(200px, 600px) 1fr; } }
 .tb-menu-btn:hover, .tb-menu-btn.on, .tb-menu-btn:focus-visible { background: rgba(255, 255, 255, 0.1); outline: none; }
 .tb-share { height: 22px; padding: 0 8px; }
 .tb-right .icon-btn { width: 28px; height: 28px; }

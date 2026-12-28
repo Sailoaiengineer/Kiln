@@ -529,7 +529,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   $('[data-act=preview]').addEventListener('click', () => onPreview?.());
   $('[data-act=close]').addEventListener('click', () => toggle(false));
   maxBtn.addEventListener('click', () => setMax(!maximized));
-  argsEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); run(); } });
+  argsEl.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); run(); } });
 
   // ---------- Realtime ----------
   const offs = [

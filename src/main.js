@@ -1027,7 +1027,7 @@ function route() {
   if (r.startsWith('open=')) { const id = r.slice(5); history.replaceState(null, '', '#code'); if (getToken() && /^p_[A-Za-z0-9_-]{12}$/.test(id)) { connectProject(id).then(route).catch((e) => { toast(e.message, 'triangle-alert'); location.hash = 'hub'; }); return; } r = 'hub'; }
   if (r.startsWith('invite=')) { localStorage.setItem('kiln.invite', r.slice(7)); history.replaceState(null, '', location.pathname + location.search); return boot(); }
   if (!ROUTES.has(r)) r = 'hub';
-  if (!getToken()) r = 'signin';
+  if (!getToken() && !(P && hasUnsent())) r = 'signin'; // a session that ended with unsent text keeps the editor open to copy it
   else if (r === 'signin') r = 'hub';
   if (r === 'members') { S.settingsTab = 'members'; r = 'prefs'; }
   if (NEEDS_PROJECT.has(r) && !P) r = 'hub';
@@ -1391,6 +1391,10 @@ addEventListener('kiln:signed-out', () => {
 // Commands that need this file's internals. Palette commands register in shell/palette.js.
 const goTo = (r) => (location.hash === '#' + r ? route() : (location.hash = r));
 registerPaletteCommands();
+initPalette({
+  files: () => (P ? [...filesMap(P.proj.doc).keys()] : []),
+  openFile, fileIcon,
+});
 registerCommands([
   { id: 'workbench.action.openSettings', title: 'Open Settings', category: 'Preferences', keys: 'Ctrl+,', run: () => { if (S.route !== 'prefs') S.settingsTab = 'profile'; goTo('prefs'); } },
   { id: 'kiln.share', title: 'Share Project...', category: 'Kiln', when: () => !!P && !isPersonal(), run: () => shareDialog() },
