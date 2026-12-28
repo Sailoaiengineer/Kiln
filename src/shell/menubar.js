@@ -8,6 +8,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 export const MENUS = [
   { label: 'File', items: [
     { cmd: 'workbench.action.files.newFile', label: 'New Untitled File' },
+    { cmd: 'kiln.model.new', label: 'New 3D Model...' },
     { cmd: 'workbench.action.files.openFile', label: 'Open File...' },
     { cmd: 'workbench.action.files.openFolder', label: 'Open Folder...' },
     SEP,
@@ -75,6 +76,8 @@ export const MENUS = [
     ] },
     { cmd: 'workbench.action.terminal.toggleTerminal', label: 'Terminal' },
     { cmd: 'workbench.actions.view.problems', label: 'Problems' },
+    SEP,
+    { cmd: 'kiln.modeler.open', label: 'Open 3D Modeler' },
   ] },
   { label: 'Go', items: [
     { cmd: 'workbench.action.quickOpen', label: 'Go to File...' },

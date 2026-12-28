@@ -96,7 +96,7 @@ export default {
     const dir = join(config.dataDir, 'assets');
     const fileOf = (id) => join(dir, id + '.glb');
     await mkdir(dir, { recursive: true });
-    ctx.services.scene = { validateSceneObject };
+    ctx.services.scene = { validateSceneObject, assetFile: fileOf };
     // Deleting a project cascades its asset rows; its files go here. Only its own: another project may be uploading right now.
     ctx.services.projects?.onProjectDeleted?.((pid, assetIds) => {
       for (const id of assetIds) rm(fileOf(id), { force: true }).catch((e) => ctx.log('error', e));
@@ -118,6 +118,8 @@ export default {
     };
     const reload = (id) => toAsset(db.prepare(`${ASSET_SQL} WHERE a.id = ?`).get(id));
 
+    // ?replace=1 (the modeler's Run): the newest asset with this name is replaced by the upload, and the older ones with the
+    // same name are removed. Scene objects that used them point at the new file.
     router.post('/api/projects/:id/assets', async ({ params, query, body, user }) => {
       requireRole(db, params.id, user.id, 'Editor');
       if (!isGlb(body)) throw new HttpError(400, 'Not a binary glTF 2.0 (.glb) file');
@@ -125,14 +127,28 @@ export default {
       if (name.length > 80) throw new HttpError(400, 'name must be 1-80 characters');
       const id = newId('a_'); // never derived from user input: it becomes the file name
       await writeFile(fileOf(id), body);
+      let replaced = [];
       try {
-        return tx(db, () => {
-          const used = db.prepare('SELECT COALESCE(SUM(size), 0) AS used FROM assets WHERE project_id = ?').get(params.id).used;
+        const asset = tx(db, () => {
+          const old = query.replace === '1' ? db.prepare('SELECT id, size FROM assets WHERE project_id = ? AND name = ?').all(params.id, name) : [];
+          const used = db.prepare('SELECT COALESCE(SUM(size), 0) AS used FROM assets WHERE project_id = ?').get(params.id).used
+            - old.reduce((n, a) => n + a.size, 0);
           if (used + body.length > PROJECT_QUOTA) throw new HttpError(413, 'Project asset quota (200 MB) exceeded');
+          for (const a of old) db.prepare('DELETE FROM assets WHERE id = ?').run(a.id);
           db.prepare('INSERT INTO assets (id, project_id, name, size, uploaded_by, created_at, sha256) VALUES (?,?,?,?,?,?,?)')
             .run(id, params.id, name, body.length, user.id, Date.now(), sha256(body));
+          replaced = old.map((a) => a.id);
           return reload(id);
         });
+        if (replaced.length && ctx.services.sync) {
+          const doc = await ctx.services.sync.getDoc('scene:' + params.id);
+          const objects = doc.getMap('objects');
+          doc.transact(() => {
+            for (const [, y] of objects) if (y instanceof Y.Map && replaced.includes(y.get('assetId'))) y.set('assetId', id);
+          });
+        }
+        await Promise.all(replaced.map((old) => rm(fileOf(old), { force: true })));
+        return asset;
       } catch (e) {
         await rm(fileOf(id), { force: true });
         throw e;

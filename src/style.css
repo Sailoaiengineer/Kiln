@@ -317,6 +317,8 @@ input[type="checkbox"]:disabled, input[type="radio"]:disabled { opacity: .45; cu
 .asset:hover { background: var(--list-hover); border-color: var(--border-strong); }
 .asset .th { display: grid; place-items: center; min-height: 0; }
 .asset .th img { width: 100%; height: 100%; object-fit: cover; }
+.asset-cell { position: relative; width: 64px; height: 64px; }
+.asset-copy { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; display: grid; place-items: center; background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--r-sm); }
 .asset .nm { padding: 0 4px; font-size: 11px; line-height: 18px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
 @container (max-width: 760px) { .mbody { grid-template-columns: minmax(0, 1fr) 220px; } .outliner { display: none; } }
 @container (max-width: 560px) { .mbody { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(160px, 1fr) minmax(0, 220px); } .props-col { border-left: 0; border-top: 1px solid var(--border); } .mtool .lbl { display: none; } }

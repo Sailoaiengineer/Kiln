@@ -31,11 +31,12 @@ export function createAssetClient({ api, projectId, tokenFn = () => '', parse = 
   return {
     list: () => api('GET', `/api/projects/${projectId}/assets`),
 
-    async upload(file, name) {
+    // replace: the model with this name is swapped for this file (the server's ?replace=1), not added beside it.
+    async upload(file, name, { replace = false } = {}) {
       if (file.size > MAX_GLB_BYTES) throw new Error('File is larger than the 20 MB limit');
       const magic = new TextDecoder().decode(await file.slice(0, 4).arrayBuffer());
       if (magic !== GLB_MAGIC) throw new Error('Not a GLB file: choose a binary glTF (.glb) model');
-      return api('POST', `/api/projects/${projectId}/assets?name=${encodeURIComponent(name)}`, file);
+      return api('POST', `/api/projects/${projectId}/assets?name=${encodeURIComponent(name)}${replace ? '&replace=1' : ''}`, file);
     },
 
     rename: (id, name) => api('PATCH', `/api/assets/${encodeURIComponent(id)}`, { name }),

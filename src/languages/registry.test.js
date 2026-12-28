@@ -101,3 +101,11 @@ test('languageForPath: icon and colour come from the family', () => {
   assert.deepEqual([languageForPath('a.json').icon, languageForPath('a.json').color], ['braces', 'json']);
   assert.deepEqual([languageForPath('a.zzz').icon, languageForPath('a.zzz').color], ['file', '']);
 });
+
+test('model files keep the highlighting of their last extension and get the model icon', () => {
+  assert.equal(languageForPath('chair.model.js').id, 'javascript');
+  assert.equal(languageForPath('chair.model.js').icon, 'box');
+  assert.equal(languageForPath('shop/lamp.model.py').id, 'python');
+  assert.equal(languageForPath('lamp.model.reel').icon, 'box');
+  assert.notEqual(languageForPath('chair.js').icon, 'box');
+});

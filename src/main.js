@@ -13,6 +13,7 @@ import { dropAll, hasUnsent, openDoc, setLocalUser } from './sync/provider.js';
 import { filesMap, listTree, createFile, renameFile, deleteFile, observeFiles, checkPath } from './sync/files.js';
 import { mountRunPanel } from './run/run-panel.js';
 import { mountPreview } from './run/preview.js';
+import { isModelFile, modelName, starterFor, importLine, runBuild } from './run/model.js';
 import './shell/shell.css';
 import './shell/dialogs.css';
 import './shell/notifications.css';
@@ -415,12 +416,13 @@ function ensureRunPanel() {
     onOpenLocation: openLocation,
     onDiagnostics: (diags) => ed?.setDiagnostics(diags),
     onPreview: (page) => openPreview(page),
+    onModel: (entry, model, emit) => onModel(entry, model, emit),
     me: () => ME(),
   });
   return runPanel;
 }
 let preview = null;
-// page: a project path to show (a .reel page after a successful run); default is the current path.
+// page: a project path to show (a .reel page after a successful run); default is the current path. Returns the preview.
 function openPreview(page) {
   if (!P) return;
   S.pane = 'preview';
@@ -430,6 +432,46 @@ function openPreview(page) {
   run.show('debug'); // the preview's console lives in the Debug Console tab
   if (S.model === 'off') setModel('split'); else showPane();
   if (location.hash !== '#code') location.hash = 'code';
+  return preview;
+}
+// Run on <name>.model.js|py|reel: the viewer builds the model in the preview frame; its GLB replaces <name> in the library.
+function onModel(entry, model, emit) {
+  const pv = openPreview();
+  const pid = P.id;
+  const cancel = runBuild({
+    frameWindow: () => pv.frameWindow(),
+    model,
+    onGlb: (buffer) => saveModel(entry, pid, buffer, emit),
+    onError: (message, line) => {
+      emit({ t: 'run.output', stream: 'stderr', data: `${message}\n` });
+      emit({ t: 'run.exit', code: 1, diagnostics: [{ file: entry, line: line ?? 1, column: 1, severity: 'error', message }] });
+      if (line === null && /did not finish/.test(message)) pv.showModel();
+    },
+  });
+  pv.showModel();
+  // Stop, or a build that never answers, may leave the model's own code running: a fresh viewer page discards that document.
+  return () => { cancel(); pv.showModel(); };
+}
+async function saveModel(entry, pid, buffer, emit) {
+  const say = (data, stream = 'stdout') => emit({ t: 'run.output', stream, data: `${data}\n` });
+  const name = modelName(entry);
+  if (!canEdit()) {
+    say('Viewers can look at models but not save them.');
+    return emit({ t: 'run.exit', code: 0, diagnostics: [] });
+  }
+  try {
+    if (!P || P.id !== pid) throw new Error('The project changed before the model was saved');
+    const { createAssetClient } = await import('./scene/assets.js');
+    const client = createAssetClient({ api, projectId: pid, tokenFn: getToken });
+    await client.upload(new Blob([buffer], { type: 'model/gltf-binary' }), name, { replace: true });
+    if (assetClient) loadLibrary();
+    const models = await client.list();
+    say(`Saved ${name} to the asset library. Import it with: ${importLine(project().name, models, name)}`);
+    emit({ t: 'run.exit', code: 0, diagnostics: [] });
+  } catch (e) {
+    say(e.message, 'stderr');
+    emit({ t: 'run.exit', code: 1, diagnostics: [{ file: entry, line: 1, column: 1, severity: 'error', message: `Could not save ${name}: ${e.message}` }] });
+  }
 }
 function showPane() {
   $('#m-3d').hidden = S.pane !== '3d';
@@ -444,7 +486,35 @@ registerCommands([
   { id: 'workbench.actions.view.problems', title: 'View: Show Problems', category: 'View', keys: 'Ctrl+Shift+M', when: () => !!P, run: () => ensureRunPanel().show('problems') },
   { id: 'kiln.run', title: 'Run: Start Running', category: 'Run', keys: 'F5', when: () => !!P, run: () => A['run-file']() },
   { id: 'kiln.preview.open', title: 'Kiln: Open Preview', category: 'Kiln', when: () => !!P, run: () => openPreview() },
+  { id: 'kiln.modeler.open', title: 'Open 3D Modeler', category: 'View', when: () => !!P, run: () => openModeler() },
+  { id: 'kiln.model.new', title: 'New 3D Model...', category: 'File', when: () => !!P && canEdit(), run: () => newModel() },
 ]);
+
+function openModeler() {
+  if (!P) return;
+  S.pane = '3d';
+  if (S.model === 'off') setModel('split'); else showPane();
+}
+function newModel() {
+  if (!P) return;
+  promptDialog('New 3D model', 'File name: .model.js, .model.py or .model.reel', 'chair.model.js', 'Create', (name) => {
+    if (!name) throw new Error('Enter a file name');
+    const path = isModelFile(name) ? name : `${name}.model.js`;
+    checkPath(path);
+    if (filesMap(P.proj.doc).has(path)) throw new Error('That file already exists');
+    closeLayer(); // the new file re-renders the explorer, which would leave this dialog's scrim behind
+    createFile(P.proj.doc, path, starterFor(path));
+    openFile(path);
+  });
+}
+async function copyImport(id) {
+  const a = S.libAssets.find((x) => x.id === id);
+  if (!a || !project()) return;
+  const line = importLine(project().name, S.libAssets, a.name);
+  try { await navigator.clipboard.writeText(line); }
+  catch { const t = Object.assign(document.createElement('textarea'), { value: line }); document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); }
+  toast(`Copied: ${line}`, 'copy');
+}
 
 // ---------- 3D modeler (group 4) ----------
 const PRIMS = [['cube', 'box'], ['sphere', 'circle'], ['cylinder', 'cylinder'], ['cone', 'cone'], ['plane', 'square'], ['torus', 'torus']];
@@ -597,7 +667,8 @@ function renderAssets() {
   const starters = STARTERS.filter((a) => a.name.toLowerCase().includes(q));
   const lib = S.libAssets.filter((a) => a.name.toLowerCase().includes(q));
   const tile = (id, kind, name, ic) => `<button class="asset" draggable="true" data-act="asset" data-kind="${kind}" data-id="${esc(id)}" title="${esc(name)}: click or drag into the scene"><span class="th">${icon(ic, 22, 'faint')}</span><span class="nm">${esc(name)}</span></button>`;
-  $('#assets').innerHTML = [...lib.map((a) => tile(a.id, 'glb', a.name, 'package')), ...starters.map((a) => tile(a.id, 'starter', a.name, a.parts[0][0] === 'cube' ? 'box' : a.parts[0][0] === 'cone' ? 'tree-pine' : a.parts[0][0] === 'sphere' ? 'circle' : 'lamp'))].join('')
+  const saved = (a) => `<div class="asset-cell">${tile(a.id, 'glb', a.name, 'package')}<button class="icon-btn asset-copy" data-act="copy-import" data-id="${esc(a.id)}" aria-label="Copy import line for ${esc(a.name)}" title="Copy import line">${icon('copy', 11)}</button></div>`;
+  $('#assets').innerHTML = [...lib.map(saved), ...starters.map((a) => tile(a.id, 'starter', a.name, a.parts[0][0] === 'cube' ? 'box' : a.parts[0][0] === 'cone' ? 'tree-pine' : a.parts[0][0] === 'sphere' ? 'circle' : 'lamp'))].join('')
     || `<div class="empty" style="padding:16px">No assets match “${esc(q)}”.</div>`;
 }
 async function addAsset(kind, id) {
@@ -1191,6 +1262,7 @@ const A = {
   'preview-open': () => openPreview(),
   'add-menu': (b) => popover(b, `<div class="menu" role="menu">${PRIMS.map(([p, ic]) => `<button data-act="prim" data-v="${p}" role="menuitem">${icon(ic, 15)} ${p[0].toUpperCase() + p.slice(1)}</button>`).join('')}</div>`),
   prim: async (b) => { closeLayer(); if (!canEdit()) return toast('Viewers can’t edit the scene', 'info'); (await ensureModeler()).add(b.dataset.v); },
+  'copy-import': (b) => copyImport(b.dataset.id),
   tmode: (b) => { $$('#tmode button').forEach((x) => x.classList.toggle('on', x === b)); M?.setMode(b.dataset.v === 'select' ? 'translate' : b.dataset.v); },
   snap: (b) => { const on = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', on); b.classList.toggle('on', on); M?.setSnap(on); },
   space: (b) => { b.parentNode.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); M?.setSpace(b.dataset.v); },

@@ -13,6 +13,8 @@ import { initPreview } from './preview.js';
 import { initFormat } from './format.js';
 import { initTerminal } from './terminal.js';
 import { compileReelApart } from './reel/index.js';
+import { modelKind, modelName, specsFromOutput, MODEL_MARK, KILN3D_PATH, KILN3D_SOURCE, reelModelSource } from './models.js';
+import { modelerImportsIn, parseModelerSrc, resolveModeler } from '../scene/modeler.js';
 
 const MAX_RUNS_PER_USER = 2;
 const MAX_RUNS_PER_PROJECT = 6;
@@ -38,9 +40,13 @@ function parseArgs(v) {
 
 // listener: { output(runId, stream, data), exit(runId, result) }. Returns { runId, language, handle }.
 async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, args, listener }) {
-  requireRole(ctx.db, projectId, user.id, 'Editor');
+  const kind = modelKind(entry);
+  // JS and Reel models are built in the viewer, which Viewers may look at (they just cannot save). Python runs in the sandbox.
+  requireRole(ctx.db, projectId, user.id, kind && kind !== 'py' ? 'Viewer' : 'Editor');
   const files = await ctx.services.sync.getProjectFiles(projectId);
   if (!files.has(entry)) throw new HttpError(400, `No such file: ${entry}`);
+  // A JS model is not run here: the code goes to the viewer in the sandboxed preview frame, which reports back to the client.
+  if (kind === 'js') return { runId: newId('r_'), language: 'javascript', model: { kind: 'js', code: files.get(entry), name: modelName(entry) } };
   const reel = isReel(entry);
   const language = reel ? REEL.id : detectLanguage(entry, files);
   if (!language) throw new HttpError(400, `${entry} is not a file in a language Kiln can run`);
@@ -67,7 +73,12 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
   let handle;
   try {
     const plan = planRun(language, entry, files, args);
-    handle = sandbox.run({ files, steps: plan.steps, limits: LIMITS, image: plan.image, env: { ...hostEnv(ctx), ...plan.env }, onOutput });
+    // kiln3d goes into the workspace only (not the project), and PYTHONPATH finds it there.
+    const py = kind === 'py';
+    handle = sandbox.run({
+      files: py ? new Map([...files, [KILN3D_PATH, KILN3D_SOURCE]]) : files, steps: plan.steps, limits: LIMITS, image: plan.image,
+      env: { ...hostEnv(ctx), ...plan.env, ...(py ? { PYTHONPATH: '.kiln' } : {}) }, onOutput,
+    });
   } catch (e) {
     throw new HttpError(400, e.message); // planRun and the sandbox reject bad input with plain errors
   }
@@ -76,7 +87,17 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
 
   const finish = (result) => {
     runs.delete(runId);
-    listener.exit(runId, { ...result, diagnostics: parseDiagnostics(language, kept, handle.workdir) });
+    const diagnostics = parseDiagnostics(language, kept, handle.workdir);
+    let model, code = result.code;
+    if (kind === 'py' && code === 0) {
+      const specs = specsFromOutput(kept);
+      if (specs) model = { kind: 'specs', specs };
+      else {
+        code = 1;
+        diagnostics.push({ file: entry, line: 1, column: 1, severity: 'error', message: 'The model printed no nodes. End the script with scene.export() (from kiln3d).' });
+      }
+    }
+    listener.exit(runId, { ...result, code, diagnostics, ...(model ? { model } : {}) });
     ctx.hub.publish(`project:${projectId}`, { t: 'run.finished', projectId, userId: user.id, runId, entry, code: result.code ?? null, signal: result.signal ?? null, timedOut: !!result.timedOut });
   };
   handle.done.then(finish, (e) => {
@@ -91,15 +112,24 @@ async function runReel(ctx, { user, projectId, entry, files, listener }) {
   const runId = newId('r_');
   const started = Date.now();
   ctx.hub.publish(`project:${projectId}`, { t: 'run.started', projectId, userId: user.id, runId, entry });
-  const { error, warnings } = await compileReelApart(projectId, files, entry);
+  const model = modelKind(entry) === 'reel';
+  const source = model ? new Map(files).set(entry, reelModelSource(files.get(entry))) : files;
+  const { html, error, warnings } = await compileReelApart(projectId, source, entry);
   const found = [...warnings.map((w) => ({ ...w, severity: 'warning' })), ...(error ? [{ ...error, severity: 'error' }] : [])];
+  // Each modeler import must resolve now: the same rule the preview applies when the page asks for the model.
+  const importLines = (files.get(entry) ?? '').split('\n').flatMap((l, i) => (/\bmodeler\b/i.test(l) ? [i + 1] : []));
+  modelerImportsIn(html ?? '').forEach((src, i) => {
+    try { resolveModeler(ctx.db, { userId: user.id, currentProjectId: projectId, ...parseModelerSrc(src) }); } catch (e) {
+      found.push({ message: `import from modeler: ${e.message}`, line: importLines[i] ?? 1, severity: 'error' });
+    }
+  });
   const diagnostics = found.map((d) => ({
     file: entry, line: d.line ?? 1, column: 1, severity: d.severity,
     message: d.message, // it ends with the fix, when there is one
   }));
   for (const d of diagnostics) listener.output(runId, d.severity === 'error' ? 'stderr' : 'stdout', `${d.file}:${d.line}: ${d.severity}: ${d.message}\n`);
-  const code = error ? 1 : 0;
-  listener.exit(runId, { code, signal: null, timedOut: false, durationMs: Date.now() - started, diagnostics });
+  const code = error || diagnostics.some((d) => d.severity === 'error') ? 1 : 0;
+  listener.exit(runId, { code, signal: null, timedOut: false, durationMs: Date.now() - started, diagnostics, ...(model && !error ? { model: { kind: 'reel', html } } : {}) });
   ctx.hub.publish(`project:${projectId}`, { t: 'run.finished', projectId, userId: user.id, runId, entry, code, signal: null, timedOut: false });
   return { runId, language: REEL.id };
 }
@@ -210,8 +240,8 @@ export default {
             output: (runId, stream, data) => client.send({ t: 'run.output', runId, stream, data }),
             exit: (runId, result) => client.send({ t: 'run.exit', runId, ...result }),
           };
-          const { runId, language } = await startRun(ctx, runs, sandbox, { user, client, projectId, entry, args: parseArgs(msg.args), listener });
-          return { runId, language };
+          const { runId, language, model } = await startRun(ctx, runs, sandbox, { user, client, projectId, entry, args: parseArgs(msg.args), listener });
+          return { runId, language, ...(model ? { model } : {}) };
         }
         case 'run.stdin': {
           const data = str(msg.data, 'data', { max: 65536 });

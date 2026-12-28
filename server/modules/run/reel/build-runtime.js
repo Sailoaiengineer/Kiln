@@ -1,16 +1,23 @@
 // Builds the Reel runtime that the preview serves (committed in ./runtime). Rebuild when the Reel runtime changes:
-//   node server/modules/run/reel/build-runtime.js /path/to/reel
-// It bundles <reel>/runtime/index.js with its own node_modules (gsap, lenis, three) and base.css into runtime/runtime.js,
-// and each <reel>/runtime/looks/<name>.css into runtime/looks/<name>.js. The preview maps 'reel/runtime' and
-// 'reel/looks/<name>.css' to those files with an import map, so importing a stylesheet becomes a module that adds it.
+//   node server/modules/run/reel/build-runtime.js /path/to/reel [outDir]
+// It bundles <reel>/runtime/index.js with its own node_modules (gsap, lenis) and base.css into runtime/runtime.js, and each
+// <reel>/runtime/looks/<name>.css into runtime/looks/<name>.js. The preview maps 'reel/runtime' and 'reel/looks/<name>.css'
+// to those files with an import map, so importing a stylesheet becomes a module that adds it.
+// three is built once, as three.js, and left external to the runtime and to kiln-model.js (the engine that model pages
+// call: buildNodes, mountViewer, exportGLB). The import map maps 'three' and 'kiln-model' to them, so a model page's own
+// `import 'three'` and the runtime share one instance.
 import { build } from 'vite';
 import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const reel = resolve(process.argv[2] ?? '');
-const out = join(dirname(fileURLToPath(import.meta.url)), 'runtime');
+const out = process.argv[3] ? resolve(process.argv[3]) : join(dirname(fileURLToPath(import.meta.url)), 'runtime');
 const looks = readdirSync(join(reel, 'runtime', 'looks')).filter((f) => f.endsWith('.css')).map((f) => f.slice(0, -4));
+const virtual = {
+  'kiln:three': 'export * from "three";',
+  'kiln:model': `export * from ${JSON.stringify(join(reel, 'runtime', 'scene', 'index.js'))};`,
+};
 
 // Stylesheets become modules that append a <style> element. The id carries no .css suffix, so Vite's CSS pipeline skips it.
 const cssAsModule = {
@@ -48,13 +55,21 @@ const relativeFrames = {
   },
 };
 
-const bundle = (name, input) => build({
+// Virtual entries: the shared three, and the engine calls of model pages.
+const virtualEntries = {
+  name: 'virtual-entries',
+  enforce: 'pre',
+  resolveId: (source) => (source in virtual ? `\0${source}` : null),
+  load: (id) => (id.startsWith('\0kiln:') ? virtual[id.slice(1)] : null),
+};
+
+const bundle = (name, input, external = ['three']) => build({
   root: reel,
   configFile: false,
   publicDir: false,
   base: './',
   logLevel: 'warn',
-  plugins: [cssAsModule, noDecoderFiles, relativeFrames],
+  plugins: [cssAsModule, noDecoderFiles, relativeFrames, virtualEntries],
   build: {
     outDir: out,
     emptyOutDir: false,
@@ -62,6 +77,7 @@ const bundle = (name, input) => build({
     chunkSizeWarningLimit: 4000,
     rollupOptions: {
       input,
+      external,
       preserveEntrySignatures: 'strict', // keeps the exports (reel, start) that the page imports
       output: { format: 'es', inlineDynamicImports: true, entryFileNames: `${name}.js` },
     },
@@ -69,7 +85,9 @@ const bundle = (name, input) => build({
 });
 
 rmSync(out, { recursive: true, force: true });
+await bundle('three', 'kiln:three', []);
 await bundle('runtime', join(reel, 'runtime', 'index.js'));
+await bundle('kiln-model', 'kiln:model');
 for (const look of looks) await bundle(`looks/${look}`, join(reel, 'runtime', 'looks', `${look}.css`));
 rmSync(join(out, 'assets'), { recursive: true, force: true }); // the decoder files (see noDecoderFiles)
-console.log(`reel runtime: runtime/runtime.js, looks: ${looks.map((l) => `looks/${l}.js`).join(', ') || 'none'}`);
+console.log(`reel runtime: runtime.js, three.js, kiln-model.js, looks: ${looks.map((l) => `looks/${l}.js`).join(', ') || 'none'}`);
