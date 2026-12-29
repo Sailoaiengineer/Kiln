@@ -13,7 +13,7 @@ import { buildMenuTemplate } from './menu.js';
 import { createUpdater } from './updater.js';
 
 const BG = '#181818'; // matches the Kiln title bar / --bg-panel in src/style.css
-const RELEASES_PAGE = 'https://github.com/Sailoaiengineer/kiln-releases/releases/latest'; // the publish target in package.json
+const RELEASES_PAGE = 'https://github.com/Sailoaiengineer/Kiln/releases/latest'; // the publish target in package.json
 const here = import.meta.dirname;
 const isDev = !app.isPackaged;
 const smoke = process.env.KILN_DESKTOP_SMOKE; // '1': print KILN_SMOKE_OK <url> after the app page loads; 'picker': same for the picker
@@ -374,8 +374,8 @@ function main() {
     if (s.status === 'downloading') return info(`Kiln ${s.version} is downloading (${s.percent}%).`);
     if (s.status === 'available') {
       const { response } = await dialog.showMessageBox({
-        type: 'info', title: 'Kiln', message: `Kiln ${s.version} is available.`, detail: `You have Kiln ${app.getVersion()}.`,
-        buttons: ['Update', 'Later'], defaultId: 0, cancelId: 1,
+        type: 'info', title: 'Kiln', message: `Update available: Kiln ${s.version}`, detail: `You have Kiln ${app.getVersion()}.`,
+        buttons: ['Download and update', 'Later'], defaultId: 0, cancelId: 1,
       });
       if (response !== 0) return;
       s = await updater.download();

@@ -36,9 +36,9 @@ test('the server resource also excludes data/, databases and screenshots', () =>
   assert.ok(excludes(server.filter, SCREENSHOTS), 'server does not exclude screenshots');
 });
 
-// Auto-update: installed apps find updates in a public releases repo, never with a token.
-test('publishing goes to the public kiln-releases repo, and the release scripts publish', () => {
-  assert.deepEqual(build.publish, { provider: 'github', owner: 'Sailoaiengineer', repo: 'kiln-releases' });
+// Auto-update: installed apps find updates in the public Kiln repo's releases, never with a token.
+test('publishing goes to the public Kiln repo as a published release, and the release scripts publish', () => {
+  assert.deepEqual(build.publish, { provider: 'github', owner: 'Sailoaiengineer', repo: 'Kiln', releaseType: 'release' });
   assert.ok(build.files.includes('updater.js'), 'updater.js is in the app');
   const pkg = JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8'));
   for (const os of ['mac', 'win', 'linux']) {

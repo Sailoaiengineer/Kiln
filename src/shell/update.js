@@ -25,7 +25,7 @@ export const checkDelay = (now, last, jitter) => Math.max(0, last + CHECK_GAP_MS
 const VIEWS = {
   available: (s) => (s.web
     ? { ic: 'download', msg: 'A new version of Kiln is available', badge: 'Reload to update', act: 'reload', actions: [['reload', 'Reload'], ['later', 'Later']] }
-    : { ic: 'download', msg: `Kiln ${s.version} is available`, badge: 'Update', act: 'download', actions: [['download', 'Update'], ['later', 'Later']] }),
+    : { ic: 'download', msg: `Update available: Kiln ${s.version}`, badge: 'Update available', act: 'download', actions: [['download', 'Download and update'], ['later', 'Later']] }),
   downloading: (s) => ({ ic: 'download', msg: `Downloading Kiln ${s.version}`, badge: s.percent == null ? 'Downloading' : `Downloading ${s.percent}%`, progress: s.percent ?? true, actions: [] }),
   ready: (s) => ({ ic: 'circle-check', msg: `Kiln ${s.version} is ready. Restart to update.`, badge: 'Restart to update', act: 'install', actions: [['install', 'Restart']] }),
   error: (s) => ({ ic: 'triangle-alert', msg: s.message || 'The update failed.', badge: 'Update failed', act: 'download', actions: [['download', 'Try again']] }),

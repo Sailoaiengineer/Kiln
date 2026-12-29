@@ -156,7 +156,8 @@
     "publish": {
       "provider": "github",
       "owner": "Sailoaiengineer",
-      "repo": "kiln-releases"
+      "repo": "Kiln",
+      "releaseType": "release"
     },
     "afterPack": "scripts/win-icon.cjs"
   },

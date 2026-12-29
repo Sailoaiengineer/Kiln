@@ -29,7 +29,7 @@ test('an available desktop update pops once per version, then only the badge sho
   const s = { status: 'available', version: '0.5.0' };
   const first = updateView(s, null);
   assert.equal(first.pop, true);
-  assert.equal(first.badge, 'Update');
+  assert.equal(first.badge, 'Update available');
   assert.deepEqual(first.actions.map(([k]) => k), ['download', 'later']);
   assert.equal(updateView(s, first.key).pop, false);
   assert.equal(updateView({ status: 'available', version: '0.6.0' }, first.key).pop, true);

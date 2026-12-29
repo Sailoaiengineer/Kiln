@@ -1,0 +1,30 @@
+# Builds the Windows installer and publishes it as a GitHub release of this repo when a version tag is pushed.
+# Installed Kiln apps read that release to show "Update available". The tag must match desktop/package.json's version.
+name: Release desktop app
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write # the built-in token uploads the release; no other secret is needed
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Tag matches the app version
+        shell: bash
+        run: test "v$(node -p "require('./desktop/package.json').version")" = "$GITHUB_REF_NAME"
+      - run: npm ci
+      - run: npm ci
+        working-directory: server
+      - run: npm ci
+        working-directory: desktop
+      - run: npm --prefix desktop run release:win
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

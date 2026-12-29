@@ -93,10 +93,9 @@ node tools/diff.mjs ../../reel --edge --fuzz 2000 --expr 1500 --data 300 --seed 
 ## Left for you
 
 1. Merge both branches. Cursor's open pull requests 1 to 3 conflict with the Kiln branch, so close or redo them.
-2. Create a public GitHub repo called `kiln-releases` with a README. In-app updates download from it.
-3. Build the Windows installer on your PC (commands above).
-4. On the server set `KILN_TRUST_PROXY=1`, `KILN_RESEND_API_KEY` and `KILN_MAIL_FROM`. A production server needs the last two: they send the verification and password-reset emails.
-5. Try the five example scenes on a real phone and PC.
+2. In-app updates download from the releases of this repo. Pushing a tag like `v0.5.0` builds the Windows installer on GitHub and publishes it (`.github/workflows/release-desktop.yml`). Install that once, and later versions arrive inside the app.
+3. On the server set `KILN_TRUST_PROXY=1`, `KILN_RESEND_API_KEY` and `KILN_MAIL_FROM`. A production server needs the last two: they send the verification and password-reset emails.
+4. Try the five example scenes on a real phone and PC.
 
 ## Plain VS Code edition
 

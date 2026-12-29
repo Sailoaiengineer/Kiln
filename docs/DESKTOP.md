@@ -62,10 +62,10 @@ resources/server/node_modules/  the server's runtime dependencies
 
 ## Automatic updates
 
-Installed builds look for a newer release and let the person update from inside the app. Updates come from the public repository `Sailoaiengineer/kiln-releases`, which holds installers and update files only. The source repository is private, and no token is ever built into the app.
+Installed builds look for a newer release and let the person update from inside the app. Updates come from the releases of the public repository `Sailoaiengineer/Kiln`. No token is ever built into the app.
 
 - **When it checks.** About 10 seconds after the first window opens, then every 4 hours. Only packaged builds check. A background check that fails (offline, for example) is written to the log and nothing is shown.
-- **In the page.** When a newer version exists, the page can show it, and `window.kilnDesktop.update` gives it the state. Pressing Update downloads the new version and reports progress. When it is ready, Restart to update quits Kiln after the local server has saved and closed, then starts the installer. Nothing is installed while the local server is still running, because the Windows installer closes Kiln itself if it is still open.
+- **In the page.** When a newer version exists, Kiln shows "Update available: Kiln 0.5.1" with a **Download and update** button, and an **Update available** item stays in the status bar. `window.kilnDesktop.update` gives the page the state. Pressing the button downloads the new version and reports progress. When it is ready, Restart to update quits Kiln after the local server has saved and closed, then starts the installer. Nothing is installed while the local server is still running, because the Windows installer closes Kiln itself if it is still open.
 - **Later.** If the person does not restart, electron-updater installs a downloaded update when Kiln next quits. The installed app is not started again in that case.
 - **Help > Check for Updates…** (the Kiln menu on macOS) checks now and uses native dialogs. It also works with a team server whose web app has no update banner.
 - **Which installs update themselves.** Windows (the NSIS installer), the Linux AppImage, and macOS builds that are signed. The Linux deb package and an unpacked build cannot. For them the menu offers a button that opens the download page instead.
@@ -91,15 +91,15 @@ The NSIS installer must stay assisted (`oneClick: false`) with `allowToChangeIns
    - the `/api/health` version strings, which are written by hand in `server/app.js` and `browser/host.js` (`0.5.0` today)
 
    The new version must be higher than the installed one. Installed apps never downgrade and never take prereleases.
-2. **Commit the version change** in the source repository and push it. The release is tagged `v0.5.0` by electron-builder.
-3. **Set `GH_TOKEN`** in the environment of the machine that builds. Use a fine-grained GitHub token that can read and write releases of `kiln-releases` only. Never put it in a file or in the repository.
-4. **Build and upload, once per OS:**
+2. **Commit the version change** and push it.
+3. **Windows, the easy way:** push the tag, `git tag v0.5.0 && git push origin v0.5.0`. The workflow `.github/workflows/release-desktop.yml` builds the installer on GitHub and publishes the release with the built-in token. It stops if the tag and `desktop/package.json` disagree. Skip steps 4 and 5 for a Windows-only release.
+4. **Build and upload by hand, once per OS.** Set `GH_TOKEN` in the environment first: a fine-grained GitHub token that can read and write releases of `Sailoaiengineer/Kiln` only. Never put it in a file or in the repository.
    - Windows: `npm --prefix desktop run release:win` uploads `Kiln Setup 0.5.0.exe` and `latest.yml`.
    - macOS: `npm --prefix desktop run release:mac` uploads the DMGs, the zips and `latest-mac.yml`. Signing and notarization are needed for updates, see below.
    - Linux: `npm --prefix desktop run release:linux` uploads the AppImage, the deb and `latest-linux.yml`.
 
-   Each run adds its files to the release for that tag. electron-builder creates the release as a **draft**.
-5. **Publish the draft** on GitHub, in `Sailoaiengineer/kiln-releases`. Installed apps see only published releases. Check that each platform's `latest*.yml` file is attached. A platform without its file does not see the update.
+   Each run adds its files to the release for that tag, and the release is published straight away (`releaseType: release`).
+5. **Check the release** on GitHub, in `Sailoaiengineer/Kiln`. Installed apps see only published releases. Check that each platform's `latest*.yml` file is attached. A platform without its file does not see the update.
 6. **Test it.** Install the previous version, open Help > Check for Updates…, press Update, then Restart to update, and confirm the new version is shown.
 
 ### Unsigned builds
