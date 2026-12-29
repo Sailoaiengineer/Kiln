@@ -106,9 +106,44 @@ export function mountEditor(el) {
     smoothScrolling: true, cursorBlinking: 'smooth', overviewRulerBorder: false,
     scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
     guides: { indentation: true }, stickyScroll: { enabled: false },
+    glyphMargin: true, // the debugger's breakpoints, as in VS Code
   });
+  bpDecos = editor.createDecorationsCollection();
+  atDecos = editor.createDecorationsCollection();
+  // A click left of the line numbers sets or removes a breakpoint.
+  editor.onMouseDown((e) => {
+    if (e.target.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && current && dbg && e.target.position) dbg.toggle(current, e.target.position.lineNumber);
+  });
+  // Breakpoints move with the lines they are on when text is added or removed above them.
+  editor.onDidChangeModelContent(() => {
+    if (!dbg || !current || !bpDecos.length) return;
+    dbg.moved(current, bpDecos.getRanges().map((r) => r.startLineNumber));
+  });
+  paintDebug();
   return editor;
 }
+
+// ---------- Debugger: breakpoints in the gutter, and the line where the program is paused (src/debug) ----------
+// hooks: { lines(path) -> number[], toggle(path, line), moved(path, lines), paused() -> { path, line } | null }
+let dbg = null, bpDecos = null, atDecos = null;
+export function setDebugHooks(hooks) { dbg = hooks; paintDebug(); }
+export function paintDebug() {
+  if (!editor || !bpDecos) return;
+  const model = editor.getModel();
+  if (!dbg || !current || !model) { bpDecos.clear(); atDecos.clear(); return; }
+  const n = model.getLineCount();
+  bpDecos.set(dbg.lines(current).filter((l) => l <= n).map((l) => ({
+    range: new monaco.Range(l, 1, l, 1),
+    options: { glyphMarginClassName: 'kiln-bp', glyphMarginHoverMessage: { value: 'Breakpoint' }, stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges },
+  })));
+  const at = dbg.paused();
+  atDecos.set(at && at.path === current && at.line <= n ? [{
+    range: new monaco.Range(at.line, 1, at.line, 1),
+    options: { isWholeLine: true, className: 'kiln-dbg-line', glyphMarginClassName: 'kiln-dbg-at', stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges },
+  }] : []);
+}
+// The line of the caret in the open file (F9), or null.
+export const cursorLine = () => (current && editor?.getPosition()?.lineNumber) || null;
 
 // Switch to another project's Y.Doc: drop every binding and model of the old one.
 export function attachProject(d, aw, pid) {
@@ -296,6 +331,7 @@ export function openInEditor(path) {
   binding = bindEditor(editor, model, ytext, awareness);
   if (viewStates[path]) editor.restoreViewState(viewStates[path]);
   current = path;
+  paintDebug();
   awareness?.setLocalStateField('file', path);
   editor.focus();
   return true;

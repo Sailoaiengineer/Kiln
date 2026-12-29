@@ -5,8 +5,10 @@ import { bindingAllowed, findBinding } from './keybindings.js';
 
 const ev = (o) => ({ ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...o });
 
-test('plain keys do not fire inside fields; chords and F1/F5 do', () => {
+test('plain keys do not fire inside fields; chords, F1 and the debug keys do', () => {
   assert.equal(bindingAllowed('F5', true), true);
+  for (const k of ['F9', 'F10', 'F11', 'Shift+F11', 'Shift+F5', 'F6']) assert.equal(bindingAllowed(k, true), true, k);
+  assert.equal(bindingAllowed('F12', true), false);
   assert.equal(bindingAllowed('F2', true), false);
   assert.equal(bindingAllowed('Ctrl+B', true), true);
   assert.equal(bindingAllowed('Ctrl+Alt+B', true), true);

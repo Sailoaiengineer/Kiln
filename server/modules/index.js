@@ -11,4 +11,5 @@ import github from './github/index.js';
 import extensions from './extensions/index.js';
 import folder from './folder/index.js';
 import notebook from './notebook/index.js';
-export const modules = [auth, projects, sync, history, ai, run, chat, scene, github, extensions, folder, notebook];
+import debug from './debug/index.js';
+export const modules = [auth, projects, sync, history, ai, run, chat, scene, github, extensions, folder, notebook, debug];

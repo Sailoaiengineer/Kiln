@@ -66,7 +66,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
           <span class="badge run-lang" hidden></span>
           <input class="input run-args" type="text" aria-label="Program arguments" placeholder="Arguments" spellcheck="false" autocomplete="off">
           <button class="btn ghost" data-act="preview" title="Open live preview">${icon('monitor', 14)} Preview</button>
-          <button class="btn primary run-go" data-act="run" aria-keyshortcuts="F5 Control+Enter" title="Run (F5)"></button>
+          <button class="btn primary run-go" data-act="run" aria-keyshortcuts="Control+F5 Control+Enter" title="Run (Ctrl+F5)"></button>
         </div>
         <div class="run-xterm run-out"></div>
       </div>
@@ -136,7 +136,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   function paintRunBtn() {
     const label = !running ? 'Run' : starting ? 'Starting…' : 'Stop';
     runBtn.innerHTML = `${icon(running ? 'square' : 'play', 14)}<span>${label}</span>`;
-    runBtn.title = running ? 'Stop' : 'Run (F5)';
+    runBtn.title = running ? 'Stop' : 'Run (Ctrl+F5)';
     runBtn.disabled = starting;
   }
 
@@ -152,7 +152,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     langEl.title = lang?.version ?? '';
     const untitled = isUntitled(path); // the host picks its language when it runs
     // Run stays on: where a file cannot run, it offers the files that can. Only the tooltip says why.
-    if (!running) runBtn.title = canRun && !canRun() ? 'Viewers can’t run code' : page ? 'Show the website preview' : !path || lang || untitled || !langs ? 'Run (F5)' : `No runner for ${extOf(path) ? '.' + extOf(path) : 'this file'} files. Run lists the files Kiln can run`;
+    if (!running) runBtn.title = canRun && !canRun() ? 'Viewers can’t run code' : page ? 'Show the website preview' : !path || lang || untitled || !langs ? 'Run (Ctrl+F5)' : `No runner for ${extOf(path) ? '.' + extOf(path) : 'this file'} files. Run lists the files Kiln can run`;
     if (getProjectId() !== listedFor) refreshShared(); // the shared list belongs to one project
   }
 

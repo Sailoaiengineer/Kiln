@@ -24,7 +24,9 @@ export function buildMenuTemplate({ platform, isDev, actions }) {
       { type: 'separator' },
       { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' },
       { type: 'separator' },
-      { role: 'togglefullscreen' },
+      // F11 is also Step Into while debugging (as in VS Code), so the page handles the key: it toggles full screen
+      // there when no program is paused. The menu still shows F11.
+      { role: 'togglefullscreen', registerAccelerator: mac },
     ],
   };
   const windowMenu = { label: 'Window', role: 'window' };

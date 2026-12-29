@@ -40,6 +40,7 @@ import { canonText, folderSaveToast, folderStatusToasts, sha256Hex } from './fol
 import { hideFile, showFile } from './folder/file-viewer.js';
 import { mountHistory } from './history/panel.js';
 import { mountReview } from './review/review-view.js';
+import { createDebugger } from './debug/debug-view.js';
 import { isNotebook, showNotebook, closeNotebook, closeAllNotebooks, setNotebookHost } from './notebook/notebook-view.js';
 import { desktopSignIn, startDesktopSignIn, cancelDesktopSignIn, showSignInSetup } from './account/oauth-desktop.js';
 import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink, noteAccount, loadAccount, noticeHtml, clearNotice } from './account/email.js';
@@ -92,12 +93,12 @@ let P = null; // { id, proj: handle of project doc, scene: handle|null, chat, of
 
 // ---------- Rail & routes ----------
 // Plain VS Code activity bar. Projects and the shared AI only appear once the person has a real project.
-const RAIL_BASE = [['code', 'files', 'Explorer'], ['search', 'search', 'Search'], ['scm', 'git-branch', 'Source Control'], ['extensions', 'blocks', 'Extensions'], ['modeler', 'box', '3D Modeler'], ['chat', 'message-square', 'Chat']];
+const RAIL_BASE = [['code', 'files', 'Explorer'], ['search', 'search', 'Search'], ['scm', 'git-branch', 'Source Control'], ['debug', 'debug-alt', 'Run and Debug'], ['extensions', 'blocks', 'Extensions'], ['modeler', 'box', '3D Modeler'], ['chat', 'message-square', 'Chat']];
 const RAIL_PROJECT = [['hub', 'layout-grid', 'Projects']];
 const railHtml = () => railItems().map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 24)}<span class="tip">${t}</span>${r === 'chat' ? '<span class="rail-badge" id="chat-badge" hidden></span>' : r === 'scm' ? `<span class="rail-badge" id="scm-badge" ${S.reviewCount ? '' : 'hidden'}>${S.reviewCount || ''}</span>` : ''}</a>`).join('');
 const railItems = () => (D.projects.some((p) => !p.personal) ? [...RAIL_BASE, ...RAIL_PROJECT] : RAIL_BASE);
-const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'extensions', 'modeler', 'chat', 'prefs', 'members']);
-const NEEDS_PROJECT = new Set(['code', 'search', 'scm', 'extensions', 'modeler', 'chat', 'members']);
+const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'debug', 'extensions', 'modeler', 'chat', 'prefs', 'members']);
+const NEEDS_PROJECT = new Set(['code', 'search', 'scm', 'debug', 'extensions', 'modeler', 'chat', 'members']);
 
 // VS Code-style shell. Slots (stable ids other modules rely on):
 // #titlebar (.tb-left #tb-menu, .tb-center #tb-command, .tb-right #online)
@@ -154,6 +155,7 @@ function sidebarViewsHtml() {
     </div>
     <div class="sb-view" id="view-search" hidden></div>
     <div class="sb-view" id="view-scm" hidden data-own-events></div>
+    <div class="sb-view" id="view-debug" hidden data-own-events></div>
     <div class="sb-view" id="view-chat" hidden></div>
     <div class="sb-view" id="view-ext" hidden></div>
   `;
@@ -252,7 +254,7 @@ function renderTabs() {
     return `<div class="tab ${on ? 'on' : ''}" role="tab" aria-selected="${on}" data-path="${esc(p)}" title="${esc(p)}"><button data-act="file" data-path="${esc(p)}">${fileIcon(n)}<span class="tab-name">${esc(n)}</span></button><button class="x" data-act="close-tab" data-path="${esc(p)}" aria-label="Close ${esc(n)}" title="Close">${icon('x', 16)}</button></div>`;
   }).join('') + `<div class="tab-tools">` +
     `<button class="icon-btn" data-act="history-open" title="File history" aria-label="File history">${icon('history', 16)}</button>` +
-    `<button class="icon-btn" data-act="run-file" title="Run File (F5)" aria-label="Run File">${icon('play', 16)}</button>` +
+    `<button class="icon-btn" data-act="run-file" title="Run Without Debugging (Ctrl+F5)" aria-label="Run File">${icon('play', 16)}</button>` +
     `<button class="icon-btn" data-act="preview-open" title="Open Preview" aria-label="Open Preview">${icon('monitor', 16)}</button>` +
     `<button class="icon-btn" data-act="editor-more" title="More Actions..." aria-label="More Actions">${icon('ellipsis', 16)}</button></div>`;
   // Middle-click closes a tab, as in VS Code. mousedown stops the browser's auto-scroll on it.
@@ -301,6 +303,7 @@ function updateStatusBar() {
     l.disabled = !untitled; // only an Untitled file can be given a language
   }
   const c = $('#sb-cursor'); if (c) c.hidden = !S.active;
+  if (S.leftPane === 'debug') debuggerUi.renderSide(); // its Run and Debug button names the open file
   bg3d?.setHasFile(!!S.active);
   $('#editor-col')?.classList.toggle('has-file', !!S.active);
 }
@@ -318,6 +321,7 @@ async function loadEditor() {
   ed.onContentChange?.(untitledTyped);
   ed.onContentChange?.(() => extHost.notify('editor:changed'));
   ed.onFormatError((msg) => toast(msg, 'triangle-alert'));
+  debuggerUi.editorReady();
   return ed;
 }
 // Notebooks (.ipynb) open as cells (src/notebook) unless Open as Text was chosen for the tab.
@@ -382,7 +386,7 @@ async function openFile(path) {
   S.active = path;
   for (let i = path.indexOf('/'); i > 0; i = path.indexOf('/', i + 1)) S.openDirs.add(path.slice(0, i));
   if (S.model === 'full') setModel('split');
-  if (location.hash !== '#code' && location.hash !== '#modeler') location.hash = 'code';
+  if (!['#code', '#modeler', '#debug'].includes(location.hash)) location.hash = 'code'; // Run and Debug stays open while it shows the paused line
   renderTabs(); renderTree(); updateStatusBar();
   $('#ed-empty')?.remove();
   if (isOther(path)) { showOther(path); runPanel?.refresh(); return; }
@@ -685,12 +689,39 @@ function ensureRunPanel() {
   return runPanel;
 }
 let preview = null;
+// The Debug Console tab holds two consoles: the live preview's and the debugger's (src/debug), each in its own part.
+function debugPart(name) {
+  const host = ensureRunPanel().debugHost;
+  if (!host.querySelector('.dbg-part')) host.innerHTML = '<div class="dbg-part" data-part="preview"></div><div class="dbg-part" data-part="debug"></div>';
+  return host.querySelector(`.dbg-part[data-part="${name}"]`);
+}
+// Run and Debug (src/debug): F5 debugs a Python or JavaScript file of a folder on This computer; anything else runs as before.
+const debuggerUi = createDebugger({
+  rt, toast,
+  project: () => (P ? { id: P.id, canRun: !!localStorage.getItem('kiln.folder.' + P.id) && canEdit() } : null),
+  activePath: () => S.active,
+  openLocation: (path, line) => openLocation(path, line, 1),
+  showConsole: () => { ensureRunPanel().show('debug'); debuggerUi.renderConsole(); },
+  consoleHost: () => (runPanel ? debugPart('debug') : null),
+  stageHost: () => $('.editor-stage'),
+  sideHost: () => $('#view-debug'),
+  editor: () => ed,
+  saveAll: () => Promise.resolve(), // the server writes the folder's pending text to disk before the program starts
+});
+function startDebugging() {
+  const p = P && localStorage.getItem('kiln.folder.' + P.id);
+  if (p && canEdit() && debuggerUi.canDebug(S.active)) return debuggerUi.start(S.active);
+  return A['run-file'](); // another language, or not on This computer: Run, as F5 did before
+}
+function toggleFullScreen() {
+  if (document.fullscreenElement) document.exitFullscreen?.(); else document.documentElement.requestFullscreen?.().catch(() => {});
+}
 // page: a project path to show (a website file, see websitePageFor); reloads it even when it is already shown.
 function openPreview(page = '') {
   if (!P) return;
   S.pane = 'preview';
   const run = ensureRunPanel();
-  if (!preview) preview = mountPreview($('#m-prev'), { projectId: P.id, doc: P.proj.doc, onOpenLocation: openLocation, consoleHost: run.debugHost });
+  if (!preview) preview = mountPreview($('#m-prev'), { projectId: P.id, doc: P.proj.doc, onOpenLocation: openLocation, consoleHost: debugPart('preview') });
   run.show('debug'); // the preview's console lives in the Debug Console tab
   if (S.model === 'off') setModel('split'); else showPane();
   if (location.hash !== '#code') location.hash = 'code';
@@ -751,7 +782,18 @@ registerCommands([
   { id: 'workbench.action.terminal.toggleTerminal', title: 'Terminal: Toggle Terminal', category: 'Terminal', keys: 'Ctrl+`', when: () => !!P, run: () => ensureRunPanel().toggleTerminal() },
   { id: 'workbench.action.terminal.new', title: 'Terminal: Create New Terminal', category: 'Terminal', keys: 'Ctrl+Shift+`', when: () => !!P, run: () => ensureRunPanel().newTerminal() },
   { id: 'workbench.actions.view.problems', title: 'View: Show Problems', category: 'View', keys: 'Ctrl+Shift+M', when: () => !!P, run: () => ensureRunPanel().show('problems') },
-  { id: 'kiln.run', title: 'Run: Start Running', category: 'Run', keys: 'F5', when: () => !!P, run: () => A['run-file']() },
+  { id: 'kiln.run', title: 'Run Without Debugging', category: 'Run', keys: 'Ctrl+F5', when: () => !!P, run: () => A['run-file']() },
+  { id: 'workbench.action.debug.start', title: 'Start Debugging', category: 'Run', keys: 'F5', when: () => !!P && !debuggerUi.active(), run: startDebugging },
+  { id: 'workbench.action.debug.continue', title: 'Continue', category: 'Run', keys: 'F5', when: () => debuggerUi.paused(), run: () => debuggerUi.step('continue') },
+  { id: 'workbench.action.debug.pause', title: 'Pause', category: 'Run', keys: 'F6', when: () => debuggerUi.active() && !debuggerUi.paused(), run: () => debuggerUi.step('pause') },
+  { id: 'workbench.action.debug.stepOver', title: 'Step Over', category: 'Run', keys: 'F10', when: () => debuggerUi.paused(), run: () => debuggerUi.step('next') },
+  { id: 'workbench.action.debug.stepInto', title: 'Step Into', category: 'Run', keys: 'F11', when: () => debuggerUi.paused(), run: () => debuggerUi.step('stepIn') },
+  { id: 'workbench.action.debug.stepOut', title: 'Step Out', category: 'Run', keys: 'Shift+F11', when: () => debuggerUi.paused(), run: () => debuggerUi.step('stepOut') },
+  { id: 'workbench.action.debug.stop', title: 'Stop Debugging', category: 'Run', keys: 'Shift+F5', when: () => debuggerUi.active(), run: () => debuggerUi.stop() },
+  { id: 'workbench.action.debug.restart', title: 'Restart Debugging', category: 'Run', keys: 'Ctrl+Shift+F5', when: () => debuggerUi.active(), run: () => debuggerUi.restart() },
+  { id: 'editor.debug.action.toggleBreakpoint', title: 'Toggle Breakpoint', category: 'Run', keys: 'F9', when: () => !!P && !!S.active, run: () => debuggerUi.toggleBreakpoint() },
+  { id: 'workbench.view.debug', title: 'Show Run and Debug', category: 'View', keys: 'Ctrl+Shift+D', when: () => !!P, run: () => showView('debug') },
+  { id: 'workbench.action.toggleFullScreen', title: 'Toggle Full Screen', category: 'View', keys: 'F11', when: () => !debuggerUi.paused(), run: toggleFullScreen },
   { id: 'kiln.run.pick', title: 'Run a File...', category: 'Run', when: () => !!P, run: runAFile },
   { id: 'kiln.preview.open', title: 'Kiln: Open Preview', category: 'Kiln', when: () => !!P, run: () => openPreview() },
 ]);
@@ -943,8 +985,10 @@ function initDivider() {
 function renderLeftPane() {
   const exp = $('#explorer-pane');
   if (!exp) return;
-  const showSearch = S.leftPane === 'search', showScm = S.leftPane === 'scm', showChat = S.leftPane === 'chat', showExt = S.leftPane === 'extensions';
-  exp.hidden = showSearch || showScm || showChat || showExt;
+  const showSearch = S.leftPane === 'search', showScm = S.leftPane === 'scm', showChat = S.leftPane === 'chat', showExt = S.leftPane === 'extensions', showDebug = S.leftPane === 'debug';
+  exp.hidden = showSearch || showScm || showChat || showExt || showDebug;
+  $('#view-debug').hidden = !showDebug;
+  if (showDebug) debuggerUi.renderSide();
   $('#view-search').hidden = !showSearch;
   $('#view-scm').hidden = !showScm;
   $('#view-chat').hidden = !showChat;
@@ -1345,7 +1389,7 @@ function disconnectProject() {
   sceneBind?.destroy(); scenePres?.dispose(); sceneBind = scenePres = null;
   preview?.dispose(); preview = null;
   P.proj.release(); P.scene?.release();
-  closeAllNotebooks(); rawNotebooks.clear();
+  closeAllNotebooks(); rawNotebooks.clear(); debuggerUi.setProject(null);
   P = null; unsavedLang.clear(); extHost.teardown();
 }
 async function connectProject(id) {
@@ -1360,6 +1404,7 @@ async function connectProject(id) {
   const proj = openDoc('project:' + id);
   P = { id, proj, scene: null, chat: createChatStore({ api: { get, post, patch, del }, rt, meId: D.me }), offs: [], others: new Map() };
   setNotebookHost({ rt, toast, projectId: id, doc: proj.doc, canEdit, canRun: () => !!localStorage.getItem('kiln.folder.' + id) });
+  debuggerUi.setProject(id);
   P.offs.push(attachChat(P.chat, { meId: D.me, sideShowingChat: () => S.leftPane === 'chat' && isWork() && !S.sideHidden, onNotice: notifyChat }));
   if (chatMode({ localOnly: auth.isLocalOnly(), personal: isPersonal() }) === 'team') P.chat.loadProject(id).catch((e) => toast(e.message, 'triangle-alert'));
   P.offs.push(observeFiles(proj.doc, moves => {
@@ -1367,6 +1412,7 @@ async function connectProject(id) {
     const next = moves.get(S.active);
     S.openTabs = S.openTabs.map(path => moves.get(path) ?? path);
     for (const [from, to] of moves) if (isUntitled(from)) ed?.moveModel(from, to); // saved under a name: keep its model
+    for (const [from, to] of moves) debuggerUi.moveFile(from, to); // breakpoints go with a renamed file
     if (next) openFile(next);
     const files = filesMap(proj.doc);
     for (const path of [...unsavedLang.keys()]) if (!files.has(path)) unsavedLang.delete(path); // renamed or deleted
@@ -1397,7 +1443,7 @@ function openFirstFile() {
   if (first) openFile(first);
 }
 // ---------- Router ----------
-const isWork = () => ['code', 'search', 'scm', 'extensions', 'modeler', 'chat'].includes(S.route);
+const isWork = () => ['code', 'search', 'scm', 'debug', 'extensions', 'modeler', 'chat'].includes(S.route);
 function route() {
   const link = takeEmailLink(location, history); // strips the token from the URL at once
   if (link && handleEmailLink(link)) return;
@@ -1421,7 +1467,7 @@ function route() {
   applySideVisibility();
   markRail();
   if (work) {
-    if (['search', 'scm', 'extensions', 'chat'].includes(r)) S.leftPane = r;
+    if (['search', 'scm', 'debug', 'extensions', 'chat'].includes(r)) S.leftPane = r;
     else if (r === 'code') S.leftPane = 'explorer';
     ensureBg3d();
     ensureEditor().then(() => { if (S.active) ed.openInEditor(S.active); });
@@ -1437,7 +1483,7 @@ function route() {
 function markRail() {
   const items = $('#rail-items'); if (items) { const h = railHtml(); if (items.dataset.h !== h) { items.innerHTML = h; items.dataset.h = h; } }
   let k = S.route === 'prefs' ? (S.settingsTab === 'profile' ? 'profile' : 'prefs') : S.route;
-  if (isWork()) k = S.route === 'modeler' ? 'modeler' : ['search', 'scm', 'extensions', 'chat'].includes(S.leftPane) ? S.leftPane : 'code';
+  if (isWork()) k = S.route === 'modeler' ? 'modeler' : ['search', 'scm', 'debug', 'extensions', 'chat'].includes(S.leftPane) ? S.leftPane : 'code';
   $$('.rail a').forEach((a) => { const on = a.dataset.r === k; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   paintChatBadge(P?.chat);
 }
