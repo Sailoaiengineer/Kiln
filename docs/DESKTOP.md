@@ -11,20 +11,27 @@ The code lives in `desktop/`. It is its own npm package, so Electron and electro
 
 Local mode serves the built web app from `dist/`, so build it once, then start the desktop app:
 
-```bash
-npm install && (cd server && npm install) && (cd desktop && npm install)
-npm run build                       # the web app into dist/
-npm --prefix desktop start          # electron . in desktop/
+One command per line, the same in Windows PowerShell and a Linux terminal:
+
 ```
+npm install
+npm --prefix server install
+npm --prefix desktop install
+npm run build
+npm --prefix desktop start
+```
+
+`npm run build` puts the web app into `dist/`, and the last line starts the app (`electron .` in `desktop/`).
 
 Rebuild `dist/` after web changes. Local mode reads the server code in `server/` straight from the repo.
 
 Tests:
 
-```bash
-cd desktop && npm test                       # node:test
-cd desktop && xvfb-run -a npm test           # on Linux without a display, the e2e test needs xvfb
 ```
+npm --prefix desktop test
+```
+
+On Linux without a display, the e2e test needs xvfb: `xvfb-run -a npm --prefix desktop test`.
 
 The e2e test (`desktop/test/e2e.test.js`) starts the real app with Playwright, signs up in local mode, creates a project and checks the security policy. It skips with a message when Linux has no `DISPLAY`. It also needs `dist/` built. It requires the `playwright` package and an installed Chromium, which are not listed in `desktop/package.json`, so they must be installed globally (or added as a dev dependency).
 
@@ -92,7 +99,7 @@ The NSIS installer must stay assisted (`oneClick: false`) with `allowToChangeIns
 
    The new version must be higher than the installed one. Installed apps never downgrade and never take prereleases.
 2. **Commit the version change** and push it.
-3. **Windows, the easy way:** push the tag, `git tag v0.5.0 && git push origin v0.5.0`. The workflow `.github/workflows/release-desktop.yml` builds the installer on GitHub and publishes the release with the built-in token. It stops if the tag and `desktop/package.json` disagree. Skip steps 4 and 5 for a Windows-only release.
+3. **Windows and Linux, the easy way:** push the tag with two commands, `git tag v0.5.0`, then `git push origin v0.5.0`. The workflow `.github/workflows/release-desktop.yml` builds the Windows installer, then the Linux AppImage and deb, on GitHub, and publishes the release with the built-in token. It stops if the tag and `desktop/package.json` disagree. Skip step 4 unless you also ship macOS.
 4. **Build and upload by hand, once per OS.** Set `GH_TOKEN` in the environment first: a fine-grained GitHub token that can read and write releases of `Sailoaiengineer/Kiln` only. Never put it in a file or in the repository.
    - Windows: `npm --prefix desktop run release:win` uploads `Kiln Setup 0.5.0.exe` and `latest.yml`.
    - macOS: `npm --prefix desktop run release:mac` uploads the DMGs, the zips and `latest-mac.yml`. Signing and notarization are needed for updates, see below.

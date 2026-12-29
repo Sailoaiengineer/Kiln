@@ -8,25 +8,45 @@ Kiln also builds pages in [Reel](https://github.com/Sailoaiengineer/reel), a sma
 
 ![A LaTeX file coloured by an extension, with the Monokai theme from Open VSX](docs/images/extension-theme.jpg)
 
-## Quick start
+## Install the desktop app
 
-You need [Node.js](https://nodejs.org) 22 or newer and Git.
+Download it once from the [releases page](https://github.com/Sailoaiengineer/Kiln/releases/latest):
 
-```bash
+- **Windows:** `Kiln Setup 0.5.0.exe` (the number is the version). Run it and follow the steps. Windows may warn that the app is from an unknown publisher, because the installer is not signed yet: choose **More info**, then **Run anyway**.
+- **Linux:** `Kiln-0.5.0.AppImage`. Make it runnable once, then start it:
+
+  ```
+  chmod +x Kiln-0.5.0.AppImage
+  ./Kiln-0.5.0.AppImage
+  ```
+
+You only download Kiln once. When a new version is out, Kiln shows **Update available** in the bottom right and in the status bar. Press **Download and update**, then **Restart**, and Kiln opens again on the new version with your work saved. You can also check by hand with **Help > Check for Updates…**. The Linux `.deb` package cannot update itself, so use the AppImage if you want updates inside the app.
+
+## Run it from the source code
+
+You need [Node.js](https://nodejs.org) 22 or newer and Git. Each line below is one command, and they work the same in Windows PowerShell and a Linux terminal. Run them one at a time:
+
+```
 git clone https://github.com/Sailoaiengineer/Kiln
 cd Kiln
-npm install && npm --prefix server install
-npm run build        # builds the web app into dist/
-npm run server       # open http://localhost:8787
+npm install
+npm --prefix server install
+npm run build
+npm run server
 ```
 
-Sign up with any email and password. On your own machine no email is sent: the verification link is printed in the server's terminal. It points at port 5173 (the dev server), so change it to 8787 before you open it, or start the server with `KILN_PUBLIC_URL=http://localhost:8787`.
+Then open http://localhost:8787. `npm run build` builds the web app into `dist/`. A copy run from the source code does not update itself: to get new changes, run `git pull`, `npm install`, `npm --prefix server install` and `npm run build` again, then `npm run server`.
+
+Sign up with any email and password. On your own machine no email is sent: the verification link is printed in the server's terminal. It points at port 5173 (the dev server), so change it to 8787 before you open it. Or set the address before you start the server:
+
+- Windows PowerShell: `$env:KILN_PUBLIC_URL = "http://localhost:8787"`, then `npm run server`
+- Linux: `export KILN_PUBLIC_URL=http://localhost:8787`, then `npm run server`
 
 To run code in a language, that language must be installed on your machine (for example `python3`, `node`, `gcc`). For a shared server, use Docker instead; read [How code runs](#how-code-runs-read-before-deploying) and [docs/DEPLOY.md](docs/DEPLOY.md) first.
 
 For UI work with hot reload, run `npm run server` in one terminal and `npm run dev` (http://localhost:5173) in another. Vite forwards API and live traffic to the server.
 
-Desktop app: `npm run build && npm --prefix desktop install && npm run desktop`. See [docs/DESKTOP.md](docs/DESKTOP.md).
+Desktop app from the source code: after `npm run build`, run `npm --prefix desktop install`, then `npm run desktop`. See [docs/DESKTOP.md](docs/DESKTOP.md).
 
 Tests: `npm test` (web app), `npm --prefix server test` (server; slow, it compiles and runs real programs), `npm run test:desktop` (desktop app).
 

@@ -6,10 +6,13 @@ Thanks for helping. Small, focused pull requests are easiest to review. If you p
 
 You need Node.js 22 or newer.
 
-```bash
+Each line is one command, the same in Windows PowerShell and a Linux terminal:
+
+```
 git clone https://github.com/Sailoaiengineer/Kiln
 cd Kiln
-npm install && npm --prefix server install
+npm install
+npm --prefix server install
 npm run server       # terminal 1: API and live sync on http://localhost:8787
 npm run dev          # terminal 2: the app with hot reload on http://localhost:5173
 ```
@@ -21,7 +24,7 @@ npm run dev          # terminal 2: the app with hot reload on http://localhost:5
 | `npm test` | The web app (fast) |
 | `npm --prefix server test` | The server. Slow: it compiles and runs real programs, and skips languages you don't have installed |
 | `npm run test:desktop` | The desktop app and what its installer leaves out |
-| `cd reelc && cargo test --release` | The Rust Reel compiler |
+| `cargo test --release --manifest-path reelc/Cargo.toml` | The Rust Reel compiler |
 
 Run the tests for the part you changed before you open a pull request.
 

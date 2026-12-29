@@ -1,4 +1,5 @@
-# Builds the Windows installer and publishes it as a GitHub release of this repo when a version tag is pushed.
+# Builds the Windows installer and the Linux AppImage and deb, and publishes them as a GitHub release of this repo,
+# when a version tag is pushed.
 # Installed Kiln apps read that release to show "Update available". The tag must match desktop/package.json's version.
 name: Release desktop app
 
@@ -26,5 +27,23 @@ jobs:
       - run: npm ci
         working-directory: desktop
       - run: npm --prefix desktop run release:win
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # After Windows, so the release exists and both jobs add to the same one.
+  linux:
+    needs: windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm ci
+        working-directory: server
+      - run: npm ci
+        working-directory: desktop
+      - run: npm --prefix desktop run release:linux
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

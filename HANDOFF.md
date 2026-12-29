@@ -38,14 +38,16 @@ The first name is the project, the second is the object. Leave the object out if
 ## Run, build and test
 
 ```bash
-npm ci && npm --prefix server ci          # once
-npm run build && npm --prefix server start   # build the web app, then serve it
+npm ci                                    # once
+npm --prefix server ci                    # once
+npm run build                             # build the web app
+npm --prefix server start                 # then serve it
 npm test                                  # web client
 npm --prefix server test                  # server
 npm run test:desktop                      # desktop app
 ```
 
-Windows installer, on a Windows PC: `npm --prefix server ci --omit=dev`, `npm --prefix desktop ci`, then `npm --prefix desktop run dist:win`. The installer lands in `desktop/dist/`. To ship an update to people who have the app, see "Publish an update" in [docs/DESKTOP.md](docs/DESKTOP.md).
+Installers: pushing a version tag (for example `git tag v0.5.0`, then `git push origin v0.5.0`) builds the Windows installer and the Linux AppImage on GitHub and publishes them. People who installed Kiln then see "Update available" inside the app. See "Publish an update" in [docs/DESKTOP.md](docs/DESKTOP.md). To build the Windows installer on a Windows PC instead: `npm --prefix server ci --omit=dev`, `npm --prefix desktop ci`, then `npm --prefix desktop run dist:win`; it lands in `desktop/dist/`.
 
 In the reel repo: `npm test`.
 
@@ -56,13 +58,15 @@ Kiln carries built copies of Reel, so a change in the reel repo reaches Kiln onl
 | You changed | Do this |
 | --- | --- |
 | `runtime/` or a look | `node server/modules/run/reel/build-runtime.js ../reel` |
-| `compiler/compile.js` | make the same change in `reelc/src/`, then `cd reelc && sh build-wasm.sh` |
+| `compiler/compile.js` | make the same change in `reelc/src/`, then run `sh build-wasm.sh` inside `reelc/` |
 | tags or attributes | copy `editor/tags.json` to `src/languages/reel-tags.json`, then `node reelc/tools/tables.mjs ../reel` |
 
 Then prove both compilers still agree. The last line must say `"diff":0`:
 
 ```bash
-cd reelc && cargo build --release --offline && cargo test --release --offline
+cd reelc
+cargo build --release --offline
+cargo test --release --offline
 node tools/diff.mjs ../../reel --edge --fuzz 2000 --expr 1500 --data 300 --seed 1
 ```
 
@@ -93,7 +97,7 @@ node tools/diff.mjs ../../reel --edge --fuzz 2000 --expr 1500 --data 300 --seed 
 ## Left for you
 
 1. Merge both branches. Cursor's open pull requests 1 to 3 conflict with the Kiln branch, so close or redo them.
-2. In-app updates download from the releases of this repo. Pushing a tag like `v0.5.0` builds the Windows installer on GitHub and publishes it (`.github/workflows/release-desktop.yml`). Install that once, and later versions arrive inside the app.
+2. In-app updates download from the releases of this repo. Pushing a tag like `v0.5.0` builds the Windows installer and the Linux AppImage on GitHub and publishes them (`.github/workflows/release-desktop.yml`). Install that once, and later versions arrive inside the app.
 3. On the server set `KILN_TRUST_PROXY=1`, `KILN_RESEND_API_KEY` and `KILN_MAIL_FROM`. A production server needs the last two: they send the verification and password-reset emails.
 4. Try the five example scenes on a real phone and PC.
 
