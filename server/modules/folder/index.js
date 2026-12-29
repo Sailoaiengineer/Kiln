@@ -11,7 +11,7 @@ import { tx } from '../../lib/db.js';
 import { projectFiles } from '../../lib/project-files.js';
 import { legal } from '../../lib/project-files.js';
 import { REVIEW_MIGRATION, createReview } from './review.js';
-import { canon, copyNameFor, ignoredPath, isUntitled, pictureType, readDisk, readRaw, removeText, RUN_FILE_LIMIT, RUN_TOTAL_LIMIT, rootState, scanFolder, sha, shaBytes, textOf, walkFiles, watchTree, writeBytes, writeText } from './files.js';
+import { canon, copyNameFor, ignoredPath, isUntitled, locate, pictureType, readDisk, readRaw, removeText, RUN_FILE_LIMIT, RUN_TOTAL_LIMIT, rootState, scanFolder, sha, shaBytes, textOf, walkFiles, watchTree, writeBytes, writeText } from './files.js';
 
 const DEBOUNCE_MS = 500;
 const MAX_WAIT_MS = 5000; // under constant typing, at most one write-back per 5 s
@@ -310,6 +310,14 @@ export default {
       active: () => [...links.keys()], // project ids whose folder is being watched
       // For the run module: the folder a project is linked to (null when none), and what the disk holds at a path.
       linkRoot: (projectId) => linkRow(projectId)?.path ?? null,
+      // Notebooks and the debugger run a file of a folder on This computer: its absolute path, or null (no folder, not a
+      // plain file there, or a link on the way). Only the desktop app in local mode has folders.
+      localFile: async (projectId, rel) => {
+        const root = enabled ? linkRow(projectId)?.path : null;
+        if (!root || typeof rel !== 'string' || !legal(rel) || ignoredPath(rel)) return null;
+        const loc = await locate(root, rel).catch(() => ({ skip: 'bad' }));
+        return !loc.skip && loc.st?.isFile() ? { root, abs: loc.abs } : null;
+      },
       // `checkpoint` in Kiln's terminal: Review compares with what the folder holds now. Null when the project has no folder.
       checkpoint: async (projectId) => {
         const row = linkRow(projectId);

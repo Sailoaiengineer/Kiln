@@ -40,6 +40,7 @@ import { canonText, folderSaveToast, folderStatusToasts, sha256Hex } from './fol
 import { hideFile, showFile } from './folder/file-viewer.js';
 import { mountHistory } from './history/panel.js';
 import { mountReview } from './review/review-view.js';
+import { isNotebook, showNotebook, closeNotebook, closeAllNotebooks, setNotebookHost } from './notebook/notebook-view.js';
 import { desktopSignIn, startDesktopSignIn, cancelDesktopSignIn, showSignInSetup } from './account/oauth-desktop.js';
 import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink, noteAccount, loadAccount, noticeHtml, clearNotice } from './account/email.js';
 import { takeEmailLink } from './account/email-model.js';
@@ -319,6 +320,19 @@ async function loadEditor() {
   ed.onFormatError((msg) => toast(msg, 'triangle-alert'));
   return ed;
 }
+// Notebooks (.ipynb) open as cells (src/notebook) unless Open as Text was chosen for the tab.
+let nbView = null;
+const rawNotebooks = new Set();
+async function showNotebookTab(path) {
+  const owner = P, viewer = $('#viewer'), monaco = $('#monaco');
+  if (!viewer || !monaco) return;
+  monaco.hidden = true;
+  const view = await showNotebook(viewer, path);
+  if (P !== owner || S.active !== path || rawNotebooks.has(path)) { view.dispose(); return; }
+  nbView?.dispose();
+  nbView = view;
+  view.onAsText = () => { rawNotebooks.add(path); openFile(path); toast('The notebook is open as text. Close the tab and open it again to see its cells.', 'info'); };
+}
 // Pictures and other non-text files of a linked folder (src/folder). They are listed by the server, never in the document.
 const isOther = (path) => !!P?.others.has(path) && !filesMap(P.proj.doc).has(path);
 function showOther(path) {
@@ -330,6 +344,7 @@ function showOther(path) {
 }
 function hideOther() {
   reviewView?.closeDiff(); // a review diff in the editor area closes when a file opens
+  nbView?.dispose(); nbView = null; // the notebook's session (kernel, outputs) stays until its tab closes
   const viewer = $('#viewer'), monaco = $('#monaco');
   if (viewer) hideFile(viewer);
   if (monaco) monaco.hidden = false;
@@ -372,6 +387,7 @@ async function openFile(path) {
   $('#ed-empty')?.remove();
   if (isOther(path)) { showOther(path); runPanel?.refresh(); return; }
   hideOther();
+  if (isNotebook(path) && !rawNotebooks.has(path)) { showNotebookTab(path); runPanel?.refresh(); return; }
   const owner = P, editor = await ensureEditor();
   if (P !== owner || S.active !== path) return;
   editor.openInEditor(path);
@@ -395,6 +411,7 @@ function closeTab(p, after) {
 function dropTab(p) {
   const i = S.openTabs.indexOf(p);
   if (i < 0) return;
+  closeNotebook(p); rawNotebooks.delete(p);
   S.openTabs.splice(i, 1);
   ed?.closeModel(p);
   if (S.active === p) { S.active = null; if (S.openTabs.length) return openFile(S.openTabs[Math.max(0, i - 1)]); }
@@ -1328,6 +1345,7 @@ function disconnectProject() {
   sceneBind?.destroy(); scenePres?.dispose(); sceneBind = scenePres = null;
   preview?.dispose(); preview = null;
   P.proj.release(); P.scene?.release();
+  closeAllNotebooks(); rawNotebooks.clear();
   P = null; unsavedLang.clear(); extHost.teardown();
 }
 async function connectProject(id) {
@@ -1341,6 +1359,7 @@ async function connectProject(id) {
   if (!await loadBootstrap(id)) return; // a newer switch started while this one was loading
   const proj = openDoc('project:' + id);
   P = { id, proj, scene: null, chat: createChatStore({ api: { get, post, patch, del }, rt, meId: D.me }), offs: [], others: new Map() };
+  setNotebookHost({ rt, toast, projectId: id, doc: proj.doc, canEdit, canRun: () => !!localStorage.getItem('kiln.folder.' + id) });
   P.offs.push(attachChat(P.chat, { meId: D.me, sideShowingChat: () => S.leftPane === 'chat' && isWork() && !S.sideHidden, onNotice: notifyChat }));
   if (chatMode({ localOnly: auth.isLocalOnly(), personal: isPersonal() }) === 'team') P.chat.loadProject(id).catch((e) => toast(e.message, 'triangle-alert'));
   P.offs.push(observeFiles(proj.doc, moves => {

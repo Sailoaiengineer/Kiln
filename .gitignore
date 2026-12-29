@@ -5,3 +5,4 @@ dist
 server/data
 node_modules
 dist-app/
+__pycache__/

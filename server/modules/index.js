@@ -10,4 +10,5 @@ import scene from './scene/index.js';
 import github from './github/index.js';
 import extensions from './extensions/index.js';
 import folder from './folder/index.js';
-export const modules = [auth, projects, sync, history, ai, run, chat, scene, github, extensions, folder];
+import notebook from './notebook/index.js';
+export const modules = [auth, projects, sync, history, ai, run, chat, scene, github, extensions, folder, notebook];
