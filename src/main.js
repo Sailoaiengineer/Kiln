@@ -38,6 +38,7 @@ import './search-view.css';
 import { openImportDialog } from './scm/import-dialog.js';
 import { canonText, folderSaveToast, folderStatusToasts, sha256Hex } from './folder/folder-messages.js';
 import { hideFile, showFile } from './folder/file-viewer.js';
+import { isSvg, showSvg, hideSvg } from './folder/svg-view.js';
 import { mountHistory } from './history/panel.js';
 import { mountReview } from './review/review-view.js';
 import { createDebugger } from './debug/debug-view.js';
@@ -337,6 +338,15 @@ async function showNotebookTab(path) {
   nbView = view;
   view.onAsText = () => { rawNotebooks.add(path); openFile(path); toast('The notebook is open as text. Close the tab and open it again to see its cells.', 'info'); };
 }
+// SVG files open as a picture (src/folder/svg-view.js) unless View Source was chosen for the tab; View Picture turns it back.
+const sourceSvgs = new Set();
+function showSvgTab(path) {
+  const viewer = $('#viewer'), monaco = $('#monaco');
+  if (!viewer || !monaco) return;
+  monaco.hidden = true;
+  viewer.replaceChildren();
+  showSvg(viewer, path, P ? (filesMap(P.proj.doc).get(path)?.toString() ?? null) : null, () => { sourceSvgs.add(path); openFile(path); });
+}
 // Pictures and other non-text files of a linked folder (src/folder). They are listed by the server, never in the document.
 const isOther = (path) => !!P?.others.has(path) && !filesMap(P.proj.doc).has(path);
 function showOther(path) {
@@ -350,6 +360,7 @@ function hideOther() {
   reviewView?.closeDiff(); // a review diff in the editor area closes when a file opens
   nbView?.dispose(); nbView = null; // the notebook's session (kernel, outputs) stays until its tab closes
   const viewer = $('#viewer'), monaco = $('#monaco');
+  hideSvg();
   if (viewer) hideFile(viewer);
   if (monaco) monaco.hidden = false;
 }
@@ -392,6 +403,7 @@ async function openFile(path) {
   if (isOther(path)) { showOther(path); runPanel?.refresh(); return; }
   hideOther();
   if (isNotebook(path) && !rawNotebooks.has(path)) { showNotebookTab(path); runPanel?.refresh(); return; }
+  if (isSvg(path) && !sourceSvgs.has(path)) { showSvgTab(path); runPanel?.refresh(); return; }
   const owner = P, editor = await ensureEditor();
   if (P !== owner || S.active !== path) return;
   editor.openInEditor(path);
@@ -415,7 +427,7 @@ function closeTab(p, after) {
 function dropTab(p) {
   const i = S.openTabs.indexOf(p);
   if (i < 0) return;
-  closeNotebook(p); rawNotebooks.delete(p);
+  closeNotebook(p); rawNotebooks.delete(p); sourceSvgs.delete(p);
   S.openTabs.splice(i, 1);
   ed?.closeModel(p);
   if (S.active === p) { S.active = null; if (S.openTabs.length) return openFile(S.openTabs[Math.max(0, i - 1)]); }
@@ -1389,7 +1401,7 @@ function disconnectProject() {
   sceneBind?.destroy(); scenePres?.dispose(); sceneBind = scenePres = null;
   preview?.dispose(); preview = null;
   P.proj.release(); P.scene?.release();
-  closeAllNotebooks(); rawNotebooks.clear(); debuggerUi.setProject(null);
+  closeAllNotebooks(); rawNotebooks.clear(); sourceSvgs.clear(); debuggerUi.setProject(null);
   P = null; unsavedLang.clear(); extHost.teardown();
 }
 async function connectProject(id) {
@@ -1573,7 +1585,8 @@ const A = {
   collapse: () => { closeLayer(); S.openDirs.clear(); renderTree(); },
   'exp-sec': (b) => { expOpen[b.dataset.v] = !expOpen[b.dataset.v]; renderTree(); },
   'explorer-more': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="new-file">${icon('file-plus', 15)} New File</button><button role="menuitem" data-act="collapse">${icon('copy-minus', 15)} Collapse Folders in Explorer</button></div>`, 'right'),
-  'editor-more': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="close-all">${icon('x', 15)} Close All Editors</button></div>`, 'right'),
+  'editor-more': (b) => popover(b, `<div class="menu" role="menu">${isSvg(S.active) && sourceSvgs.has(S.active) ? `<button role="menuitem" data-act="svg-picture">${icon('eye', 15)} View Picture</button>` : ''}<button role="menuitem" data-act="close-all">${icon('x', 15)} Close All Editors</button></div>`, 'right'),
+  'svg-picture': () => { closeLayer(); if (S.active) { sourceSvgs.delete(S.active); openFile(S.active); } },
   'close-all': () => { closeLayer(); closeAllTabs(); },
   'new-file': () => newTextFile(),
   'file-menu': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="file-history" data-path="${esc(b.dataset.path)}">${icon('history', 15)} File history</button><button role="menuitem" data-act="file-rename" data-path="${esc(b.dataset.path)}">${icon('pencil', 15)} Rename</button><button role="menuitem" data-act="file-delete" data-path="${esc(b.dataset.path)}">${icon('trash-2', 15)} Delete</button></div>`),

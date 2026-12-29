@@ -4,3 +4,6 @@
 .file-viewer .fv-note { position: absolute; top: 8px; left: 12px; right: 12px; color: var(--text-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-viewer .fv-img { max-width: 100%; max-height: calc(100% - 24px); object-fit: contain; }
 .file-viewer .fv-msg { margin: 0; color: var(--text-2); font-size: 13px; text-align: center; }
+/* An SVG shown as a picture has a View Source button at the top right (src/folder/svg-view.js). */
+.file-viewer .fv-source { position: absolute; top: 4px; right: 12px; }
+.file-viewer:has(.fv-source) .fv-note { right: 130px; }
