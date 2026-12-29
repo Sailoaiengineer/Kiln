@@ -231,7 +231,8 @@ export function mountReview(host, { projectId, api, doc, canEdit, stage, confirm
   }
 
   host.addEventListener('click', (e) => onClick(e));
-  host.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.dataset.rv === 'toggle') { e.preventDefault(); onClick(e); } });
+  // Enter on a role=button row is clicked by the shell's own key handler; Space is ours.
+  host.addEventListener('keydown', (e) => { if (e.key === ' ' && e.target.dataset.rv === 'toggle') { e.preventDefault(); onClick(e); } });
   host.addEventListener('change', (e) => {
     if (e.target.dataset.rv === 'mode') act(() => setMode(e.target.value));
   });

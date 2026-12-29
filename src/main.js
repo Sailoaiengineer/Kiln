@@ -791,7 +791,7 @@ registerCommands([
   { id: 'workbench.action.debug.stepOut', title: 'Step Out', category: 'Run', keys: 'Shift+F11', when: () => debuggerUi.paused(), run: () => debuggerUi.step('stepOut') },
   { id: 'workbench.action.debug.stop', title: 'Stop Debugging', category: 'Run', keys: 'Shift+F5', when: () => debuggerUi.active(), run: () => debuggerUi.stop() },
   { id: 'workbench.action.debug.restart', title: 'Restart Debugging', category: 'Run', keys: 'Ctrl+Shift+F5', when: () => debuggerUi.active(), run: () => debuggerUi.restart() },
-  { id: 'editor.debug.action.toggleBreakpoint', title: 'Toggle Breakpoint', category: 'Run', keys: 'F9', when: () => !!P && !!S.active, run: () => debuggerUi.toggleBreakpoint() },
+  { id: 'editor.debug.action.toggleBreakpoint', title: 'Toggle Breakpoint', category: 'Run', keys: 'F9', when: () => !!P && !!S.active && !isNotebook(S.active), run: () => debuggerUi.toggleBreakpoint() },
   { id: 'workbench.view.debug', title: 'Show Run and Debug', category: 'View', keys: 'Ctrl+Shift+D', when: () => !!P, run: () => showView('debug') },
   { id: 'workbench.action.toggleFullScreen', title: 'Toggle Full Screen', category: 'View', keys: 'F11', when: () => !debuggerUi.paused(), run: toggleFullScreen },
   { id: 'kiln.run.pick', title: 'Run a File...', category: 'Run', when: () => !!P, run: runAFile },
@@ -1149,7 +1149,7 @@ function renderScm() {
     host.style.display = 'flex'; host.style.flexDirection = 'column';
     reviewView = mountReview(host.querySelector('.rv-host'), {
       projectId: P.id, api: { get, post }, doc: P.proj.doc, canEdit, toast, onCount: setReviewCount,
-      stage: () => ({ viewer: $('#viewer'), monaco: $('#monaco') }),
+      stage: () => { nbView?.dispose(); nbView = null; return { viewer: $('#viewer'), monaco: $('#monaco') }; }, // the diff takes the editor area
       openFile: (path) => openFile(path),
       confirm: (text) => new Promise((done) => {
         confirmDialog('Reject this file?', text, 'Delete', () => done(true), 'warning');
@@ -1714,9 +1714,9 @@ document.addEventListener('click', (e) => {
 });
 // Capture phase: Monaco handles Ctrl+Enter itself (insert line below) and stops propagation.
 document.addEventListener('keydown', (e) => {
-  // Chat (.ch-cmp) and AI (.composer) composers send on Enter, so Ctrl+Enter stays theirs. Off the code view it runs
+  // Chat (.ch-cmp) and AI (.composer) composers send on Enter, and a notebook (.nb) runs its cell, so Ctrl+Enter stays theirs. Off the code view it runs
   // only when no field has focus, so typing elsewhere is not hijacked.
-  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && P && !e.target.closest?.('.composer, .ch-cmp') && (isWork() || !e.target.closest?.('input, textarea, select, [contenteditable]'))) { e.preventDefault(); e.stopPropagation(); A['run-file'](); }
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && P && !e.target.closest?.('.composer, .ch-cmp, .nb') && (isWork() || !e.target.closest?.('input, textarea, select, [contenteditable]'))) { e.preventDefault(); e.stopPropagation(); A['run-file'](); }
 }, true);
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('#layer')?.innerHTML) { closeLayer(); return; }

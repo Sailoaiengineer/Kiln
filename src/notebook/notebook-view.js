@@ -260,8 +260,9 @@ function mountView(s, host, monaco, { canEdit, toast }) {
     fit();
     model.onDidChangeContent(() => { c.source = model.getValue(); s.dirty.set(c.id, c.source); s.schedule(); });
     editor.onDidFocusEditorText(() => select(c.id));
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => runOne(c.id, false));
-    editor.addCommand(monaco.KeyMod.Shift | monaco.KeyCode.Enter, () => runOne(c.id, true));
+    // addAction, not addCommand: a command's keys would go to the last cell made, whichever cell has focus.
+    editor.addAction({ id: 'kiln.nb.run', label: 'Run Cell', keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter], run: () => runOne(c.id, false) });
+    editor.addAction({ id: 'kiln.nb.runNext', label: 'Run Cell and Select Below', keybindings: [monaco.KeyMod.Shift | monaco.KeyCode.Enter], run: () => runOne(c.id, true) });
     editors.set(c.id, { editor, model });
   }
 

@@ -250,7 +250,12 @@ export function createDebugger(host) {
     if (!el || el.dataset.dbgBound) return;
     el.dataset.dbgBound = '1';
     el.addEventListener('click', onClick);
-    el.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-dbg="sec"], [data-dbg="scope"], [data-dbg="var"]')) { e.preventDefault(); onClick(e); } });
+    // Section heads are role=button: the shell clicks them on Enter, so only Space is handled here. Tree rows take both.
+    el.addEventListener('keydown', (e) => {
+      const head = e.key === ' ' && e.target.matches('[data-dbg="sec"]');
+      const row = (e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-dbg="scope"], [data-dbg="var"]');
+      if (head || row) { e.preventDefault(); onClick(e); }
+    });
   }
 
   return {
