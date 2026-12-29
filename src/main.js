@@ -39,6 +39,7 @@ import { openImportDialog } from './scm/import-dialog.js';
 import { canonText, folderSaveToast, folderStatusToasts, sha256Hex } from './folder/folder-messages.js';
 import { hideFile, showFile } from './folder/file-viewer.js';
 import { mountHistory } from './history/panel.js';
+import { mountReview } from './review/review-view.js';
 import { desktopSignIn, startDesktopSignIn, cancelDesktopSignIn, showSignInSetup } from './account/oauth-desktop.js';
 import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink, noteAccount, loadAccount, noticeHtml, clearNotice } from './account/email.js';
 import { takeEmailLink } from './account/email-model.js';
@@ -92,7 +93,7 @@ let P = null; // { id, proj: handle of project doc, scene: handle|null, chat, of
 // Plain VS Code activity bar. Projects and the shared AI only appear once the person has a real project.
 const RAIL_BASE = [['code', 'files', 'Explorer'], ['search', 'search', 'Search'], ['scm', 'git-branch', 'Source Control'], ['extensions', 'blocks', 'Extensions'], ['modeler', 'box', '3D Modeler'], ['chat', 'message-square', 'Chat']];
 const RAIL_PROJECT = [['hub', 'layout-grid', 'Projects']];
-const railHtml = () => railItems().map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 24)}<span class="tip">${t}</span>${r === 'chat' ? '<span class="rail-badge" id="chat-badge" hidden></span>' : ''}</a>`).join('');
+const railHtml = () => railItems().map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 24)}<span class="tip">${t}</span>${r === 'chat' ? '<span class="rail-badge" id="chat-badge" hidden></span>' : r === 'scm' ? `<span class="rail-badge" id="scm-badge" ${S.reviewCount ? '' : 'hidden'}>${S.reviewCount || ''}</span>` : ''}</a>`).join('');
 const railItems = () => (D.projects.some((p) => !p.personal) ? [...RAIL_BASE, ...RAIL_PROJECT] : RAIL_BASE);
 const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'extensions', 'modeler', 'chat', 'prefs', 'members']);
 const NEEDS_PROJECT = new Set(['code', 'search', 'scm', 'extensions', 'modeler', 'chat', 'members']);
@@ -328,6 +329,7 @@ function showOther(path) {
   showFile(viewer, owner.id, owner.others.get(path), () => P === owner && S.active === path);
 }
 function hideOther() {
+  reviewView?.closeDiff(); // a review diff in the editor area closes when a file opens
   const viewer = $('#viewer'), monaco = $('#monaco');
   if (viewer) hideFile(viewer);
   if (monaco) monaco.hidden = false;
@@ -346,6 +348,18 @@ function setFolderFiles(list) {
 async function loadFolderFiles(projectId) {
   const r = await get(`/api/folder/${projectId}`).catch(() => null);
   if (r && P?.id === projectId) setFolderFiles(r.files);
+  loadReviewCount(projectId);
+}
+// Review Changes (src/review): the number of files to review, as a badge on Source Control like VS Code's.
+function setReviewCount(n) {
+  S.reviewCount = n;
+  const el = $('#scm-badge'); if (!el) return;
+  el.textContent = n > 99 ? '99+' : String(n);
+  el.hidden = !n;
+}
+async function loadReviewCount(projectId) {
+  const r = await get(`/api/folder/${projectId}/review`).catch(() => null);
+  if (r && P?.id === projectId) setReviewCount(r.files.length);
 }
 async function openFile(path) {
   if (!P || !(filesMap(P.proj.doc).has(path) || isOther(path))) { toast('That file no longer exists', 'info'); return; }
@@ -1059,8 +1073,8 @@ function renderSearch() {
 }
 
 // ---------- Source control (GitHub sync) ----------
-let scmDispose = null;
-function disposeScm() { scmDispose?.(); scmDispose = null; }
+let scmDispose = null, reviewView = null;
+function disposeScm() { scmDispose?.(); scmDispose = null; reviewView?.dispose(); reviewView = null; }
 function renderScm() {
   const host = $('#view-scm'); if (!host) return;
   if (scmDispose) return;
@@ -1068,8 +1082,23 @@ function renderScm() {
     host.innerHTML = `<div class="page"><div class="page-in" style="max-width:640px"><div class="empty card" style="padding:40px;margin-top:40px">${icon('github', 28)}<div class="title">Open a project to sync it with GitHub</div><div class="muted">Or bring a repository in as a new project.</div><button class="btn primary" data-act="gh-import" style="margin-top:12px">${icon('download', 14)} Import from GitHub</button></div></div></div>`;
     return;
   }
-  host.innerHTML = '<div class="scm-host" data-own-events style="height:100%"></div>';
-  scmDispose = renderScmPage(host.firstChild, {
+  const linked = !!localStorage.getItem('kiln.folder.' + P.id);
+  host.innerHTML = `${linked ? '<div class="rv-host" data-own-events></div>' : ''}<div class="scm-host" data-own-events style="${linked ? 'flex:1;min-height:0' : 'height:100%'}"></div>`;
+  if (linked) {
+    host.style.display = 'flex'; host.style.flexDirection = 'column';
+    reviewView = mountReview(host.querySelector('.rv-host'), {
+      projectId: P.id, api: { get, post }, doc: P.proj.doc, canEdit, toast, onCount: setReviewCount,
+      stage: () => ({ viewer: $('#viewer'), monaco: $('#monaco') }),
+      openFile: (path) => openFile(path),
+      confirm: (text) => new Promise((done) => {
+        confirmDialog('Reject this file?', text, 'Delete', () => done(true), 'warning');
+        // Cancel, Esc or a click outside empties the layer: that is a No (Delete answers first, before the layer change is seen).
+        const mo = new MutationObserver(() => { if (!$('#layer #dlg-ok')) { mo.disconnect(); done(false); } });
+        mo.observe($('#layer'), { childList: true, subtree: true });
+      }),
+    });
+  }
+  scmDispose = renderScmPage(host.querySelector('.scm-host'), {
     projectId: P.id, role: ME().role, api: { get, post, put, del }, toast, openFile: (path) => { location.hash = 'code'; openFile(path); },
     onRealtime: (fn) => rt.on('project.github', fn),
   });
@@ -1307,6 +1336,7 @@ async function connectProject(id) {
   const gen = connectGen;
   S.project = id; localStorage.setItem('kiln.project', id);
   S.openTabs = []; S.active = null; S.openDirs = new Set(['src']);
+  setReviewCount(0);
   S.members = []; S.invites = []; S.lastInvite = null; // per-project settings; the old project's invite link must not show here
   if (!await loadBootstrap(id)) return; // a newer switch started while this one was loading
   const proj = openDoc('project:' + id);
@@ -1713,6 +1743,11 @@ document.addEventListener('drop', (e) => { const v = e.dataTransfer.getData('tex
 // ---------- Realtime pushes ----------
 rt.on('presence.update', (m) => { if (m.projectId !== S.project) return; S.online = m.online; for (const u of Object.values(U)) u.online = m.online.includes(u.id); renderOnline(); });
 rt.on('notification', (n) => { S.notifs.unshift(n); renderNotifs(); toast(n.text, n.icon || 'bell'); });
+rt.on('folder.review', (m) => {
+  if (m.projectId !== P?.id) return;
+  if (m.added) toast(`${m.added === 1 ? 'A file' : `${m.added} files`} changed outside Kiln. Review in Source Control to accept or reject.`, 'git-compare');
+  if (reviewView) reviewView.refresh(); else loadReviewCount(m.projectId);
+});
 rt.on('folder.status', (m) => { if (m.projectId !== P?.id) return; if (m.files) setFolderFiles(m.files); for (const t of folderStatusToasts(m)) toast(t.text, t.icon); });
 rt.on('project.member', async (m) => {
   if (m.projectId !== S.project) return;

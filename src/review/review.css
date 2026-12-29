@@ -1,0 +1,37 @@
+/* Review Changes: the section at the top of Source Control, and the diff in the editor area (review-view.js). */
+.rv { flex: none; font-size: 12px; color: var(--text); border-bottom: 1px solid var(--border); }
+.rv-head .rv-count { margin-left: 6px; height: 16px; font-size: 10px; }
+.rv-body { display: grid; gap: 6px; padding: 4px 8px 8px 12px; }
+.rv-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.rv-lbl { color: var(--text-2); font-size: 11px; }
+.rv-select { height: 24px; font-size: 12px; background: var(--bg-input); border-color: transparent; flex: 1; min-width: 120px; }
+.rv-mode .btn { height: 24px; font-size: 12px; padding: 0 8px; background: var(--bg-elev); }
+.rv-note { margin: 0; color: var(--text-3); font-size: 11px; line-height: 15px; }
+.rv-empty { margin: 0; color: var(--text-2); }
+.rv-list { display: grid; max-height: 40vh; overflow: auto; margin: 0 -8px 0 -12px; }
+.rv-row { display: flex; align-items: center; height: 22px; padding: 0 8px 0 12px; }
+.rv-row:hover, .rv-row:focus-within { background: var(--list-hover); }
+.rv-row.on { background: var(--bg-sel); }
+.rv-file { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 22px; text-align: left; }
+.rv-file:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
+.rv-name { white-space: nowrap; }
+.rv-dir { color: var(--text-3); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.rv-acts { display: none; gap: 2px; }
+.rv-row:hover .rv-acts, .rv-row:focus-within .rv-acts { display: flex; }
+.rv-acts .icon-btn { width: 22px; height: 22px; }
+.rv-st { width: 16px; text-align: center; font-weight: 600; font-size: 11px; }
+.rv-added { color: #73C991; }
+.rv-changed { color: #E2C08D; }
+.rv-deleted { color: #C74E39; }
+
+.rv-diff { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--bg-app); }
+.rv-bar { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-height: 32px; padding: 2px 8px; border-bottom: 1px solid var(--border); font-size: 12px; }
+.rv-bar .btn { height: 24px; font-size: 12px; padding: 0 8px; }
+.rv-bar .btn.ghost { background: var(--bg-elev); }
+.rv-bar .icon-btn { width: 24px; height: 24px; }
+.rv-path { display: flex; align-items: center; gap: 6px; font-weight: 600; margin-right: 8px; min-width: 0; }
+.rv-path span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-where { color: var(--text-2); margin-right: auto; }
+.rv-sep { width: 1px; height: 16px; background: var(--border-strong); margin: 0 4px; }
+.rv-cols { flex: none; display: grid; grid-template-columns: 1fr 1fr; padding: 2px 8px; color: var(--text-3); font-size: 11px; }
+.rv-editor { flex: 1; min-height: 0; }

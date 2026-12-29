@@ -1,5 +1,6 @@
 // Disk side of a folder link: which files load, safe paths, atomic writes, deletes. No Yjs and no database here.
 import { createHash, randomBytes } from 'node:crypto';
+import { watch } from 'node:fs';
 import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, sep } from 'node:path';
 import { legal } from '../../lib/project-files.js';
@@ -200,4 +201,42 @@ export async function copyNameFor(root, rel, label = 'Kiln copy') {
     if (!loc.skip && !loc.st) return candidate;
   }
   throw new Error('Could not find a free name for the Kiln copy.');
+}
+
+const MAX_WATCHED_DIRS = 2000;
+// Calls onChange(rel) when something under root changes (rel null: look at everything). Returns { close }.
+// On Linux, Node's recursive watch stops reporting a file once another program replaces it with a rename (as editors and
+// coding agents do), so there every folder gets a watcher of its own, and new folders get one as they appear.
+export function watchTree(root, onChange, onError = () => {}, linux = process.platform === 'linux') {
+  if (!linux) {
+    const w = watch(root, { recursive: true }, (_e, name) => onChange(name ? String(name).split(sep).join('/') : null));
+    w.on('error', onError);
+    return { close: () => w.close() };
+  }
+  const watchers = new Map(); // folder (relative, '' is root) -> its watcher
+  let closed = false;
+  const drop = (rel) => { for (const [d, w] of watchers) if (d === rel || d.startsWith(`${rel}/`)) { w.close(); watchers.delete(d); } };
+  const add = (rel) => {
+    if (closed || watchers.has(rel)) return;
+    if (watchers.size >= MAX_WATCHED_DIRS) return onError(new Error(`Kiln watches up to ${MAX_WATCHED_DIRS} folders; changes in the others show after a reload.`));
+    let w;
+    try {
+      w = watch(rel ? join(root, rel) : root, (_e, name) => {
+        if (!name) return onChange(null);
+        const p = rel ? `${rel}/${name}` : String(name);
+        if (IGNORED_DIRS.has(String(name))) return;
+        if (watchers.has(p)) { lstatOrNull(join(root, p)).then((st) => { if (!st?.isDirectory()) drop(p); }, () => {}); onChange(p); return; }
+        // A new folder: watch it, and look at everything once so the files already inside it load.
+        lstatOrNull(join(root, p)).then((st) => { if (st?.isDirectory() && !st.isSymbolicLink()) { add(p); onChange(null); } }, () => {});
+        onChange(p);
+      });
+    } catch (e) { if (!rel) onError(e); return; }
+    w.on('error', (e) => { w.close(); watchers.delete(rel); if (!rel) onError(e); });
+    watchers.set(rel, w);
+    readdir(rel ? join(root, rel) : root, { withFileTypes: true }).then((ents) => {
+      for (const ent of ents) if (ent.isDirectory() && !IGNORED_DIRS.has(ent.name)) add(rel ? `${rel}/${ent.name}` : ent.name);
+    }, () => {});
+  };
+  add('');
+  return { close() { closed = true; for (const w of watchers.values()) w.close(); watchers.clear(); } };
 }

@@ -10,7 +10,8 @@ import { requireRole, newId } from '../../lib/access.js';
 import { tx } from '../../lib/db.js';
 import { projectFiles } from '../../lib/project-files.js';
 import { legal } from '../../lib/project-files.js';
-import { canon, copyNameFor, ignoredPath, isUntitled, pictureType, readDisk, readRaw, removeText, RUN_FILE_LIMIT, RUN_TOTAL_LIMIT, rootState, scanFolder, sha, shaBytes, textOf, walkFiles, writeBytes, writeText } from './files.js';
+import { REVIEW_MIGRATION, createReview } from './review.js';
+import { canon, copyNameFor, ignoredPath, isUntitled, pictureType, readDisk, readRaw, removeText, RUN_FILE_LIMIT, RUN_TOTAL_LIMIT, rootState, scanFolder, sha, shaBytes, textOf, walkFiles, watchTree, writeBytes, writeText } from './files.js';
 
 const DEBOUNCE_MS = 500;
 const MAX_WAIT_MS = 5000; // under constant typing, at most one write-back per 5 s
@@ -40,7 +41,7 @@ export default {
     // 1: only files opened by name belong to the project, never everything in the folder (the home folder, a drive's root).
     id: 'folder-002',
     sql: 'ALTER TABLE folder_links ADD COLUMN single INTEGER NOT NULL DEFAULT 0;',
-  }],
+  }, REVIEW_MIGRATION],
 
   init(ctx) {
     const { db, log, router } = ctx;
@@ -64,6 +65,9 @@ export default {
     const trackedPaths = (projectId) => db.prepare('SELECT path FROM folder_files WHERE project_id = ?').all(projectId).map((r) => r.path);
     const linkRow = (projectId) => db.prepare('SELECT project_id AS projectId, owner_id AS ownerId, path, single FROM folder_links WHERE project_id = ?').get(projectId);
 
+    const review = createReview({ db, root: (projectId) => linkRow(projectId)?.path, files: (projectId) => sync().getProjectFiles(projectId) });
+    // A change Kiln's user did not type is kept for Review (review.js) with what the file held before.
+    const outside = (link, path, before) => { if (review.noteOutside(link.projectId, path, before)) link.reviewNew++; };
     const note = (link, text) => { link.notices.push(text); link.fresh.push(text); if (link.notices.length > MAX_NOTICES) link.notices.shift(); };
     // Kiln's text for a path right now (Yjs), so each decision sees the latest edit.
     const docText = async (link, path) => {
@@ -120,7 +124,7 @@ export default {
       if (disk === null) { // nothing on disk
         link.removed.delete(path);
         if (K === undefined) { setBase(link, path, null); return; }
-        if (B !== undefined && sha(K) === B) { await dropDoc(link, path); setBase(link, path, null); return; } // removed outside
+        if (B !== undefined && sha(K) === B) { outside(link, path, K); await dropDoc(link, path); setBase(link, path, null); return; } // removed outside
         await writeText(root, path, K, null); // new in Kiln, or edited in Kiln after the file went away
         setBase(link, path, sha(K));
         return;
@@ -134,6 +138,7 @@ export default {
           return;
         }
         link.removed.delete(path);
+        if (link.loaded && B === undefined) outside(link, path, null); // a new file made by another program
         await setDoc(link, path, disk.text); // not seen going in this process, or changed on disk: the file is real, load it
         setBase(link, path, dsha);
         return;
@@ -141,7 +146,8 @@ export default {
       const ksha = sha(K);
       if (ksha === dsha) { setBase(link, path, dsha); return; }
       if (B !== undefined && dsha === B) { await writeText(root, path, K, disk); setBase(link, path, ksha); return; } // Kiln edited
-      if (B !== undefined && ksha === B) { await setDoc(link, path, disk.text); setBase(link, path, dsha); return; } // disk edited
+      if (B !== undefined && ksha === B) { outside(link, path, K); await setDoc(link, path, disk.text); setBase(link, path, dsha); return; } // disk edited
+      outside(link, path, K); // Review shows the disk's text against Kiln's, so Reject puts Kiln's back
       await keepCopy(link, path, K); // both changed, or Kiln has text the disk already had: keep both
       await setDoc(link, path, disk.text);
       setBase(link, path, dsha);
@@ -182,6 +188,8 @@ export default {
         catch (e) { link.errors.set(p, e.message); log('warn', 'folder', p, e.message); }
       }
       if (!link.closed) keepAgreed(link);
+      link.loaded = true;
+      if (link.reviewNew) { ctx.hub.toUser(link.ownerId, { t: 'folder.review', projectId: link.projectId, added: link.reviewNew }); link.reviewNew = 0; }
       return finish(link, [...link.errors].map(([path, message]) => ({ path, message })));
     }
 
@@ -240,11 +248,13 @@ export default {
     // Starts watching a linked folder. The first pass is the caller's job (open or the startup pass).
     function start(row) {
       if (links.has(row.projectId)) return links.get(row.projectId);
-      const link = { projectId: row.projectId, ownerId: row.ownerId, root: row.path, single: !!row.single, last: new Map(), removed: new Set(), agreed: new Map(), others: new Map(), errors: new Map(), rootError: null, notices: [], fresh: [], errKey: '', dirty: new Set(), full: false, timer: null, firstAt: 0, queue: Promise.resolve(), closed: false, watcher: null, unsubscribe: null };
+      const link = { projectId: row.projectId, ownerId: row.ownerId, root: row.path, single: !!row.single, last: new Map(), removed: new Set(), agreed: new Map(), others: new Map(), errors: new Map(), rootError: null, notices: [], fresh: [], errKey: '', dirty: new Set(), full: false, timer: null, firstAt: 0, queue: Promise.resolve(), closed: false, watcher: null, unsubscribe: null, loaded: false, reviewNew: 0 };
       links.set(row.projectId, link);
       try {
-        link.watcher = watch(row.path, { recursive: !row.single }, (_event, name) => onDisk(link, name));
-        link.watcher.on('error', (e) => log('warn', 'folder watch', e.message));
+        if (row.single) {
+          link.watcher = watch(row.path, (_event, name) => onDisk(link, name));
+          link.watcher.on('error', (e) => log('warn', 'folder watch', e.message));
+        } else link.watcher = watchTree(row.path, (name) => onDisk(link, name), (e) => log('warn', 'folder watch', e.message));
       } catch (e) { log('warn', 'folder watch did not start', e.message); } // a missing folder is reported by the pass, not here
       link.unsubscribe = sync().onDocUpdate(`project:${row.projectId}`, () => schedule(link));
       return link;
@@ -300,6 +310,14 @@ export default {
       active: () => [...links.keys()], // project ids whose folder is being watched
       // For the run module: the folder a project is linked to (null when none), and what the disk holds at a path.
       linkRoot: (projectId) => linkRow(projectId)?.path ?? null,
+      // `checkpoint` in Kiln's terminal: Review compares with what the folder holds now. Null when the project has no folder.
+      checkpoint: async (projectId) => {
+        const row = linkRow(projectId);
+        if (!row || !enabled) return null;
+        const r = await review.setMode(projectId, 'checkpoint');
+        ctx.hub.toUser(row.ownerId, { t: 'folder.review', projectId, mode: r.mode });
+        return r;
+      },
       diskState: async (projectId, path) => {
         const row = linkRow(projectId);
         const raw = row ? await readRaw(row.path, path).catch(() => ({ skip: 'unreadable' })) : { skip: 'no folder' };
@@ -380,6 +398,20 @@ export default {
         const result = await enqueue(link, () => { clearTimeout(link.timer); link.timer = null; link.firstAt = 0; return runSync(link); });
         return { ...result, notices: [...link.notices] };
       });
+      // Review (review.js): the changed files, one file's two texts, Accept, and the mode (outside, checkpoint, head).
+      const reviewOf = async (params, user, role) => {
+        if (role) requireRole(db, params.projectId, user.id, role);
+        const row = ownLink(params.projectId, user);
+        await ensure(row);
+        return row.projectId;
+      };
+      router.get('/api/folder/:projectId/review', async ({ params, user }) => review.list(await reviewOf(params, user)));
+      router.get('/api/folder/:projectId/review/file', async ({ params, query, user }) => review.file(await reviewOf(params, user), query.path));
+      router.post('/api/folder/:projectId/review/accept', async ({ params, body, user }) => {
+        review.accept(await reviewOf(params, user, 'Editor'), body?.path, body?.base ?? null);
+        return { ok: true };
+      });
+      router.post('/api/folder/:projectId/review/mode', async ({ params, body, user }) => review.setMode(await reviewOf(params, user, 'Editor'), body?.mode));
       // Projects deleted here stop their watchers; the rows go with them (ON DELETE CASCADE).
       ctx.services.projects?.onProjectDeleted((projectId) => { const link = links.get(projectId); if (link) stopLink(link); });
       // A folder starts being watched when its project document is first loaded (opened, or edited by a connection).

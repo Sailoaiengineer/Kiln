@@ -21,6 +21,7 @@ const HELP = [
   '  cat <file>            print a file',
   '  languages             show which languages can run',
   '  run <file> [args...]  run a project file (Ctrl+C stops it)',
+  '  checkpoint            start a review: Source Control shows every change from now on',
   '  clear                 clear the screen',
   '  exit                  close this terminal',
 ].join('\r\n') + '\r\n';
@@ -88,6 +89,10 @@ export function initTerminal(ctx, runner) {
   const COMMANDS = {
     help: (term) => out(term, HELP),
     clear: (term) => out(term, CLEAR),
+    async checkpoint(term) {
+      if (!(await ctx.services.folder?.checkpoint(term.projectId))) throw new Error('this project is not a folder on this computer, so there is nothing to review');
+      out(term, 'Checkpoint set. Source Control shows every change from now on, to accept or reject.\n');
+    },
     exit: (term) => closeTerm(term, 0),
     async ls(term, [dir = '']) {
       const names = children([...(await runner.files(term.projectId)).keys()], normalize(dir));
