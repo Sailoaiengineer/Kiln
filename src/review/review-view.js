@@ -6,7 +6,8 @@ import { icon } from '../icons.js';
 import { languageForPath } from '../languages/registry.js';
 import { filesMap, createFile, deleteFile } from '../sync/files.js';
 import { changeSpan } from '../search-model.js';
-import { acceptBlock, rejectBlock, blocksOf, blockLabel, STATUS, modeNote } from './review-model.js';
+import { acceptBlock, rejectBlock, blocksOf, blockLabel, STATUS, modeNote, rejectEvery } from './review-model.js';
+import { isUntitled } from '../run/unsaved.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const FONT = "Menlo, Monaco, Consolas, 'Droid Sans Mono', 'Courier New', monospace";
@@ -48,6 +49,7 @@ export function mountReview(host, { projectId, api, doc, canEdit, stage, confirm
         ${n ? `<span class="badge rv-count">${n}</span>` : ''}
         <span class="sec-acts">
           <button class="icon-btn" data-rv="refresh" title="Refresh" aria-label="Refresh the review">${icon('refresh', 14)}</button>
+          ${canEdit() ? `<button class="icon-btn" data-rv="reject-all" title="Reject All" aria-label="Reject all changes" ${n ? '' : 'disabled'}>${icon('discard', 14)}</button>` : ''}
           ${canEdit() ? `<button class="icon-btn" data-rv="accept-all" title="Accept All" aria-label="Accept all changes" ${n ? '' : 'disabled'}>${icon('check-all', 14)}</button>` : ''}
         </span>
       </div>
@@ -93,6 +95,14 @@ export function mountReview(host, { projectId, api, doc, canEdit, stage, confirm
       if (live(path) !== null) deleteFile(doc, path);
     } else if (now === null) createFile(doc, path, base);
     else setText(path, base);
+    await refresh();
+  }
+  // Reject All (review-model.js rejectEvery): one question, then every listed file is put back as Reject does it.
+  async function rejectAll() {
+    const left = await rejectEvery(S.files, { live, confirm, untitled: isUntitled, getBase: async (p) => (await getFile(p)).base,
+      del: (p) => deleteFile(doc, p), create: (p, text) => createFile(doc, p, text), set: setText });
+    if (left == null) return;
+    if (left) toast(`${left === 1 ? '1 file' : `${left} files`} changed before you answered, so ${left === 1 ? 'it was' : 'they were'} left as ${left === 1 ? 'it is' : 'they are'}. Reject ${left === 1 ? 'it' : 'them'} one by one.`, 'info');
     await refresh();
   }
   // One small edit (Yjs), like typing: a teammate's or the person's edit in another place of the file is kept.
@@ -258,6 +268,7 @@ export function mountReview(host, { projectId, api, doc, canEdit, stage, confirm
     else if (a === 'checkpoint') act(() => setMode('checkpoint').then(() => toast('Checkpoint set. Every change from now on shows here.', 'circle-check')));
     else if (a === 'accept-file') act(() => acceptFile(path));
     else if (a === 'reject-file') act(() => rejectFile(path));
+    else if (a === 'reject-all') act(rejectAll);
     else if (a === 'accept-all') act(async () => {
       for (const f of [...S.files]) await api.post(`/api/folder/${projectId}/review/accept`, { path: f.path, base: live(f.path) });
       if (diff) { diff.base = live(diff.path) ?? ''; diff.models.original.setValue(diff.base); }

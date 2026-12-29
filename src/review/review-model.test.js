@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { acceptBlock, rejectBlock, blocksOf, blockLabel, modeNote } from './review-model.js';
+import * as Y from 'yjs';
+import { acceptBlock, rejectBlock, blocksOf, blockLabel, modeNote, rejectAllStep, rejectAllQuestion, rejectEvery } from './review-model.js';
+import { filesMap, createFile, deleteFile } from '../sync/files.js';
+import { changeSpan } from '../search-model.js';
+import { isUntitled } from '../run/unsaved.js';
 
 // A small line diff (LCS) that gives blocks the way Monaco does: [start, end) on each side.
 function diffBlocks(a, b) {
@@ -62,4 +66,67 @@ test('the note says what the list compares with', () => {
   assert.match(modeNote({ mode: 'outside' }, false), /outside Kiln/);
   assert.match(modeNote({ mode: 'head' }, true), /last Git commit/);
   assert.match(modeNote({ mode: 'checkpoint', at: null }, true), /checkpoint \(kept with Git\)/);
+});
+
+// Reject All, with a real project document and the same file steps the Review view uses.
+function project(files) {
+  const doc = new Y.Doc();
+  for (const [p, t] of Object.entries(files)) createFile(doc, p, t);
+  const live = (p) => filesMap(doc).get(p)?.toString() ?? null;
+  const set = (p, text) => { const yt = filesMap(doc).get(p); const c = changeSpan(yt.toString(), text); doc.transact(() => { if (c.del) yt.delete(c.start, c.del); if (c.ins) yt.insert(c.start, c.ins); }); };
+  return { doc, live, h: (bases, extra = {}) => ({ live, untitled: isUntitled, getBase: async (p) => bases[p], confirm: async () => true,
+    del: (p) => deleteFile(doc, p), create: (p, t) => createFile(doc, p, t), set, ...extra }) };
+}
+
+test('Reject All asks once, then puts every listed file back: old text, deleted file back, new file gone', async () => {
+  const { live, h } = project({ 'a.js': 'one\nTWO\nthree', 'new.txt': 'made by Claude', 'keep.md': 'not in the review', 'Untitled-1': 'my draft' });
+  const files = [{ path: 'a.js', status: 'changed' }, { path: 'new.txt', status: 'added' }, { path: 'gone.py', status: 'deleted' }, { path: 'Untitled-1', status: 'changed' }];
+  const asked = [];
+  const left = await rejectEvery(files, h({ 'a.js': 'one\ntwo\nthree', 'new.txt': null, 'gone.py': 'print(1)\n', 'Untitled-1': '' }, { confirm: async (q) => { asked.push(q); return true; } }));
+  assert.equal(left, 0);
+  assert.equal(asked.length, 1, 'one question for every file, also the new one');
+  assert.match(asked[0], /Reject every change in 3 files\? The old files come back\. 1 new file is deleted from the folder\./);
+  assert.equal(live('a.js'), 'one\ntwo\nthree');
+  assert.equal(live('new.txt'), null);
+  assert.equal(live('gone.py'), 'print(1)\n');
+  assert.equal(live('keep.md'), 'not in the review', 'files not listed are not touched');
+  assert.equal(live('Untitled-1'), 'my draft', 'an Untitled (unsaved) file is never touched');
+});
+
+test('Reject All does nothing when the person says no, or when there is nothing to reject', async () => {
+  const { live, h } = project({ 'a.js': 'new' });
+  assert.equal(await rejectEvery([{ path: 'a.js', status: 'changed' }], h({ 'a.js': 'old' }, { confirm: async () => false })), null);
+  assert.equal(live('a.js'), 'new');
+  let asked = 0;
+  assert.equal(await rejectEvery([{ path: 'Untitled-2', status: 'changed' }], h({}, { confirm: async () => { asked++; return true; } })), null);
+  assert.equal(await rejectEvery([], h({})), null);
+  assert.equal(asked, 0, 'no question when only Untitled files are listed');
+});
+
+test('a file that changes before the answer, or while others are put back, is left as it is', async () => {
+  const { doc, live, h } = project({ 'a.js': 'claude a', 'b.js': 'claude b', 'c.js': 'claude c' });
+  const files = ['a.js', 'b.js', 'c.js'].map((path) => ({ path, status: 'changed' }));
+  const bases = { 'a.js': 'old a', 'b.js': 'old b', 'c.js': 'old c' };
+  const typing = (p, more) => filesMap(doc).get(p).insert(filesMap(doc).get(p).length, more);
+  const left = await rejectEvery(files, h(bases, {
+    confirm: async () => { typing('a.js', ' and my words'); return true; }, // the person typed while the question was open
+    getBase: async (p) => { if (p === 'b.js') typing('c.js', '!'); return bases[p]; }, // and c.js changed while b.js was read
+  }));
+  assert.equal(left, 2);
+  assert.equal(live('a.js'), 'claude a and my words');
+  assert.equal(live('b.js'), 'old b');
+  assert.equal(live('c.js'), 'claude c!');
+});
+
+test('the Reject All step for each case', () => {
+  const never = () => false;
+  assert.equal(rejectAllStep('a', 'old', 'x', 'x', never), 'set');
+  assert.equal(rejectAllStep('a', 'x', 'x', 'x', never), 'none');
+  assert.equal(rejectAllStep('a', null, 'x', 'x', never), 'delete');
+  assert.equal(rejectAllStep('a', null, null, null, never), 'none');
+  assert.equal(rejectAllStep('a', 'old', null, null, never), 'create');
+  assert.equal(rejectAllStep('a', 'old', 'x', 'y', never), 'skip');
+  assert.equal(rejectAllStep('Untitled-1', 'old', 'x', 'x', isUntitled), 'skip');
+  assert.equal(rejectAllQuestion([{ status: 'changed' }]), 'Reject every change in 1 file? The old files come back. A file that changes before you answer is left as it is.');
+  assert.match(rejectAllQuestion([{ status: 'added' }, { status: 'added' }]), /2 new files are deleted/);
 });
