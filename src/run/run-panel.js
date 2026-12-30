@@ -25,7 +25,8 @@ const extOf = (p) => (/\.([^./]+)$/.exec(p)?.[1] ?? '').toLowerCase();
 // pageFor(path) -> the page a website file shows in the preview, or null. Run on such a file opens that page.
 // canRun() says if this user may run code. onNoFile() runs when no tab is open; onNotRunnable(path) when the open file
 // cannot run. The host shows a list of files to pick from in both cases.
-export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocation, onDiagnostics, onPreview, me, resolveRun, pageFor, canRun, onNoFile, onNotRunnable }) {
+// onApi() runs each time the API tab is shown (src/apitester draws into apiHost).
+export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocation, onDiagnostics, onPreview, me, resolveRun, pageFor, canRun, onNoFile, onNotRunnable, onApi }) {
   const panel = host;
   const main = host.parentElement; // #main: the height of the panel is a share of it
   panel.classList.add('run-panel');
@@ -39,6 +40,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
         <button class="tab" role="tab" id="run-tab-output" aria-controls="run-view-output" data-tab="output" aria-selected="true" tabindex="0">Output</button>
         <button class="tab" role="tab" id="run-tab-debug" aria-controls="run-view-debug" data-tab="debug" aria-selected="false" tabindex="-1">Debug Console</button>
         <button class="tab" role="tab" id="run-tab-terminal" aria-controls="run-view-terminal" data-tab="terminal" aria-selected="false" tabindex="-1">Terminal</button>
+        <button class="tab" role="tab" id="run-tab-api" aria-controls="run-view-api" data-tab="api" aria-selected="false" tabindex="-1">API</button>
       </div>
       <div class="run-acts">
         <span class="run-status" role="status" aria-live="polite"></span>
@@ -71,6 +73,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
         <div class="run-xterm run-out"></div>
       </div>
       <div class="run-view run-dbg" role="tabpanel" id="run-view-debug" aria-labelledby="run-tab-debug" hidden></div>
+      <div class="run-view run-api" role="tabpanel" id="run-view-api" aria-labelledby="run-tab-api" hidden></div>
       <div class="run-view" role="tabpanel" id="run-view-terminal" aria-labelledby="run-tab-terminal" hidden>
         <div class="run-share-bar"><span class="run-people" aria-live="polite"></span></div>
         <div class="run-xterm run-pty"></div>
@@ -495,6 +498,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     actsTerm.hidden = name !== 'terminal';
     syncPicker();
     if (name === 'output') ensureOut();
+    if (name === 'api') onApi?.();
     if (name === 'terminal') refreshShared();
     if (name === 'terminal' && !pty) {
       pty = createTerminal(ptyHost, {
@@ -633,6 +637,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     newTerminal,
     refresh,
     debugHost: dbgHost, // the Debug Console tab; the preview mounts its console here
+    apiHost: $('.run-api'), // the API tab (src/apitester)
     toggleTerminal() { if (!panel.hidden && view === 'terminal') toggle(false); else show('terminal'); },
     dispose() {
       offs.forEach((off) => off());

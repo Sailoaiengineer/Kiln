@@ -1,0 +1,25 @@
+/* API tester: the API tab of the bottom panel (apitester-view.js). */
+.run-api { overflow: auto; }
+.ap { display: flex; flex-direction: column; gap: 6px; padding: 6px 12px 8px; min-height: 100%; font-size: 12px; }
+.ap-bar, .ap-saved { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ap-method, .ap-pick { height: 26px; font-size: 12px; background: var(--bg-input); }
+.ap-url { flex: 1; min-width: 200px; height: 26px; font-size: 12px; }
+.ap-name { width: 160px; height: 24px; font-size: 12px; }
+.ap .btn { height: 26px; font-size: 12px; padding: 0 10px; }
+.ap-lbl { color: var(--text-2); font-size: 11px; }
+.ap-split { flex: 1; min-height: 120px; display: grid; grid-template-columns: minmax(200px, 2fr) 3fr; gap: 12px; }
+.ap-req { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ap-text { flex: 1; min-height: 48px; resize: vertical; font-size: 12px; padding: 4px 6px; }
+.ap-res { min-width: 0; overflow: auto; border-left: 1px solid var(--border); padding-left: 12px; }
+.ap-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+.ap-code { font-weight: 600; }
+.ap-ok { color: #89d185; } .ap-moved { color: #cca700; } .ap-bad { color: #f48771; }
+.ap-meta, .ap-empty { color: var(--text-3); margin: 0; }
+.ap-empty { padding: 8px 0; }
+.ap-tabs { display: flex; gap: 2px; margin-left: auto; }
+.ap-tab { padding: 2px 8px; border-radius: 3px; color: var(--text-2); }
+.ap-tab[aria-selected="true"] { color: var(--text); background: var(--bg-sel); }
+.ap-pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 12px; }
+.ap-heads { border-collapse: collapse; font-size: 12px; }
+.ap-heads th { text-align: left; font-weight: 600; padding: 1px 12px 1px 0; vertical-align: top; white-space: nowrap; }
+.ap-heads td { word-break: break-all; }

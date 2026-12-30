@@ -42,6 +42,8 @@ import { isSvg, showSvg, hideSvg } from './folder/svg-view.js';
 import { mountHistory } from './history/panel.js';
 import { mountReview } from './review/review-view.js';
 import { mountGit } from './git/git-view.js';
+import { mountApiTester } from './apitester/apitester-view.js';
+import './apitester/apitester.css';
 import './git/git.css';
 import { createDebugger } from './debug/debug-view.js';
 import { isNotebook, showNotebook, closeNotebook, closeAllNotebooks, setNotebookHost } from './notebook/notebook-view.js';
@@ -699,9 +701,11 @@ function ensureRunPanel() {
     canRun: () => canEdit(),
     onNoFile: () => chooseFileToRun('Which file to run?', { newIfNone: true }),
     onNotRunnable: (path) => chooseFileToRun(notRunnableText(path)),
+    onApi: () => { apiTester ??= mountApiTester(runPanel.apiHost, { api: { get, post }, project: () => (P ? { id: P.id, linked: !!localStorage.getItem('kiln.folder.' + P.id), canEdit: canEdit() } : null) }); apiTester.render(); },
   });
   return runPanel;
 }
+let apiTester = null; // the API tab of the panel (src/apitester), made the first time it is shown
 let preview = null;
 // The Debug Console tab holds two consoles: the live preview's and the debugger's (src/debug), each in its own part.
 function debugPart(name) {
@@ -1481,7 +1485,7 @@ function route() {
   if (location.hash.slice(1) !== r && !(r === 'prefs' && location.hash === '#members')) history.replaceState(null, '', '#' + r);
   S.route = r;
   const app = $('#app');
-  if (r === 'signin') { disconnectProject(); bg3d?.dispose(); bg3d = null; runPanel?.dispose(); runPanel = null; historyPanel?.dispose(); historyPanel = null; M?.dispose(); M = mP = assetClient = null; app.innerHTML = signinHtml(); initSigninArt(); loadProviders(); return; }
+  if (r === 'signin') { disconnectProject(); bg3d?.dispose(); bg3d = null; runPanel?.dispose(); runPanel = null; apiTester = null; historyPanel?.dispose(); historyPanel = null; M?.dispose(); M = mP = assetClient = null; app.innerHTML = signinHtml(); initSigninArt(); loadProviders(); return; }
   if (!$('.shell')) { signinBg3d?.dispose(); signinBg3d = null; app.innerHTML = shellHtml(); ensureBg3d(); initDivider(); initShell(); renderNotifs(); renderOnline(); }
   closeLayer();
   const work = isWork();
@@ -1923,6 +1927,7 @@ function registerShellCommands() {
     { id: 'workbench.view.explorer', title: 'Show Explorer', category: 'View', keys: 'Ctrl+Shift+E', when: () => !!P, run: () => showView('code') },
     { id: 'workbench.view.search', title: 'Show Search', category: 'View', keys: 'Ctrl+Shift+F', when: () => !!P, run: () => showView('search') },
     { id: 'workbench.view.scm', title: 'Show Source Control', category: 'View', keys: 'Ctrl+Shift+G', when: () => !!P, run: () => showView('scm') },
+    { id: 'kiln.apiTester.open', title: 'Open API Tester', category: 'View', when: () => !!P, run: () => ensureRunPanel().show('api') },
     { id: 'workbench.view.chat', title: 'Chat: Open Chat', category: 'View', keys: 'Ctrl+Alt+I', when: () => !!P, run: () => showView('chat') },
     { id: 'workbench.view.extensions', title: 'Show Extensions', category: 'View', keys: 'Ctrl+Shift+X', when: () => !!P, run: () => showView('extensions') },
     { id: 'kiln.signOut', title: 'Sign Out', category: 'File', when: () => !auth.isLocalOnly(), run: () => A['sign-out']() },

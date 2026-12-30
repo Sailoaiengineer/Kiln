@@ -12,6 +12,7 @@ import { projectFiles } from '../../lib/project-files.js';
 import { legal } from '../../lib/project-files.js';
 import { REVIEW_MIGRATION, createReview } from './review.js';
 import { createGit } from './git.js';
+import { APITESTER_MIGRATION, createSaved, send as sendRequest } from './apitester.js';
 import { canon, copyNameFor, ignoredPath, isUntitled, locate, pictureType, readDisk, readRaw, removeText, RUN_FILE_LIMIT, RUN_TOTAL_LIMIT, rootState, scanFolder, sha, shaBytes, textOf, walkFiles, watchTree, writeBytes, writeText } from './files.js';
 
 const DEBOUNCE_MS = 500;
@@ -42,7 +43,7 @@ export default {
     // 1: only files opened by name belong to the project, never everything in the folder (the home folder, a drive's root).
     id: 'folder-002',
     sql: 'ALTER TABLE folder_links ADD COLUMN single INTEGER NOT NULL DEFAULT 0;',
-  }, REVIEW_MIGRATION],
+  }, REVIEW_MIGRATION, APITESTER_MIGRATION],
 
   init(ctx) {
     const { db, log, router } = ctx;
@@ -67,6 +68,7 @@ export default {
     const linkRow = (projectId) => db.prepare('SELECT project_id AS projectId, owner_id AS ownerId, path, single FROM folder_links WHERE project_id = ?').get(projectId);
 
     const git = createGit({ root: (projectId) => linkRow(projectId)?.path });
+    const savedRequests = createSaved(db);
     const review = createReview({ db, root: (projectId) => linkRow(projectId)?.path, files: (projectId) => sync().getProjectFiles(projectId) });
     // A change Kiln's user did not type is kept for Review (review.js) with what the file held before.
     const outside = (link, path, before) => { if (review.noteOutside(link.projectId, path, before)) link.reviewNew++; };
@@ -426,6 +428,11 @@ export default {
       router.get('/api/folder/:projectId/git', async ({ params, user }) => git.info(await reviewOf(params, user)));
       router.post('/api/folder/:projectId/git/revert', async ({ params, body, user }) => git.revert(await reviewOf(params, user, 'Editor'), body?.sha));
       router.post('/api/folder/:projectId/git/undo-last', async ({ params, body, user }) => git.undoLast(await reviewOf(params, user, 'Editor'), body?.sha, body?.confirmed));
+      // API tester (apitester.js): send one request from this computer; saved requests per project.
+      router.post('/api/folder/:projectId/http/send', async ({ params, body, user }) => { await reviewOf(params, user, 'Editor'); return sendRequest(body); });
+      router.get('/api/folder/:projectId/http/requests', async ({ params, user }) => savedRequests.list(await reviewOf(params, user)));
+      router.post('/api/folder/:projectId/http/requests', async ({ params, body, user }) => savedRequests.save(await reviewOf(params, user, 'Editor'), body));
+      router.post('/api/folder/:projectId/http/requests/delete', async ({ params, body, user }) => savedRequests.remove(await reviewOf(params, user, 'Editor'), body?.name));
       router.post('/api/folder/:projectId/git/switch', async ({ params, body, user }) => git.switchBranch(await reviewOf(params, user, 'Editor'), body?.branch));
       // Projects deleted here stop their watchers; the rows go with them (ON DELETE CASCADE).
       ctx.services.projects?.onProjectDeleted((projectId) => { const link = links.get(projectId); if (link) stopLink(link); });
