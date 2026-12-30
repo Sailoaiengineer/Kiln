@@ -11,6 +11,7 @@ import { tx } from '../../lib/db.js';
 import { projectFiles } from '../../lib/project-files.js';
 import { legal } from '../../lib/project-files.js';
 import { REVIEW_MIGRATION, createReview } from './review.js';
+import { createGit } from './git.js';
 import { canon, copyNameFor, ignoredPath, isUntitled, locate, pictureType, readDisk, readRaw, removeText, RUN_FILE_LIMIT, RUN_TOTAL_LIMIT, rootState, scanFolder, sha, shaBytes, textOf, walkFiles, watchTree, writeBytes, writeText } from './files.js';
 
 const DEBOUNCE_MS = 500;
@@ -65,6 +66,7 @@ export default {
     const trackedPaths = (projectId) => db.prepare('SELECT path FROM folder_files WHERE project_id = ?').all(projectId).map((r) => r.path);
     const linkRow = (projectId) => db.prepare('SELECT project_id AS projectId, owner_id AS ownerId, path, single FROM folder_links WHERE project_id = ?').get(projectId);
 
+    const git = createGit({ root: (projectId) => linkRow(projectId)?.path });
     const review = createReview({ db, root: (projectId) => linkRow(projectId)?.path, files: (projectId) => sync().getProjectFiles(projectId) });
     // A change Kiln's user did not type is kept for Review (review.js) with what the file held before.
     const outside = (link, path, before) => { if (review.noteOutside(link.projectId, path, before)) link.reviewNew++; };
@@ -420,6 +422,11 @@ export default {
         return { ok: true };
       });
       router.post('/api/folder/:projectId/review/mode', async ({ params, body, user }) => review.setMode(await reviewOf(params, user, 'Editor'), body?.mode));
+      // Git (git.js): history, branches, switch branch, revert a commit, undo the last unpushed commit. The folder watcher loads what git changes.
+      router.get('/api/folder/:projectId/git', async ({ params, user }) => git.info(await reviewOf(params, user)));
+      router.post('/api/folder/:projectId/git/revert', async ({ params, body, user }) => git.revert(await reviewOf(params, user, 'Editor'), body?.sha));
+      router.post('/api/folder/:projectId/git/undo-last', async ({ params, body, user }) => git.undoLast(await reviewOf(params, user, 'Editor'), body?.sha, body?.confirmed));
+      router.post('/api/folder/:projectId/git/switch', async ({ params, body, user }) => git.switchBranch(await reviewOf(params, user, 'Editor'), body?.branch));
       // Projects deleted here stop their watchers; the rows go with them (ON DELETE CASCADE).
       ctx.services.projects?.onProjectDeleted((projectId) => { const link = links.get(projectId); if (link) stopLink(link); });
       // A folder starts being watched when its project document is first loaded (opened, or edited by a connection).

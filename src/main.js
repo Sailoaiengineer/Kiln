@@ -41,6 +41,8 @@ import { hideFile, showFile } from './folder/file-viewer.js';
 import { isSvg, showSvg, hideSvg } from './folder/svg-view.js';
 import { mountHistory } from './history/panel.js';
 import { mountReview } from './review/review-view.js';
+import { mountGit } from './git/git-view.js';
+import './git/git.css';
 import { createDebugger } from './debug/debug-view.js';
 import { isNotebook, showNotebook, closeNotebook, closeAllNotebooks, setNotebookHost } from './notebook/notebook-view.js';
 import { desktopSignIn, startDesktopSignIn, cancelDesktopSignIn, showSignInSetup } from './account/oauth-desktop.js';
@@ -1146,8 +1148,8 @@ function renderSearch() {
 }
 
 // ---------- Source control (GitHub sync) ----------
-let scmDispose = null, reviewView = null;
-function disposeScm() { scmDispose?.(); scmDispose = null; reviewView?.dispose(); reviewView = null; }
+let scmDispose = null, reviewView = null, gitView = null;
+function disposeScm() { scmDispose?.(); scmDispose = null; reviewView?.dispose(); reviewView = null; gitView?.dispose(); gitView = null; }
 function renderScm() {
   const host = $('#view-scm'); if (!host) return;
   if (scmDispose) return;
@@ -1156,7 +1158,7 @@ function renderScm() {
     return;
   }
   const linked = !!localStorage.getItem('kiln.folder.' + P.id);
-  host.innerHTML = `${linked ? '<div class="rv-host" data-own-events></div>' : ''}<div class="scm-host" data-own-events style="${linked ? 'flex:1;min-height:0' : 'height:100%'}"></div>`;
+  host.innerHTML = `${linked ? '<div class="rv-host" data-own-events></div><div class="gv-host" data-own-events></div>' : ''}<div class="scm-host" data-own-events style="${linked ? 'flex:1;min-height:0' : 'height:100%'}"></div>`;
   if (linked) {
     host.style.display = 'flex'; host.style.flexDirection = 'column';
     reviewView = mountReview(host.querySelector('.rv-host'), {
@@ -1170,6 +1172,7 @@ function renderScm() {
         mo.observe($('#layer'), { childList: true, subtree: true });
       }),
     });
+    gitView = mountGit(host.querySelector('.gv-host'), { projectId: P.id, api: { get, post }, canEdit, toast, icon, confirm: askYes });
   }
   scmDispose = renderScmPage(host.querySelector('.scm-host'), {
     projectId: P.id, role: ME().role, api: { get, post, put, del }, toast, openFile: (path) => { location.hash = 'code'; openFile(path); },
@@ -1308,6 +1311,14 @@ function dialog(title, body, foot = '', wide = false, ic = 'info') {
   ($('#layer .dialog input:not([readonly]), #layer .dialog textarea') || $('#layer .dialog .dlg-f .btn.primary') || $('#layer .dialog button'))?.focus();
 }
 // Confirm dialog: "Delete" / "Cancel" style. The OK button is primary, so Enter runs it.
+// confirmDialog as a promise: true for the OK button, false for Cancel, Esc or a click outside (the layer empties).
+function askYes(title, text, okLabel) {
+  return new Promise((done) => {
+    confirmDialog(title, text, okLabel, () => done(true), 'warning');
+    const mo = new MutationObserver(() => { if (!$('#layer #dlg-ok')) { mo.disconnect(); done(false); } });
+    mo.observe($('#layer'), { childList: true, subtree: true });
+  });
+}
 function confirmDialog(title, text, okLabel, onOk, ic = 'info') {
   dialog(title, `<p>${esc(text)}</p>`, `<button class="btn primary" id="dlg-ok">${esc(okLabel)}</button><button class="btn ghost" data-act="close">Cancel</button>`, false, ic);
   $('#dlg-ok').onclick = () => { closeLayer(); onOk(); };
