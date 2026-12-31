@@ -1,5 +1,6 @@
 import './history.css';
 import { icon } from '../icons.js';
+import { loadMonaco } from '../vscode/start.js';
 import { createHistoryApi, historyErrorMessage } from './history-api.js';
 import {
   relativeTime, absoluteTime, sizeChange, reasonLabel, canRestore, sortDeleted, fileName, dirName, toMs,
@@ -7,9 +8,6 @@ import {
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-// editor.js registers the 'kiln-dark' theme and the Monaco workers, so load it first.
-let monacoP = null;
-const loadMonaco = () => (monacoP ??= Promise.all([import('../editor.js'), import('monaco-editor')]).then(([ed, m]) => ({ ed, m })));
 // Timeline groups: "Today", "Yesterday", then the date.
 function dayLabel(ts) {
   const d = new Date(toMs(ts));

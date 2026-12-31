@@ -1,0 +1,193 @@
+// VS Code's editor, side views and extension system inside Kiln's shell. Same exports as ../editor.js, so main.js drives either one.
+// Files are the project's real folder on disk; the server keeps that folder and the project the same (server/modules/exthost/mirror.js).
+import './workbench.css';
+import '@codingame/monaco-vscode-theme-defaults-default-extension';
+import * as monaco from '@codingame/monaco-vscode-editor-api';
+import {
+  initialize, getService, ICodeEditorService, ICommandService, IEditorGroupsService, IEditorService, IExtensionService, IFileService,
+  IPaneCompositePartService, IViewDescriptorService, IWorkbenchLayoutService,
+} from '@codingame/monaco-vscode-api';
+import viewsService, { attachPart, onPartVisibilityChange, isPartVisibile, Parts, ViewContainerLocation } from '@codingame/monaco-vscode-views-service-override';
+import { createIndexedDBProviders } from '@codingame/monaco-vscode-files-service-override';
+import baseService from '@codingame/monaco-vscode-base-service-override';
+import hostService from '@codingame/monaco-vscode-host-service-override';
+import filesService from '@codingame/monaco-vscode-files-service-override';
+import layoutService from '@codingame/monaco-vscode-layout-service-override';
+import environmentService from '@codingame/monaco-vscode-environment-service-override';
+import extensionsService from '@codingame/monaco-vscode-extensions-service-override';
+import explorerService from '@codingame/monaco-vscode-explorer-service-override';
+import quickaccessService from '@codingame/monaco-vscode-quickaccess-service-override';
+import extensionGalleryService from '@codingame/monaco-vscode-extension-gallery-service-override';
+import remoteAgentService from '@codingame/monaco-vscode-remote-agent-service-override';
+import configurationService from '@codingame/monaco-vscode-configuration-service-override';
+import keybindingsService from '@codingame/monaco-vscode-keybindings-service-override';
+import modelService from '@codingame/monaco-vscode-model-service-override';
+import notificationsService from '@codingame/monaco-vscode-notifications-service-override';
+import dialogsService from '@codingame/monaco-vscode-dialogs-service-override';
+import textmateService from '@codingame/monaco-vscode-textmate-service-override';
+import themeService from '@codingame/monaco-vscode-theme-service-override';
+import languagesService from '@codingame/monaco-vscode-languages-service-override';
+import logService from '@codingame/monaco-vscode-log-service-override';
+import storageService from '@codingame/monaco-vscode-storage-service-override';
+import lifecycleService from '@codingame/monaco-vscode-lifecycle-service-override';
+import workspaceTrustService from '@codingame/monaco-vscode-workspace-trust-service-override';
+import workingCopyService from '@codingame/monaco-vscode-working-copy-service-override';
+import viewStatusBarService from '@codingame/monaco-vscode-view-status-bar-service-override';
+import secretStorageService from '@codingame/monaco-vscode-secret-storage-service-override';
+import authenticationService from '@codingame/monaco-vscode-authentication-service-override';
+import userDataProfileService from '@codingame/monaco-vscode-user-data-profile-service-override';
+import preferencesService from '@codingame/monaco-vscode-preferences-service-override';
+import outputService from '@codingame/monaco-vscode-output-service-override';
+import terminalService from '@codingame/monaco-vscode-terminal-service-override';
+import scmService from '@codingame/monaco-vscode-scm-service-override';
+import markersService from '@codingame/monaco-vscode-markers-service-override';
+import snippetsService from '@codingame/monaco-vscode-snippets-service-override';
+import EditorWorker from '@codingame/monaco-vscode-editor-api/esm/vs/editor/editor.worker?worker';
+import TextMateWorker from '@codingame/monaco-vscode-textmate-service-override/worker?worker';
+import { toMonacoMarkers } from '../run/diagnostics.js';
+import { languageForPath } from '../languages/registry.js';
+
+export { monaco };
+export const langOf = (p) => languageForPath(p).id;
+const STORE_ID = 'workbench.view.extensions';
+let host, hooks, svc, root, cursorSub = null, cursorFn = null;
+
+const uriOf = (path) => root.with({ path: root.path + '/' + path });
+const pathOf = (uri) => (uri?.scheme === root.scheme && uri.path.toLowerCase().startsWith(root.path.toLowerCase() + '/') ? uri.path.slice(root.path.length + 1) : null);
+
+const DEFAULTS = {
+  'workbench.colorTheme': 'Default Dark Modern',
+  'files.autoSave': 'afterDelay', 'files.autoSaveDelay': 300, // Kiln saves as you type
+  'editor.fontSize': 14, 'editor.lineHeight': 19, 'editor.minimap.enabled': false,
+  'extensions.ignoreRecommendations': true, 'extensions.autoUpdate': false, // nothing is downloaded unless the person asks
+  'telemetry.telemetryLevel': 'off', 'workbench.startupEditor': 'none', 'workbench.tips.enabled': false,
+};
+
+export async function start(h, k) {
+  host = h; hooks = k;
+  self.MonacoEnvironment = { getWorker: (_, label) => (label === 'TextMateWorker' ? new TextMateWorker() : new EditorWorker()) };
+  const folder = ('/' + host.folder.replaceAll('\\', '/').replace(/^\//, '')).replace(/^\/[A-Z]:/, (d) => d.toLowerCase());
+  root = monaco.Uri.from({ scheme: 'vscode-remote', authority: host.authority, path: folder });
+  await createIndexedDBProviders(); // settings and extension choices survive a restart
+  const el = document.body.appendChild(Object.assign(document.createElement('div'), { id: 'vs-root' }));
+  await initialize({
+    ...baseService(), ...hostService(), ...filesService(), ...layoutService(), ...environmentService(), ...extensionsService(), ...explorerService(),
+    ...quickaccessService(), ...extensionGalleryService({ webOnly: false }), ...remoteAgentService({ scanRemoteExtensions: true }),
+    ...configurationService(), ...keybindingsService(), ...modelService(), ...notificationsService(), ...dialogsService(), ...textmateService(),
+    ...themeService(), ...languagesService(), ...logService(), ...storageService(), ...lifecycleService(), ...workspaceTrustService(),
+    ...workingCopyService(), ...viewStatusBarService(), ...secretStorageService(), ...authenticationService(), ...userDataProfileService(),
+    ...preferencesService(), ...outputService(), ...terminalService(), ...scmService(), ...markersService(), ...snippetsService(),
+    ...viewsService(async () => undefined),
+  }, el, {
+    remoteAuthority: host.authority, connectionToken: host.token,
+    workspaceProvider: { workspace: { folderUri: root }, open: async () => false },
+    configurationDefaults: DEFAULTS,
+    productConfiguration: {
+      nameShort: 'Kiln', nameLong: 'Kiln', commit: host.commit, quality: host.quality,
+      extensionsGallery: {
+        serviceUrl: 'https://open-vsx.org/vscode/gallery', resourceUrlTemplate: 'https://open-vsx.org/vscode/unpkg/{publisher}/{name}/{version}/{path}',
+        extensionUrlTemplate: 'https://open-vsx.org/vscode/gallery/{publisher}/{name}/latest', controlUrl: '', nlsBaseUrl: '',
+      },
+    },
+  });
+  const [code, commands, groups, editors, extensions, files, panes, views, layout] = await Promise.all([ICodeEditorService, ICommandService,
+    IEditorGroupsService, IEditorService, IExtensionService, IFileService, IPaneCompositePartService, IViewDescriptorService, IWorkbenchLayoutService].map((id) => getService(id)));
+  svc = { code, commands, groups, editors, extensions, files, panes, views, layout };
+  layout.setPartHidden(true, Parts.PANEL_PART); // Kiln has its own terminal; this one opens when an extension asks for it
+  layout.setPartHidden(true, Parts.AUXILIARYBAR_PART);
+  shell = el;
+  new MutationObserver(() => hosts.forEach(style)).observe(el, { attributes: true, attributeFilter: ['class'] });
+  editors.onDidEditorsChange(syncTabs);
+  editors.onDidActiveEditorChange(() => { syncTabs(); watchCursor(); });
+  views.onDidChangeViewContainers(() => hooks.onViews(sideViews()));
+  extensions.onDidChangeExtensions(() => { listCommands(); hooks.onViews(sideViews()); });
+  extensions.whenInstalledExtensionsRegistered().then(() => { listCommands(); hooks.onViews(sideViews()); });
+  panes.onDidPaneCompositeOpen(({ composite, viewContainerLocation }) => { if (viewContainerLocation === ViewContainerLocation.Sidebar) hooks.onViewOpened(composite.getId()); });
+}
+
+// VS Code styles its parts through classes on its root (platform, theme). Each place in Kiln's shell that holds a part gets the same ones.
+let shell = null;
+const hosts = new Set();
+const style = (el) => { el.className = `${el.dataset.own ?? (el.dataset.own = el.className)} ${shell.className}`; };
+function put(part, el) { hosts.add(el); style(el); return attachPart(part, el); }
+
+// Tells main.js which project files are open, so the Explorer and the Run button follow VS Code's own tabs.
+function syncTabs() {
+  const paths = [];
+  for (const g of svc.groups.groups) for (const e of g.editors) { const p = pathOf(e.resource); if (p && !paths.includes(p)) paths.push(p); }
+  hooks.onTabs(paths, pathOf(svc.editors.activeEditor?.resource), svc.groups.groups.some((g) => g.count > 0));
+}
+
+// ---------- Views: the store and whatever installed extensions add ----------
+const iconOf = (ic) => (ic?.id ? { codicon: ic.id } : ic ? { url: ic.scheme === 'vscode-remote' ? remoteUrl(ic) : ic.toString(true) } : { codicon: 'extensions' });
+const remoteUrl = (uri) => `http://${host.authority}/${host.quality}-${host.commit}/vscode-remote-resource?path=${encodeURIComponent(uri.path)}&tkn=${host.token}`;
+function sideViews() {
+  return [[ViewContainerLocation.Sidebar, 'side'], [ViewContainerLocation.AuxiliaryBar, 'aux']].flatMap(([loc, where]) => svc.views.getViewContainersByLocation(loc)
+    .filter((c) => c.extensionId && svc.views.getViewContainerModel(c).activeViewDescriptors.length)
+    .map((c) => ({ id: c.id, where, title: typeof c.title === 'string' ? c.title : c.title.value, icon: iconOf(c.icon) })));
+}
+export function mountSide(el) { put(Parts.SIDEBAR_PART, el); }
+export function openView(id = STORE_ID, where = 'side') {
+  return svc.panes.openPaneComposite(id, where === 'aux' ? ViewContainerLocation.AuxiliaryBar : ViewContainerLocation.Sidebar, true);
+}
+
+// Commands that installed extensions add, for Kiln's command palette.
+let extCommands = [];
+function listCommands() {
+  extCommands = svc.extensions.extensions.filter((e) => !e.isBuiltin).flatMap((e) => {
+    const hidden = new Set((e.contributes?.menus?.commandPalette ?? []).filter((m) => m.when === 'false').map((m) => m.command));
+    return (e.contributes?.commands ?? []).filter((c) => !hidden.has(c.command)).map((c) => {
+      const text = (t) => (typeof t === 'string' ? t : t?.value ?? '');
+      return { id: c.command, label: (c.category ? text(c.category) + ': ' : '') + text(c.title) };
+    });
+  });
+}
+export const commands = { list: () => extCommands, run: (id) => { svc.commands.executeCommand(id).catch((e) => hooks.onError(e.message)); return true; } };
+
+// ---------- The editor module's API (see ../editor.js) ----------
+export function mountEditor(el) {
+  let frame = document.getElementById('vs-frame');
+  if (!frame) {
+    frame = Object.assign(document.createElement('div'), { id: 'vs-frame', innerHTML: '<div id="vs-col"><div id="vs-editor"></div><div id="vs-panel"></div></div><div id="vs-aux"></div>' });
+    el.append(frame);
+    for (const [part, id] of [[Parts.EDITOR_PART, 'vs-editor'], [Parts.PANEL_PART, 'vs-panel'], [Parts.AUXILIARYBAR_PART, 'vs-aux']]) {
+      const box = document.getElementById(id);
+      put(part, box);
+      if (part === Parts.EDITOR_PART) continue;
+      box.hidden = !isPartVisibile(part);
+      onPartVisibilityChange(part, (on) => { box.hidden = !on; });
+    }
+  } else el.append(frame);
+  const bar = document.getElementById('sb-ext');
+  if (bar) put(Parts.STATUSBAR_PART, bar);
+  syncTabs();
+}
+
+// The workspace folder is fixed when VS Code starts, so another project needs a fresh page. main.js saved the project id already.
+export function attachProject(_doc, _awareness, pid) { if (pid !== host.projectId) location.reload(); }
+
+export async function openInEditor(path) {
+  if (pathOf(svc.editors.activeEditor?.resource) === path) return true;
+  const uri = uriOf(path);
+  for (let i = 0; i < 40 && !await svc.files.exists(uri); i++) await new Promise((r) => setTimeout(r, 100)); // a new file reaches the disk a moment later
+  return !!await svc.editors.openEditor({ resource: uri, options: { pinned: true } });
+}
+export function closeModel(path) {
+  const uri = uriOf(path).toString();
+  for (const g of svc.groups.groups) for (const e of [...g.editors]) if (e.resource?.toString() === uri) g.closeEditor(e);
+}
+export function setReadOnly() {} // the engine only starts for people who can edit
+export const getEditor = () => svc?.code.getFocusedCodeEditor() ?? svc?.code.getActiveCodeEditor() ?? null;
+export function setDiagnostics(diags) {
+  for (const m of monaco.editor.getModels()) { const p = pathOf(m.uri); if (p) monaco.editor.setModelMarkers(m, 'kiln-run', toMonacoMarkers(diags, p, monaco.MarkerSeverity)); }
+}
+export function reveal(line, column = 1) {
+  const ed = getEditor(); if (!ed?.getModel()) return;
+  ed.setPosition({ lineNumber: line, column }); ed.revealLineInCenter(line); ed.focus();
+}
+function watchCursor() {
+  cursorSub?.dispose();
+  const ed = getEditor();
+  cursorSub = ed && cursorFn ? ed.onDidChangeCursorPosition((e) => cursorFn(e.position)) : null;
+}
+export function onCursorChange(fn) { cursorFn = fn; watchCursor(); }

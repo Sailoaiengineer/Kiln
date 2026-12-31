@@ -33,6 +33,7 @@ import { desktopSignIn, startDesktopSignIn, cancelDesktopSignIn, showSignInSetup
 import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink, noteAccount, loadAccount, noticeHtml, clearNotice } from './account/email.js';
 import { takeEmailLink } from './account/email-model.js';
 import { initPalette, openPalette, registerPaletteCommands } from './shell/palette.js';
+import { hostError, startEditor } from './vscode/start.js';
 import { getTheme, setTheme, THEMES } from './theme.js';
 import { PERSONAL_MSG, projectLabel, sortProjects, pickStartProject } from './solo.js';
 
@@ -80,12 +81,13 @@ let P = null; // { id, proj: handle of project doc, scene: handle|null, chat, of
 
 // ---------- Rail & routes ----------
 // Plain VS Code activity bar. Projects and the shared AI only appear once the person has a real project.
-const RAIL_BASE = [['code', 'files', 'Explorer'], ['search', 'search', 'Search'], ['scm', 'git-branch', 'Source Control']];
+const RAIL_BASE = [['code', 'files', 'Explorer'], ['search', 'search', 'Search'], ['scm', 'git-branch', 'Source Control'], ['ext', 'blocks', 'Extensions']];
 const RAIL_PROJECT = [['hub', 'layout-grid', 'Projects']];
-const railHtml = () => railItems().map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 24)}<span class="tip">${t}</span></a>`).join('');
+const railHtml = () => railItems().map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 24)}<span class="tip">${t}</span></a>`).join('') + extViews.map((v) => `<a href="#ext" data-r="ext" data-view="${esc(v.id)}" data-where="${v.where}" aria-label="${esc(v.title)}">${v.icon.codicon ? `<i class="ic codicon codicon-${esc(v.icon.codicon)}" style="font-size:24px" aria-hidden="true"></i>` : `<span class="vs-ico" style="--ico:url('${esc(encodeURI(decodeURI(v.icon.url)).replace(/'/g, '%27'))}')"></span>`}<span class="tip">${esc(v.title)}</span></a>`).join('');
+let extViews = [], extView = null; // side views that installed extensions add, and the one on screen (null: the store)
 const railItems = () => (D.projects.some((p) => !p.personal) ? [...RAIL_BASE, ...RAIL_PROJECT] : RAIL_BASE);
-const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'prefs', 'members']);
-const NEEDS_PROJECT = new Set(['code', 'search', 'scm', 'members']);
+const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'ext', 'prefs', 'members']);
+const NEEDS_PROJECT = new Set(['code', 'search', 'scm', 'ext', 'members']);
 
 // VS Code-style shell. Slots (stable ids other modules rely on):
 // #titlebar (.tb-left #tb-menu, .tb-center #tb-command, .tb-right #online)
@@ -142,6 +144,7 @@ function sidebarViewsHtml() {
     </div>
     <div class="sb-view" id="view-search" hidden></div>
     <div class="sb-view" id="view-scm" hidden data-own-events></div>
+    <div class="sb-view" id="view-ext" hidden data-own-events></div>
   `;
 }
 
@@ -262,6 +265,7 @@ function renderCrumbs() {
     `<span class="viewers">${here.length ? `<span class="stack">${here.slice(0, 3).map((id) => av(id, 'sm', false)).join('')}</span><span>${esc(here.map(first).join(' and '))} ${here.length > 1 ? 'are' : 'is'} here</span>` : ''}</span>`;
 }
 
+let vsOn = false; // VS Code's own editor and tabs are in use (src/vscode/workbench.js)
 let ed = null, edP = null, edHost = null, bg3d = null, signinBg3d = null;
 // Ambient 3D background is opt-in (command kiln.toggleAmbient3D). Off by default, like VS Code: no canvas is made.
 const AMBIENT_KEY = 'kiln.ambient3d';
@@ -289,7 +293,19 @@ function ensureEditor() {
   return (edP ??= loadEditor());
 }
 async function loadEditor() {
-  ed = await import('./editor.js');
+  ed = await startEditor(P.id, {
+    onTabs(paths, active, any) {
+      S.openTabs = paths; S.active = active;
+      if (any) $('#ed-empty')?.remove(); else showEmpty();
+      renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh();
+    },
+    onViews(views) { extViews = views; markRail(); },
+    onViewOpened(id) { extView = extViews.some((v) => v.id === id) ? id : null; if (S.leftPane !== 'ext') showView('ext'); else markRail(); },
+    onError: (msg) => toast(msg, 'triangle-alert'),
+  });
+  vsOn = !!ed.commands;
+  $('#shell').classList.toggle('vs-on', vsOn);
+  if (vsOn) initPalette({ ext: ed.commands });
   ed.mountEditor($('#monaco'));
   if (P) ed.attachProject(P.proj.doc, P.proj.awareness, P.id);
   ed.setReadOnly(!canEdit());
@@ -298,21 +314,21 @@ async function loadEditor() {
 }
 async function openFile(path) {
   if (!P || !filesMap(P.proj.doc).has(path)) { toast('That file no longer exists', 'info'); return; }
-  if (!S.openTabs.includes(path)) S.openTabs.push(path);
-  S.active = path;
+  if (!vsOn) { if (!S.openTabs.includes(path)) S.openTabs.push(path); S.active = path; }
   for (let i = path.indexOf('/'); i > 0; i = path.indexOf('/', i + 1)) S.openDirs.add(path.slice(0, i));
   if (S.model === 'full') setModel('split');
   if (location.hash !== '#code' && location.hash !== '#modeler') location.hash = 'code';
   renderTabs(); renderTree(); updateStatusBar();
   $('#ed-empty')?.remove();
   const owner = P, editor = await ensureEditor();
-  if (P !== owner || S.active !== path) return;
-  editor.openInEditor(path);
+  if (P !== owner || (!vsOn && S.active !== path)) return;
+  await editor.openInEditor(path);
   runPanel?.refresh();
 }
 function closeTab(p) {
   const i = S.openTabs.indexOf(p);
   if (i < 0) return;
+  if (vsOn) return ed.closeModel(p); // onTabs updates the rest
   S.openTabs.splice(i, 1);
   ed?.closeModel(p);
   if (S.active === p) { S.active = null; if (S.openTabs.length) return openFile(S.openTabs[Math.max(0, i - 1)]); }
@@ -320,7 +336,8 @@ function closeTab(p) {
   if (!S.active) showEmpty();
 }
 function closeAllTabs() {
-  for (const p of S.openTabs) ed?.closeModel(p);
+  for (const p of [...S.openTabs]) ed?.closeModel(p);
+  if (vsOn) return;
   S.openTabs = []; S.active = null;
   renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh(); showEmpty();
 }
@@ -624,13 +641,25 @@ function initDivider() {
 function renderLeftPane() {
   const exp = $('#explorer-pane');
   if (!exp) return;
-  const showSearch = S.leftPane === 'search', showScm = S.leftPane === 'scm';
-  exp.hidden = showSearch || showScm;
+  const showSearch = S.leftPane === 'search', showScm = S.leftPane === 'scm', showExt = S.leftPane === 'ext';
+  exp.hidden = showSearch || showScm || showExt;
+  $('#view-ext').hidden = !showExt;
+  if (showExt) renderExt();
   $('#view-search').hidden = !showSearch;
   $('#view-scm').hidden = !showScm;
   if (showSearch) renderSearch();
   if (showScm) renderScm(); else disposeScm();
   markRail();
+}
+
+// The store, or the side view of an installed extension. VS Code draws both.
+async function renderExt() {
+  const host = $('#view-ext');
+  if (!vsOn && !host.firstChild) host.innerHTML = '<div class="ext-off">Loading extensions...</div>';
+  const editor = await ensureEditor();
+  if (!vsOn) { host.innerHTML = `<div class="panel-head"><span>EXTENSIONS</span></div><div class="ext-off">${esc(hostError)}</div>`; return; }
+  if (!host.querySelector('.part')) { host.innerHTML = ''; editor.mountSide(host); }
+  editor.openView(extView ?? undefined);
 }
 
 // ---------- Hub: the Welcome editor (route #hub) ----------
@@ -1019,7 +1048,7 @@ function openFirstFile() {
   if (first) openFile(first);
 }
 // ---------- Router ----------
-const isWork = () => ['code', 'search', 'scm'].includes(S.route);
+const isWork = () => ['code', 'search', 'scm', 'ext'].includes(S.route);
 function route() {
   const link = takeEmailLink(location, history); // strips the token from the URL at once
   if (link && handleEmailLink(link)) return;
@@ -1043,10 +1072,10 @@ function route() {
   applySideVisibility();
   markRail();
   if (work) {
-    if (r === 'search' || r === 'scm') S.leftPane = r;
+    if (r === 'search' || r === 'scm' || r === 'ext') S.leftPane = r;
     else if (r === 'code') S.leftPane = 'explorer';
     ensureBg3d();
-    ensureEditor().then(() => { if (S.active) ed.openInEditor(S.active); });
+    ensureEditor().then(() => { if (S.active) ed.openInEditor(S.active); }).catch((e) => toast(`The editor could not start: ${e.message}`, 'triangle-alert'));
     ensureRunPanel();
     renderTree(); renderTabs(); renderLeftPane();
   } else M?.pause(true);
@@ -1057,8 +1086,8 @@ function route() {
 function markRail() {
   const items = $('#rail-items'); if (items) { const h = railHtml(); if (items.dataset.h !== h) { items.innerHTML = h; items.dataset.h = h; } }
   let k = S.route === 'prefs' ? (S.settingsTab === 'profile' ? 'profile' : 'prefs') : S.route;
-  if (isWork()) k = ['search', 'scm'].includes(S.leftPane) ? S.leftPane : 'code';
-  $$('.rail a').forEach((a) => { const on = a.dataset.r === k; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  if (isWork()) k = ['search', 'scm', 'ext'].includes(S.leftPane) ? S.leftPane : 'code';
+  $$('.rail a').forEach((a) => { const on = a.dataset.r === k && (k !== 'ext' || (a.dataset.view ?? null) === extView); a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
 }
 // Side bar (primary) visibility: hidden by Ctrl+B or by clicking the active activity bar icon; always hidden where there is no side bar.
 function applySideVisibility() {
@@ -1457,6 +1486,7 @@ function registerShellCommands() {
     { id: 'workbench.view.explorer', title: 'Show Explorer', category: 'View', keys: 'Ctrl+Shift+E', when: () => !!P, run: () => showView('code') },
     { id: 'workbench.view.search', title: 'Show Search', category: 'View', keys: 'Ctrl+Shift+F', when: () => !!P, run: () => showView('search') },
     { id: 'workbench.view.scm', title: 'Show Source Control', category: 'View', keys: 'Ctrl+Shift+G', when: () => !!P, run: () => showView('scm') },
+    { id: 'workbench.view.extensions', title: 'Show Extensions', category: 'View', keys: 'Ctrl+Shift+X', when: () => !!P, run: () => { extView = null; showView('ext'); renderExt(); } },
     { id: 'kiln.signOut', title: 'Sign Out', category: 'File', run: () => A['sign-out']() },
     { id: 'kiln.help.shortcuts', title: 'Keyboard Shortcuts', category: 'Help', run: showShortcuts },
     { id: 'kiln.help.about', title: 'About Kiln', category: 'Help', run: showAbout },

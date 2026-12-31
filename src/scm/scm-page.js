@@ -1,3 +1,4 @@
+import { loadMonaco as loadEditorMonaco } from '../vscode/start.js';
 import './scm.css';
 import { icon } from '../icons.js';
 import { languageForPath } from '../languages/registry.js';
@@ -10,9 +11,7 @@ import {
 const TOKEN_PAGE = 'https://github.com/settings/personal-access-tokens/new';
 const OAUTH_START = '/api/github/oauth/start'; // authenticated JSON route: { url } when GitHub OAuth is configured, 404 when not
 
-// editor.js registers the 'kiln-dark' theme and the Monaco workers. Load it once and reuse its Monaco instance.
-let monacoP = null;
-const loadMonaco = () => (monacoP ??= Promise.all([import('../editor.js'), import('monaco-editor')]).then(([, m]) => m));
+const loadMonaco = () => loadEditorMonaco().then(({ m }) => m);
 // Shared by every diff and never disposed: the TS worker may still read a model that is being disposed (see editor.js).
 let diffModels = null;
 

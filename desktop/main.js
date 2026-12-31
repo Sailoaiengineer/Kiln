@@ -23,6 +23,7 @@ const pickerPreload = join(here, 'picker-preload.cjs');
 const iconPath = isDev ? resolve(here, 'build', 'icon.png') : join(process.resourcesPath, 'icon.png');
 const distDir = isDev ? resolve(here, '..', 'dist') : join(process.resourcesPath, 'dist');
 const serverDir = isDev ? undefined : join(process.resourcesPath, 'server');
+const engineDir = process.env.KILN_ENGINE_DIR ?? (isDev ? resolve(here, 'engine') : join(process.resourcesPath, 'engine'));
 
 app.setName('Kiln');
 if (!app.requestSingleInstanceLock()) {
@@ -199,7 +200,8 @@ function main() {
   }
 
   function ensureLocal() {
-    localStarting ??= startLocalServer({ dataRoot: join(app.getPath('userData'), 'kiln'), distDir, serverDir, log, port: settings.localPort }).then(
+    const extHost = { engineDir, dataDir: join(app.getPath('userData'), 'extensions'), projectsDir: process.env.KILN_PROJECTS_DIR ?? join(app.getPath('home'), 'Kiln Projects') };
+    localStarting ??= startLocalServer({ dataRoot: join(app.getPath('userData'), 'kiln'), distDir, serverDir, log, port: settings.localPort, extHost }).then(
       (server) => {
         localServer = server;
         if (settings.localPort !== server.port) {

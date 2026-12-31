@@ -2,7 +2,6 @@
 // Kiln does not implement yet (the test lists those, it does not fail on them). Ctrl is Cmd on macOS.
 // Rows: id = the Kiln command id (VS Code's when they match); vscodeId = VS Code's id when they differ;
 // native = the key is handled by Monaco or the browser, so Kiln registers no command for it.
-// Extensions are left out on purpose: they were removed from the plain edition.
 export const VSCODE_KEYMAP = [
   // File
   { id: 'workbench.action.files.newFile', vscodeId: 'workbench.action.files.newUntitledFile', keys: 'Ctrl+N', label: 'File: New Untitled Text File' },
@@ -50,6 +49,7 @@ export const VSCODE_KEYMAP = [
   { id: 'workbench.view.explorer', keys: 'Ctrl+Shift+E', label: 'View: Show Explorer' },
   { id: 'workbench.view.search', keys: 'Ctrl+Shift+F', label: 'View: Show Search' },
   { id: 'workbench.view.scm', keys: 'Ctrl+Shift+G', label: 'View: Show Source Control' },
+  { id: 'workbench.view.extensions', keys: 'Ctrl+Shift+X', label: 'View: Show Extensions' },
   { id: 'workbench.view.debug', keys: 'Ctrl+Shift+D', label: 'View: Show Run and Debug' },
   { id: 'workbench.action.output.toggleOutput', keys: 'Ctrl+Shift+U', label: 'View: Toggle Output' },
   { id: 'workbench.actions.view.problems', keys: 'Ctrl+Shift+M', label: 'View: Show Problems' },

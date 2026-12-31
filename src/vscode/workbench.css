@@ -1,0 +1,14 @@
+/* VS Code's parts inside Kiln's shell. Kiln's own tab row and path row step aside: VS Code draws those. */
+#vs-frame { position: absolute; inset: 0; display: flex; }
+#vs-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#vs-editor { flex: 1; min-height: 0; position: relative; }
+#vs-panel { height: 40%; border-top: 1px solid var(--border); position: relative; }
+#vs-aux { width: min(400px, 45%); border-left: 1px solid var(--border); position: relative; }
+#vs-panel[hidden], #vs-aux[hidden] { display: none; }
+.vs-on .tabs .tab, .vs-on #crumbs, .vs-on #sb-right > #sb-cursor, .vs-on #sb-right > #sb-lang { display: none; }
+.vs-on .tabs { justify-content: flex-end; height: 28px; }
+#view-ext { position: relative; }
+#view-ext .ext-off { padding: 12px 20px; color: var(--text-2); line-height: 1.5; }
+#sb-ext { flex: 1; min-width: 0; height: 100%; position: relative; }
+#sb-ext [id="status.host"] { display: none; }
+.rail .vs-ico { width: 24px; height: 24px; background: currentColor; -webkit-mask: var(--ico) center / contain no-repeat; mask: var(--ico) center / contain no-repeat; }

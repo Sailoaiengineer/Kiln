@@ -16,6 +16,7 @@ export function statusBarHtml() {
       <button class="sb-item" id="sb-problems" title="Problems">${icon('error', 14)}<span id="sb-err">0</span>${icon('warning', 14)}<span id="sb-warn">0</span></button>
       <span class="sb-item" id="sb-online">${icon('account', 14)}<span id="sb-online-text">Only you</span></span>
     </div>
+    <div id="sb-ext"></div>
     <div class="sb-right" id="sb-right">
       <span class="sb-item" id="sb-cursor" hidden>Ln 1, Col 1</span>
       <span class="sb-item">Spaces: 2</span>
