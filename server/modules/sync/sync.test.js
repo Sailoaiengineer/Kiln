@@ -252,9 +252,10 @@ test('backpressure: a /yjs client that stops reading is terminated once its queu
     slow.ws._socket.pause(); // the kernel buffers fill, then the server's queue for this socket grows past 4 MB
     // 100 MB in total is far more than kernel buffers can hold, so the stalled socket must be cut off.
     // Writes are paced so the healthy socket drains between them.
-    const big = 'z'.repeat(1024 * 1024);
-    for (let i = 0; i < 100; i++) { await t.ctx.services.sync.writeFile(pid, 'big.txt', `${i}${big}`); await sleep(20); }
-    await until(() => text(fast, 'big.txt') === `99${big}`, 10_000);
+    // Each write changes every character, because writeFile sends only the part that differs.
+    const bigs = ['y', 'z'].map((c) => c.repeat(1024 * 1024));
+    for (let i = 0; i < 100; i++) { await t.ctx.services.sync.writeFile(pid, 'big.txt', `${i}${bigs[i % 2]}`); await sleep(20); }
+    await until(() => text(fast, 'big.txt') === `99${bigs[1]}`, 10_000);
     slow.ws._socket.resume(); // the terminated socket's close only shows once its pending reads are drained
     assert.equal(await Promise.race([closeCode(slow.ws), sleep(5000).then(() => 'still open')]), 1006);
     fast.close();
@@ -662,5 +663,24 @@ test('a keystroke in a 44 MB project at the file cap is relayed with p95 under 2
     const p95 = lat[Math.floor(0.95 * lat.length)];
     assert.ok(p95 < 20, `p95 ${p95.toFixed(1)} ms`);
     e.close(); o.close();
+  } finally { await t.close(); }
+});
+
+test('writeFile changes only the differing part and keeps emoji whole', async () => {
+  const t = await boot();
+  try {
+    const { pid, name } = setupProject(t.ctx);
+    const { sync } = t.ctx.services;
+    const read = async () => (await sync.getProjectFiles(pid)).get('e.txt');
+    await sync.writeFile(pid, 'e.txt', 'head \u{1F600} tail');
+    const updates = [];
+    sync.onDocUpdate(name, (u) => updates.push(u.byteLength));
+    for (const next of ['head \u{1F601} tail', 'head \u{1F601}\u{1F601} tail', 'head  tail', 'aa', 'aaa', '', 'x']) {
+      await sync.writeFile(pid, 'e.txt', next);
+      assert.equal(await read(), next);
+    }
+    await sync.writeFile(pid, 'e.txt', 'k'.repeat(5000)); updates.length = 0;
+    await sync.writeFile(pid, 'e.txt', 'k'.repeat(2500) + 'X' + 'k'.repeat(2500));
+    assert.ok(updates.length === 1 && updates[0] < 200, 'a one-letter change is a small update');
   } finally { await t.close(); }
 });

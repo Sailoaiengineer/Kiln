@@ -9,4 +9,5 @@ import chat from './chat/index.js';
 import scene from './scene/index.js';
 import github from './github/index.js';
 import extensions from './extensions/index.js';
-export const modules = [auth, projects, sync, history, ai, run, chat, scene, github, extensions];
+import exthost from './exthost/index.js';
+export const modules = [auth, projects, sync, history, ai, run, chat, scene, github, extensions, exthost];

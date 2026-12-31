@@ -139,6 +139,20 @@ function rebuildWithoutBadKeys(doc) {
   return fresh;
 }
 
+// Replaces only the part that differs, so cursors and edits elsewhere in the file survive.
+function replaceText(t, next) {
+  const old = t.toString();
+  if (old === next) return;
+  const max = Math.min(old.length, next.length);
+  let a = 0; while (a < max && old[a] === next[a]) a++;
+  let z = 0; while (z < max - a && old[old.length - 1 - z] === next[next.length - 1 - z]) z++;
+  const low = (s, i) => (s.charCodeAt(i) & 0xfc00) === 0xdc00; // never cut an emoji's surrogate pair in half
+  if (low(old, a) || low(next, a)) a = Math.max(0, a - 1);
+  if (z && (low(old, old.length - z) || low(next, next.length - z))) z--;
+  t.delete(a, old.length - a - z);
+  t.insert(a, next.slice(a, next.length - z));
+}
+
 const closers = new WeakMap(); // ctx -> teardown, so several apps (tests) can run in one process
 
 export default {
@@ -367,7 +381,7 @@ export default {
           const files = projectFiles(doc);
           const t = files.get(path);
           if (!(t instanceof Y.Text)) files.set(path, new Y.Text(content));
-          else if (t.toString() !== content) { t.delete(0, t.length); t.insert(0, content); }
+          else replaceText(t, content);
         }, 'server');
       },
       async deleteFile(projectId, path) {
