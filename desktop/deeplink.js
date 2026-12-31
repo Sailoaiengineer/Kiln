@@ -7,8 +7,12 @@ const MAX_LENGTH = 512;
 const TOKEN = /^[A-Za-z0-9_-]{16,128}$/;
 const PROJECT_ID = /^p_[A-Za-z0-9_-]{12}$/;
 const PREFIX = 'kiln://';
+// Sign-in answers for an extension: kiln://<publisher>.<name>/<anything>. VS Code asks the person before it hands one over.
+const EXTENSION = /^kiln:\/\/[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9._-]*(\/|\?|$)/i;
+const MAX_EXTENSION_LENGTH = 8192;
 
 export function parseDeepLink(url) {
+  if (typeof url === 'string' && url.length <= MAX_EXTENSION_LENGTH && EXTENSION.test(url) && !/[\s\x00-\x1f\x7f]/.test(url)) return { kind: 'extension', url };
   if (typeof url !== 'string' || url.length > MAX_LENGTH || /[\s\x00-\x1f\x7f]/.test(url)) return null;
   if (url.slice(0, PREFIX.length).toLowerCase() !== PREFIX) return null;
   let u;

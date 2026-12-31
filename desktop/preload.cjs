@@ -20,6 +20,10 @@ contextBridge.exposeInMainWorld('kilnDesktop', {
   openServerPicker: () => {
     ipcRenderer.send('kiln:open-picker');
   },
+  // Logins and keys that extensions store, encrypted by the main process (desktop/secrets.js). null: no keychain, or not on this computer.
+  secrets: (op, key, value) => ipcRenderer.invoke('kiln:secrets', String(op), key === undefined ? undefined : String(key), value === undefined ? undefined : String(value)),
+  // A sign-in page sent the person back to an extension: kiln://publisher.name/...
+  onExtensionLink(fn) { ipcRenderer.on('kiln:extension-link', (_event, url) => { if (typeof url === 'string') fn(url); }); },
   onDeepLink(fn) {
     if (typeof fn !== 'function') throw new TypeError('onDeepLink expects a function');
     const listener = (_event, route) => {

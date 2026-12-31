@@ -44,3 +44,4 @@
 .kbd-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .kbd-table td { padding: 4px 8px; border-bottom: 1px solid var(--border); }
 .kbd-table td:last-child { text-align: right; color: var(--text-2); white-space: nowrap; font-family: var(--mono); font-size: 12px; }
+#view-ext .ext-off { padding: 12px 20px; color: var(--text-2); line-height: 1.5; }

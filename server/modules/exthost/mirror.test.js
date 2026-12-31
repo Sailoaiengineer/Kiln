@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -67,12 +67,63 @@ test('secrets, dependencies and binaries stay out of the shared project', async 
 });
 
 test('names: private and unsafe paths', () => {
-  assert.ok(privatePath('.env.local') && privatePath('a/.env') && privatePath('.git/config') && !privatePath('.github/x.yml') && !privatePath('.gitignore'));
-  assert.ok(!storable('a:b') && !storable('con.txt') && !storable('x./y') && storable('src/a b.txt'));
+  assert.ok(privatePath('.env.local') && privatePath('a/.env') && privatePath('.git/config') && privatePath('.npmrc') && privatePath('certs/a.pem') && !privatePath('.github/x.yml') && !privatePath('.gitignore'));
+  assert.ok(!storable('a:b') && !storable('con.txt') && !storable('x./y') && !storable('..\\x') && storable('src/a b.txt'));
 });
 
 test('files that differ only by case do not delete each other', async (t) => {
   const s = await setup(t, { 'A.txt': 'big', 'a.txt': 'small' });
   await s.flush();
   assert.equal(s.doc.get('A.txt'), 'big'); assert.equal(s.doc.get('a.txt'), 'small');
+});
+
+test('Windows line endings and a byte order mark stay in the disk file after a Kiln edit', async (t) => {
+  const s = await setup(t, {});
+  await writeFile(s.at('a.ps1'), '\uFEFFl1\r\nl2\r\n'); await s.flush();
+  assert.equal(s.doc.get('a.ps1'), 'l1\nl2\n');
+  s.doc.set('a.ps1', 'l1\nX\n'); await s.flush();
+  assert.equal(await readFile(s.at('a.ps1'), 'utf8'), '\uFEFFl1\r\nX\r\n');
+});
+
+test('renaming the only file, or every file, on disk is a rename and not a lost folder', async (t) => {
+  const one = await setup(t, { 'main.py': 'x' });
+  await rename(one.at('main.py'), one.at('app.py')); await one.flush(); await one.flush();
+  assert.deepEqual([...one.doc.keys()], ['app.py']);
+  const all = await setup(t, { 'a.txt': 'one', 'b.txt': 'two' });
+  await mkdir(all.at('src')); for (const f of ['a.txt', 'b.txt']) await rename(all.at(f), all.at('src/' + f));
+  await all.flush(); await all.flush();
+  assert.deepEqual([...all.doc.keys()].sort(), ['src/a.txt', 'src/b.txt']);
+});
+
+test('a folder swapped for unrelated files does not empty the project', async (t) => {
+  const s = await setup(t, { 'a.txt': 'one', 'b.txt': 'two' });
+  await rm(s.at(''), { recursive: true, maxRetries: 5 }); await mkdir(s.at('')); await writeFile(s.at('other.txt'), 'z');
+  await s.flush(); await s.flush();
+  assert.deepEqual([...s.doc.keys()].sort(), ['a.txt', 'b.txt', 'other.txt']);
+});
+
+test('a rename that only changes capitals keeps syncing both ways', { skip: process.platform === 'linux' }, async (t) => {
+  const s = await setup(t, { 'readme.md': 'X', 'b.txt': 'b' });
+  await rename(s.at('readme.md'), s.at('README.md')); await s.flush(); await s.flush();
+  await writeFile(s.at('README.md'), 'Y'); await s.flush();
+  assert.equal(s.doc.get('readme.md'), 'Y');
+  s.doc.set('readme.md', 'Z'); await s.flush();
+  assert.equal(await readFile(s.at('README.md'), 'utf8'), 'Z');
+});
+
+test('a file replaced by a folder of the same name, and the reverse', async (t) => {
+  const s = await setup(t, { x: 'OLD', 'd/y.txt': 'Y', 'keep.txt': 'k' });
+  await rm(s.at('x')); await mkdir(s.at('x')); await writeFile(s.at('x/n.txt'), 'N');
+  await rm(s.at('d'), { recursive: true }); await writeFile(s.at('d'), 'FILE');
+  for (let i = 0; i < 3; i++) await s.flush();
+  assert.deepEqual([...s.doc].sort(), [['d', 'FILE'], ['keep.txt', 'k'], ['x/n.txt', 'N']]);
+  assert.deepEqual(s.saved.sort(), [['d/y.txt', 'Y'], ['x', 'OLD']]);
+});
+
+test('disk edits still arrive by themselves after a deleted folder was restored', async (t) => {
+  const s = await setup(t, { 'a.txt': 'one' });
+  await rm(s.at(''), { recursive: true, maxRetries: 5 }); await s.flush();
+  await writeFile(s.at('later.txt'), 'late');
+  for (let i = 0; i < 60 && !s.doc.has('later.txt'); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(s.doc.get('later.txt'), 'late');
 });

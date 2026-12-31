@@ -10,7 +10,7 @@ export default defineConfig({
   plugins: [vscodeCss],
   build: { target: 'es2022', chunkSizeWarningLimit: 15000 },
   worker: { format: 'es' },
-  optimizeDeps: { exclude: ['@codingame/monaco-vscode-api', '@codingame/monaco-vscode-editor-api'] },
+  optimizeDeps: { exclude: ['@codingame/monaco-vscode-api', '@codingame/monaco-vscode-editor-api', '@codingame/monaco-vscode-view-common-service-override', '@codingame/monaco-vscode-theme-defaults-default-extension'] },
   server: {
     proxy: {
       '/api': target,

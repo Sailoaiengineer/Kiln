@@ -5,7 +5,7 @@ import '@codingame/monaco-vscode-theme-defaults-default-extension';
 import * as monaco from '@codingame/monaco-vscode-editor-api';
 import {
   initialize, getService, ICodeEditorService, ICommandService, IEditorGroupsService, IEditorService, IExtensionService, IFileService,
-  IPaneCompositePartService, IViewDescriptorService, IWorkbenchLayoutService,
+  IPaneCompositePartService, IURLService, IViewDescriptorService, IWorkbenchLayoutService,
 } from '@codingame/monaco-vscode-api';
 import viewsService, { attachPart, onPartVisibilityChange, isPartVisibile, Parts, ViewContainerLocation } from '@codingame/monaco-vscode-views-service-override';
 import { createIndexedDBProviders } from '@codingame/monaco-vscode-files-service-override';
@@ -70,6 +70,10 @@ export async function start(h, k) {
   root = monaco.Uri.from({ scheme: 'vscode-remote', authority: host.authority, path: folder });
   await createIndexedDBProviders(); // settings and extension choices survive a restart
   const el = document.body.appendChild(Object.assign(document.createElement('div'), { id: 'vs-root' }));
+  const bridge = window.kilnDesktop.secrets;
+  const secretStorageProvider = await bridge('available') ? {
+    type: 'persisted', get: (key) => bridge('get', key), set: (key, value) => bridge('set', key, value), delete: (key) => bridge('delete', key), keys: () => bridge('keys'),
+  } : undefined;
   await initialize({
     ...baseService(), ...hostService(), ...filesService(), ...layoutService(), ...environmentService(), ...extensionsService(), ...explorerService(),
     ...quickaccessService(), ...extensionGalleryService({ webOnly: false }), ...remoteAgentService({ scanRemoteExtensions: true }),
@@ -81,9 +85,10 @@ export async function start(h, k) {
   }, el, {
     remoteAuthority: host.authority, connectionToken: host.token,
     workspaceProvider: { workspace: { folderUri: root }, open: async () => false },
-    configurationDefaults: DEFAULTS,
+    configurationDefaults: DEFAULTS, secretStorageProvider,
     productConfiguration: {
-      nameShort: 'Kiln', nameLong: 'Kiln', commit: host.commit, quality: host.quality,
+      nameShort: 'Kiln', nameLong: 'Kiln', commit: host.commit, quality: host.quality, urlProtocol: 'kiln',
+      extensionEnabledApiProposals: host.proposals, // the engine's own list, so Codex and others get the same API on both sides
       extensionsGallery: {
         serviceUrl: 'https://open-vsx.org/vscode/gallery', resourceUrlTemplate: 'https://open-vsx.org/vscode/unpkg/{publisher}/{name}/{version}/{path}',
         extensionUrlTemplate: 'https://open-vsx.org/vscode/gallery/{publisher}/{name}/latest', controlUrl: '', nlsBaseUrl: '',
@@ -97,6 +102,8 @@ export async function start(h, k) {
   layout.setPartHidden(true, Parts.AUXILIARYBAR_PART);
   shell = el;
   new MutationObserver(() => hosts.forEach(style)).observe(el, { attributes: true, attributeFilter: ['class'] });
+  const urls = await getService(IURLService);
+  window.kilnDesktop.onExtensionLink((url) => urls.open(monaco.Uri.parse(url)));
   editors.onDidEditorsChange(syncTabs);
   editors.onDidActiveEditorChange(() => { syncTabs(); watchCursor(); });
   views.onDidChangeViewContainers(() => hooks.onViews(sideViews()));
@@ -109,7 +116,13 @@ export async function start(h, k) {
 let shell = null;
 const hosts = new Set();
 const style = (el) => { el.className = `${el.dataset.own ?? (el.dataset.own = el.className)} ${shell.className}`; };
-function put(part, el) { hosts.add(el); style(el); return attachPart(part, el); }
+const attached = new Map();
+function put(part, el) {
+  const old = attached.get(part);
+  if (old) { old.sub.dispose(); hosts.delete(old.el); }
+  hosts.add(el); style(el);
+  attached.set(part, { el, sub: attachPart(part, el) });
+}
 
 // Tells main.js which project files are open, so the Explorer and the Run button follow VS Code's own tabs.
 function syncTabs() {
@@ -168,6 +181,7 @@ export function attachProject(_doc, _awareness, pid) { if (pid !== host.projectI
 
 export async function openInEditor(path) {
   if (pathOf(svc.editors.activeEditor?.resource) === path) return true;
+  await svc.layout.whenRestored;
   const uri = uriOf(path);
   for (let i = 0; i < 40 && !await svc.files.exists(uri); i++) await new Promise((r) => setTimeout(r, 100)); // a new file reaches the disk a moment later
   return !!await svc.editors.openEditor({ resource: uri, options: { pinned: true } });
@@ -176,7 +190,9 @@ export function closeModel(path) {
   const uri = uriOf(path).toString();
   for (const g of svc.groups.groups) for (const e of [...g.editors]) if (e.resource?.toString() === uri) g.closeEditor(e);
 }
-export function setReadOnly() {} // the engine only starts for people who can edit
+// The engine only starts for people who can edit. If that right is taken away while the project is open, start again without it.
+let couldEdit = false;
+export function setReadOnly(ro) { if (ro && couldEdit) location.reload(); couldEdit ||= !ro; }
 export const getEditor = () => svc?.code.getFocusedCodeEditor() ?? svc?.code.getActiveCodeEditor() ?? null;
 export function setDiagnostics(diags) {
   for (const m of monaco.editor.getModels()) { const p = pathOf(m.uri); if (p) monaco.editor.setModelMarkers(m, 'kiln-run', toMonacoMarkers(diags, p, monaco.MarkerSeverity)); }

@@ -22,6 +22,11 @@ export default defineConfig({
   },
   define: { 'process.env.NODE_ENV': '"development"' },
   plugins: [{
+    // This page never has the desktop app's extension engine, so VS Code's editor (15 MB) stays out of it.
+    name: 'kiln-no-vscode', enforce: 'pre',
+    resolveId(source) { if (source === './workbench.js') return '\0no-workbench'; },
+    load(id) { if (id === '\0no-workbench') return 'export const start = null;'; },
+  }, {
     // Node timers have unref(); browser timers are numbers.
     name: 'kiln-unref',
     transform(code, id) { if (id.includes('/server/') && code.includes('.unref()')) return code.replaceAll('.unref()', '.unref?.()'); },

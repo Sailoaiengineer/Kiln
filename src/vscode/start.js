@@ -15,9 +15,15 @@ async function load(projectId, hooks) {
     try { host = await post(`/api/projects/${encodeURIComponent(projectId)}/exthost`); } catch (e) { hostError = e.message; }
   } else hostError = 'Extensions work in the Kiln desktop app, with "This computer" selected.';
   if (!host) return import('../editor.js');
-  const wb = await import('./workbench.js');
-  await wb.start({ ...host, projectId }, hooks);
-  return wb;
+  try {
+    const wb = await import('./workbench.js');
+    await wb.start({ ...host, projectId }, hooks);
+    return wb;
+  } catch (e) {
+    console.error('[extensions]', e);
+    hostError = `Extensions could not start: ${e.message}`;
+    return import('../editor.js');
+  }
 }
 
 // The Monaco instance and editor module already running, for the history and source control diffs.

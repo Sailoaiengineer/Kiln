@@ -23,7 +23,7 @@ async function startEngine({ engineDir, dataDir }, log) {
   const node = join(engineDir, process.platform === 'win32' ? 'node.exe' : 'node');
   if (!existsSync(node)) throw new HttpError(503, 'The extension engine is missing. Reinstall Kiln to use extensions.');
   await mkdir(dataDir, { recursive: true });
-  const { commit, quality } = JSON.parse(await readFile(join(engineDir, 'product.json'), 'utf8'));
+  const { commit, quality, extensionEnabledApiProposals: proposals = {} } = JSON.parse(await readFile(join(engineDir, 'product.json'), 'utf8'));
   const token = randomBytes(32).toString('hex'), port = await freePort();
   const tokenFile = join(dataDir, 'token'); // a file, because other programs can read a command line
   await writeFile(tokenFile, token, { mode: 0o600 });
@@ -31,7 +31,7 @@ async function startEngine({ engineDir, dataDir }, log) {
   for (const k of Object.keys(env)) if (/^(ELECTRON_|KILN_|VSCODE_)/.test(k)) delete env[k];
   const child = spawn(node, [join(engineDir, 'out', 'server-main.js'), '--host', HOST, '--port', String(port), '--connection-token-file', tokenFile,
     '--accept-server-license-terms', '--telemetry-level', 'off', '--server-data-dir', join(dataDir, 'data'), '--extensions-dir', join(dataDir, 'extensions')],
-  { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  { env, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   const exited = new Promise((r) => child.once('exit', r));
   let tail = '';
   const ready = new Promise((ok, fail) => {
@@ -45,11 +45,13 @@ async function startEngine({ engineDir, dataDir }, log) {
     if (child.exitCode !== null || child.pid === undefined) return;
     // Extensions start their own programs, and Windows does not end those with the parent.
     if (process.platform === 'win32') await new Promise((r) => execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, r));
-    else child.kill();
+    else try { process.kill(-child.pid); } catch { /* already gone */ }
+    const late = setTimeout(() => child.kill('SIGKILL'), 5000); // Kiln waits for this to quit, so it must end
     await exited;
+    clearTimeout(late);
   };
   try { await ready; } catch (e) { log('error', 'extension engine:', e.message, tail); await stop(); throw new HttpError(503, `Extensions could not start: ${e.message}`); }
-  return { authority: `${HOST}:${port}`, token, commit, quality, exited, stop };
+  return { authority: `${HOST}:${port}`, token, commit, quality, proposals, exited, stop };
 }
 
 // One folder per project: "<name>-<id>". The id at the end finds it again after the project is renamed.
@@ -65,6 +67,7 @@ export default {
   init(ctx) {
     const state = { engine: null, mirrors: new Map(), closed: false };
     hosts.set(ctx, state);
+    const open = () => { if (state.closed) throw new HttpError(503, 'Kiln is closing.'); };
     const engine = () => (state.engine ??= startEngine(ctx.config.extHost, ctx.log).then((e) => {
       e.exited.then(() => { state.engine = null; });
       return e;
@@ -86,14 +89,16 @@ export default {
     ctx.router.post('/api/projects/:id/exthost', async ({ params, user }) => {
       requireRole(ctx.db, params.id, user.id, 'Editor');
       if (!ctx.config.extHost) throw new HttpError(501, 'Extensions work in the Kiln desktop app, with "This computer" selected.');
+      open();
       const project = ctx.db.prepare('SELECT id, name FROM projects WHERE id = ?').get(params.id);
       const [e, m] = await Promise.all([engine(), mirror(project)]);
-      return { authority: e.authority, token: e.token, commit: e.commit, quality: e.quality, folder: m.root };
+      return { authority: e.authority, token: e.token, commit: e.commit, quality: e.quality, proposals: e.proposals, folder: m.root };
     });
   },
   async close(ctx) {
     const state = hosts.get(ctx);
     if (!state) return;
+    state.closed = true;
     await (await state.engine?.catch(() => null))?.stop();
     for (const m of state.mirrors.values()) await (await m.catch(() => null))?.close();
     if (ctx.config.extHost) await rm(join(ctx.config.extHost.dataDir, 'token'), { force: true });

@@ -298,6 +298,7 @@ async function loadEditor() {
       S.openTabs = paths; S.active = active;
       if (any) $('#ed-empty')?.remove(); else showEmpty();
       renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh();
+      $('#editor-col')?.classList.toggle('has-file', any); // an extension's page is no project file, but it must take clicks
     },
     onViews(views) { extViews = views; markRail(); },
     onViewOpened(id) { extView = extViews.some((v) => v.id === id) ? id : null; if (S.leftPane !== 'ext') showView('ext'); else markRail(); },
@@ -322,7 +323,7 @@ async function openFile(path) {
   $('#ed-empty')?.remove();
   const owner = P, editor = await ensureEditor();
   if (P !== owner || (!vsOn && S.active !== path)) return;
-  await editor.openInEditor(path);
+  if (!await editor.openInEditor(path)) toast(`${path} could not be opened`, 'triangle-alert');
   runPanel?.refresh();
 }
 function closeTab(p) {
@@ -1023,6 +1024,7 @@ async function connectProject(id) {
   P.offs.push(observeFiles(proj.doc, moves => {
     if (P?.proj !== proj) return;
     const next = moves.get(S.active);
+    if (vsOn) for (const old of moves.keys()) ed.closeModel(old); // its tab would write the old name back
     S.openTabs = S.openTabs.map(path => moves.get(path) ?? path);
     if (next) openFile(next);
     const files = filesMap(proj.doc);
@@ -1276,7 +1278,9 @@ async function afterProjectGone() {
 function signOutLocal() {
   disconnectProject(); rt.disconnect(); setToken(null);
   S.project = null; D.projects = [];
-  $('#app').innerHTML = ''; location.hash = 'signin'; route();
+  location.hash = 'signin';
+  if (vsOn) return location.reload(); // VS Code holds this person's access until the page goes
+  $('#app').innerHTML = ''; route();
 }
 
 // Explorer and editor commands for the shared registry (menus, keys, palette). VS Code ids and default keys.
@@ -1297,8 +1301,13 @@ document.addEventListener('click', (e) => {
   // The icon of the view you are in toggles the side bar, as in VS Code.
   if (railLink && isWork() && railLink.classList.contains('on')) { e.preventDefault(); toggleSideBar(); return; }
   if (railLink) S.sideHidden = false;
+  if (railLink?.dataset.r === 'ext') {
+    if (railLink.dataset.where === 'aux') { e.preventDefault(); ed.openView(railLink.dataset.view, 'aux'); return; }
+    extView = railLink.dataset.view ?? null;
+  }
   if (railLink && isWork()) {
     const r = railLink.dataset.r;
+    if (r === 'ext' && S.leftPane === 'ext') { e.preventDefault(); applySideVisibility(); renderExt(); return; }
     if (r === 'code' && S.leftPane !== 'explorer') { e.preventDefault(); S.leftPane = 'explorer'; S.route = 'code'; history.replaceState(null, '', '#code'); renderLeftPane(); return; }
   }
   const b = e.target.closest('[data-own-events]') ? null : e.target.closest('[data-act]');
@@ -1414,6 +1423,7 @@ addEventListener('kiln:signed-out', () => { if (S.route !== 'signin') signOutLoc
 
 // Commands that need this file's internals. Palette commands register in shell/palette.js.
 const goTo = (r) => (location.hash === '#' + r ? route() : (location.hash = r));
+initPalette({ files: () => (P ? [...filesMap(P.proj.doc).keys()] : []), openFile });
 registerPaletteCommands();
 registerCommands([
   { id: 'workbench.action.openSettings', title: 'Open Settings', category: 'Preferences', keys: 'Ctrl+,', run: () => { if (S.route !== 'prefs') S.settingsTab = 'profile'; goTo('prefs'); } },

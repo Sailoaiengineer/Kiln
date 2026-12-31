@@ -176,3 +176,10 @@ describe('registerProtocol', () => {
     assert.equal(registerProtocol(app, { execPath: 'x', argv: [], isDefaultApp: false }), false);
   });
 });
+
+it('sign-in answers for an extension keep their query; anything else with a query is refused', () => {
+  const url = 'kiln://publisher.some-ext/callback?code=a%20b&state=1';
+  assert.deepEqual(parseDeepLink(url), { kind: 'extension', url });
+  assert.equal(routeFor(parseDeepLink(url)), null);
+  for (const bad of ['kiln://open/x?y=1', 'kiln://noname/cb?x=1', 'kiln://a.b/c d', `kiln://a.b/${'x'.repeat(9000)}`, 'http://a.b/c']) assert.equal(parseDeepLink(bad), null, bad);
+});

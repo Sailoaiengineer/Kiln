@@ -1,5 +1,5 @@
 // Kiln desktop main process: single instance, windows, server choice, deep links, hardening.
-import { app, BrowserWindow, Menu, dialog, ipcMain, nativeImage, screen, session, shell } from 'electron';
+import { app, BrowserWindow, Menu, dialog, ipcMain, nativeImage, safeStorage, screen, session, shell } from 'electron';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -7,6 +7,7 @@ import { startLocalServer } from './server-host.js';
 import { defaults, loadSettings, saveSettings, validateServerUrl, addServer, removeServer } from './settings.js';
 import { appOriginOf, externalUrlAction, hardenSession, hardenWebContents, windowWebPreferences } from './security.js';
 import { findDeepLinkArg, parseDeepLink, registerProtocol, routeFor } from './deeplink.js';
+import { createSecrets } from './secrets.js';
 import { restoreBounds, trackWindow } from './window-state.js';
 import { buildMenuTemplate } from './menu.js';
 
@@ -133,6 +134,12 @@ function main() {
       log('openExternal failed', err.message);
       return false;
     });
+  });
+  let secrets = null;
+  ipcMain.handle('kiln:secrets', (e, op, key, value) => {
+    if (!localFor(e) || !['available', 'get', 'set', 'delete', 'keys'].includes(op)) return null;
+    secrets ??= createSecrets(join(app.getPath('userData'), 'extensions', 'secrets.json'), safeStorage);
+    return secrets[op](key, value);
   });
   ipcMain.handle('kiln:picker:get', (e) => {
     if (!fromPicker(e)) throw new Error('Not allowed from this page.');
@@ -350,6 +357,10 @@ function main() {
 
   // A deep link opens the app window at the route, or waits for it if no app window exists yet.
   function handleLink(link) {
+    if (link.kind === 'extension') { // only a sign-in started from an open window can come back
+      if (appWin && !appWin.isDestroyed() && appLoaded && localServer) { appWin.webContents.send('kiln:extension-link', link.url); focusWindow(); }
+      return;
+    }
     const route = routeFor(link);
     if (!route) return;
     if (appWin && !appWin.isDestroyed() && appLoaded) {

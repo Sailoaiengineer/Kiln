@@ -45,6 +45,7 @@
       "preload.cjs",
       "picker-preload.cjs",
       "deeplink.js",
+      "secrets.js",
       "window-state.js",
       "picker/**",
       "package.json"
