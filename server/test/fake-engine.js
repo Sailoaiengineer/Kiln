@@ -7,7 +7,7 @@ const SERVER_MAIN = `
 const { appendFileSync } = require('node:fs');
 const env = process.env;
 appendFileSync(env.FAKE_ENGINE_RECORD, JSON.stringify({ pid: process.pid, args: process.argv.slice(2), leaked: Object.keys(env).filter((k) => /^(KILN_|ELECTRON_|VSCODE_)/.test(k)) }) + '\\n');
-if (env.FAKE_ENGINE_MODE === 'exit') process.exit(3);
+if (env.FAKE_ENGINE_MODE === 'exit') { console.error("Error: Cannot find module 'fake-missing'"); process.exit(3); }
 console.log('Extension host agent listening on 127.0.0.1');
 setInterval(() => {}, 1000);
 `;
