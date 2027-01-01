@@ -68,3 +68,20 @@ test('saved requests are per project, by name, and replaced when saved again', (
   assert.deepEqual(saved.remove('p1', 'health').requests.map((r) => r.name), ['Login']);
   assert.throws(() => saved.save('p1', { name: ' ', method: 'GET', url: 'http://a/' }), /name/);
 });
+
+test('send: a body that breaks off half way keeps what arrived instead of failing the request', async () => {
+  const { promise: hold, resolve } = Promise.withResolvers();
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.write('first part ');
+    setTimeout(() => res.destroy(), 50); // the connection drops before the body ends
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const r = await send({ method: 'GET', url: `http://127.0.0.1:${server.address().port}/` });
+    assert.equal(r.status, 200);
+    assert.equal(r.body, 'first part ');
+    assert.equal(r.truncated, true);
+    assert.match(r.bodyError, /stopped arriving/);
+  } finally { resolve(); server.closeAllConnections(); await new Promise((r) => server.close(r)); await hold; }
+});

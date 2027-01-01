@@ -118,6 +118,8 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
     ctx.log('error', e);
     finish({ error: 'The sandbox could not run this program', code: null, signal: null, timedOut: false, durationMs: 0 });
   });
+  // The socket closed while the run was starting: onClose found no run then, and on This computer nothing else would end it.
+  if (client && !ctx.hub.clients.has(client)) handle.kill();
   return { runId, language, handle };
 }
 

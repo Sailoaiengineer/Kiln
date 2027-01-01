@@ -181,8 +181,12 @@ export default {
 
     const send = (conn, bytes) => sendBounded(conn.ws, bytes, lim.maxBuffered);
 
+    const deleted = new Set(); // ids of projects deleted while this server runs: their docs are never stored again
+    const deletedDoc = (name) => deleted.has(name.slice(name.indexOf(':') + 1));
+
     function persist(room) {
       clearTimeout(room.saveTimer); room.saveTimer = null;
+      if (room.dirtySince !== null && deletedDoc(room.name)) room.dirtySince = null; // a late write (a mirror pass) must not bring it back
       if (room.dirtySince === null) return true;
       try {
         const state = Y.encodeStateAsUpdate(room.doc);
@@ -357,6 +361,21 @@ export default {
       });
       ws.on('close', () => { conn.closed = true; conns.delete(conn); rate.reset(conn.id); queue(() => leave(conn)); });
     }
+
+    // A deleted project's documents leave memory and the database (they were kept forever before, up to 50 MB each).
+    ctx.services.projects?.onProjectDeleted?.((projectId) => {
+      deleted.add(projectId);
+      for (const name of [`project:${projectId}`, `scene:${projectId}`]) {
+        const room = rooms.get(name);
+        if (room) {
+          for (const c of [...room.conns]) { c.room = null; c.ws.close(4403, 'Project deleted'); }
+          room.conns.clear();
+          clearTimeout(room.saveTimer); clearTimeout(room.unloadTimer); clearTimeout(room.awareTimer);
+          rooms.delete(name); room.awareness.destroy(); room.doc.destroy();
+        }
+        db.prepare('DELETE FROM yjs_docs WHERE name = ?').run(name);
+      }
+    });
 
     wss.on('error', (e) => ctx.log('warn', 'yjs server', e.message));
     ctx.onUpgrade('/yjs/', (req, socket, head, user, url) => wss.handleUpgrade(req, socket, head, (ws) => connect(ws, user, url)));

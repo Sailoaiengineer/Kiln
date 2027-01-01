@@ -62,15 +62,23 @@ export async function send(input, fetchFn = fetch) {
     return { error: msg, ms: Math.round(performance.now() - t0) };
   }
   // Read up to the limit, then stop reading, so a huge download never fills memory.
-  const chunks = []; let size = 0, truncated = false;
+  // A body that stops half way (the timeout, a dropped connection, a stream that never ends) keeps what arrived, with a line why.
+  const chunks = []; let size = 0, truncated = false, bodyError = null;
   if (res.body) {
     const reader = res.body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.length;
-      if (size > MAX_BODY_OUT) { chunks.push(value.subarray(0, value.length - (size - MAX_BODY_OUT))); truncated = true; await reader.cancel().catch(() => {}); break; }
-      chunks.push(value);
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.length;
+        if (size > MAX_BODY_OUT) { chunks.push(value.subarray(0, value.length - (size - MAX_BODY_OUT))); truncated = true; await reader.cancel().catch(() => {}); break; }
+        chunks.push(value);
+      }
+    } catch (e) {
+      truncated = true;
+      bodyError = e?.name === 'TimeoutError' || e?.name === 'AbortError' ? `The body was still arriving after ${TIMEOUT_MS / 1000} seconds, so it was cut there.`
+        : `The body stopped arriving: ${e?.cause?.code || e?.message || 'the connection closed'}.`;
+      await reader.cancel().catch(() => {});
     }
   }
   const ms = Math.round(performance.now() - t0);
@@ -80,7 +88,7 @@ export async function send(input, fetchFn = fetch) {
   return {
     status: res.status, statusText: res.statusText, url: res.url, redirected: res.redirected,
     headers: [...res.headers], ms, size: truncated ? null : buf.length, truncated,
-    body: text ? buf.toString('utf8') : null, type,
+    body: text ? buf.toString('utf8') : null, type, ...(bodyError ? { bodyError } : {}),
   };
 }
 

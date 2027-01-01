@@ -231,3 +231,16 @@ test('incremental passes keep the merge rules: conflicts, deletes, folder events
   s.map.delete('a.txt'); await s.m.settle();
   assert.equal(existsSync(s.at('a.txt')), false, 'a Kiln delete removes the disk file');
 });
+
+test('a linked folder inside the mirror is never read into the project or written through', async (t) => {
+  const { symlink } = await import('node:fs/promises');
+  const s = await setup(t, { 'a.txt': 'one' });
+  const outside = await mkdtemp(join(tmpdir(), 'kiln-outside-'));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  await writeFile(join(outside, 'secret.txt'), 'private');
+  await symlink(outside, s.at('link'), process.platform === 'win32' ? 'junction' : 'dir');
+  s.doc.set('link/new.txt', 'from the doc'); await s.flush();
+  assert.equal(existsSync(join(outside, 'new.txt')), false, 'nothing is written outside the mirror');
+  assert.equal(s.doc.has('link/secret.txt'), false, 'nothing outside the mirror enters the project');
+  assert.equal(s.doc.get('link/new.txt'), 'from the doc', 'the doc keeps its file');
+});

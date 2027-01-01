@@ -410,3 +410,27 @@ test('the page is told when a program waits for input, once per question, and no
     c.close();
   } finally { await t.close(); }
 });
+
+test('a run whose socket closed while it was starting is killed, not left running', async () => {
+  const { t, owner, projectId } = await setup({});
+  let text = 'print("old")\n';
+  t.ctx.services.sync = { getProjectFiles: async () => new Map([['slow.py', text]]) };
+  try {
+    const watcherUser = makeUser(t.ctx.db, 'Watcher');
+    addMember(t.ctx.db, projectId, watcherUser.user.id, 'Viewer');
+    const before = new Set(t.ctx.hub.clients);
+    const watch = wsClient(t.port, watcherUser.token); await watch.opened;
+    t.ctx.hub.subscribe([...t.ctx.hub.clients].find((cl) => !before.has(cl)), `project:${projectId}`);
+    const c = wsClient(t.port, owner.token); await c.opened;
+    c.send({ t: 'run.start', id: 'r', projectId, entry: 'slow.py', sha: createHash('sha256').update(SLOW).digest('hex') });
+    await new Promise((r) => setTimeout(r, 100));
+    c.close(); // gone while Run still waits for the text to arrive
+    setTimeout(() => { text = SLOW; }, 300);
+    const started = await watch.next((m) => m.t === 'run.started', 5000);
+    const t0 = Date.now();
+    const finished = await watch.next((m) => m.t === 'run.finished' && m.runId === started.runId, 8000); // 30 s sleep, 10 s limit
+    assert.equal(finished.timedOut, false);
+    assert.ok(Date.now() - t0 < 5000, 'stopped at once, not at the time limit');
+    watch.close();
+  } finally { await t.close(); }
+});

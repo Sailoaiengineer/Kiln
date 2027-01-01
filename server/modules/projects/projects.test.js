@@ -636,3 +636,20 @@ test('the personal workspace can be renamed by its Owner', async () => {
     assert.equal((await t.api('POST', '/api/projects/personal', undefined, solo.token)).data.id, pid, 'a rename does not create a second workspace');
   } finally { await t.close(); }
 });
+
+test('a project-deleted hook that rejects is logged, not left to end the process', async () => {
+  const logged = [];
+  const t = await boot({ log: (level, ...a) => logged.push([level, ...a]) });
+  let unhandled = null;
+  const onUnhandled = (e) => { unhandled = e; };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const owner = makeUser(t.ctx.db, 'Owner');
+    const pid = makeProject(t.ctx.db, owner.user.id);
+    t.ctx.services.projects.onProjectDeleted(async () => { throw new Error('hook failed'); });
+    assert.equal((await t.api('DELETE', `/api/projects/${pid}`, undefined, owner.token)).status, 200);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(unhandled, null);
+    assert.ok(logged.some(([level, e]) => level === 'error' && e?.message === 'hook failed'));
+  } finally { process.off('unhandledRejection', onUnhandled); await t.close(); }
+});

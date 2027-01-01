@@ -105,6 +105,13 @@ export default {
       return state.mirrors.get(project.id);
     };
 
+    // A deleted project's mirror stops at once, with no last pass: its files stay in the folder on disk.
+    ctx.services.projects?.onProjectDeleted?.((id) => {
+      const m = state.mirrors.get(id);
+      state.mirrors.delete(id);
+      return m?.then((x) => x.close({ last: false }), () => {});
+    });
+
     // Starts the engine and the project's folder. The answer holds the token, so only people who can edit (and so run code) get it.
     ctx.router.post('/api/projects/:id/exthost', async ({ params, user }) => {
       requireRole(ctx.db, params.id, user.id, 'Editor');

@@ -706,3 +706,23 @@ test('onFilesChanged names the changed paths, and fileView reads only the texts 
     assert.equal(seen.length, 4, 'no notices after off()');
   } finally { await t.close(); }
 });
+
+test('deleting a project removes its stored documents, and a late write does not store them again', async () => {
+  const t = await boot();
+  try {
+    const { pid, owner, name } = setupProject(t.ctx);
+    const { sync } = t.ctx.services;
+    await sync.writeFile(pid, 'a.txt', 'one');
+    await sync.getDoc(`scene:${pid}`);
+    assert.ok(sync.saveNow(name));
+    const stored = () => t.ctx.db.prepare('SELECT name FROM yjs_docs WHERE name IN (?, ?)').all(name, `scene:${pid}`).length;
+    assert.equal(stored(), 1);
+    const r = await t.api('DELETE', `/api/projects/${pid}`, undefined, owner.token);
+    assert.equal(r.status, 200);
+    assert.equal(stored(), 0);
+    assert.equal(sync.loadedDocs().includes(name), false, 'the document left memory');
+    await sync.writeFile(pid, 'late.txt', 'from a mirror pass'); // a module that still held the project
+    assert.ok(sync.saveNow(name));
+    assert.equal(stored(), 0);
+  } finally { await t.close(); }
+});

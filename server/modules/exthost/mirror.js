@@ -210,11 +210,24 @@ export async function createMirror({ root, stateFile, projectId, sync, saveVersi
     };
     const again = (path) => { pending.disk.add(path); soon(); };
 
+    // A folder on the way that is a link (a symlink, or a junction on Windows) leads outside the mirror: the walk never enters
+    // it, so a file under it is neither read nor written, whichever side has it.
+    const dirLinked = new Map();
+    const throughLink = async (path) => {
+      const parts = path.split('/');
+      for (let i = 1; i < parts.length; i++) {
+        const dir = parts.slice(0, i).join('/');
+        if (!dirLinked.has(dir)) dirLinked.set(dir, (await lstat(join(root, dir)).catch(() => null))?.isSymbolicLink() ?? false);
+        if (dirLinked.get(dir)) return true;
+      }
+      return false;
+    };
+
     const seen = new Set(); // Windows and macOS treat A.txt and a.txt as one file, so only the first is mirrored
     let count = view.size;
     for (const path of paths) {
       const fold = path.toLowerCase();
-      if (!storable(path) || seen.has(fold)) continue;
+      if (!storable(path) || seen.has(fold) || await throughLink(path)) continue;
       seen.add(fold);
       const inDoc = view.has(path), was = base.get(path);
       const own = privatePath(path);
@@ -300,6 +313,7 @@ export async function createMirror({ root, stateFile, projectId, sync, saveVersi
   return {
     root, flush: () => flush(true), stats: () => ({ ...stats }),
     settle: () => { clearTimeout(timer); return flush(false); }, // runs the waiting incremental pass now (tests, benchmarks)
-    async close() { clearTimeout(timer); clearInterval(scan); off(); watcher?.close(); await flush(true); closed = true; await chain; },
+    // last: false stops without a final pass (the project was deleted, so its empty doc must not empty the folder).
+    async close({ last = true } = {}) { clearTimeout(timer); clearInterval(scan); off(); watcher?.close(); if (last) await flush(true); closed = true; await chain; },
   };
 }
