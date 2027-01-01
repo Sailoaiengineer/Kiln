@@ -31,6 +31,7 @@ import { shouldShowToast, isDnd, setDnd, setQuiet } from './shell/notify.js';
 import { mountMenuBar } from './shell/menubar.js';
 import { registerEditCommands } from './shell/edit-commands.js';
 import { initKeybindings, IS_MAC } from './shell/keybindings.js';
+import { keepOpen, dropOpen, takeOpen } from './shell/open-resume.js';
 import { statusBarHtml, initStatusBar, setProject, setOnline, setCursor } from './shell/statusbar.js';
 import { initSideSash } from './shell/layout.js';
 import { renderScmPage } from './scm/scm-page.js';
@@ -291,6 +292,7 @@ function renderCrumbs() {
 let vsOn = false; // VS Code's own editor and tabs are in use (src/vscode/workbench.js)
 // With VS Code's editor: the file Kiln draws itself over it (a picture, an SVG or a notebook in #viewer), and VS Code's own active file.
 let kilnView = null, vsActive = null, vsTabs = [];
+let vsProject = null; // the project VS Code's editor was started for; another project reloads the page (workbench.js attachProject)
 let ed = null, edP = null, edHost = null, bg3d = null, signinBg3d = null;
 // Ambient 3D background is opt-in (command kiln.toggleAmbient3D). Off by default, like VS Code: no canvas is made.
 const AMBIENT_KEY = 'kiln.ambient3d';
@@ -325,6 +327,7 @@ function ensureEditor() {
   return (edP ??= loadEditor());
 }
 async function loadEditor() {
+  vsProject ??= P.id; // startEditor starts once per page, for this project
   ed = await startEditor(P.id, {
     onTabs(paths, active, any) {
       // An empty Untitled file whose tab VS Code closed goes, as Kiln's own tabs do (closeTab); the Explorer does not list Untitled files.
@@ -676,13 +679,22 @@ async function openFromCommandLine({ folder, file, line }) {
   const r = await post('/api/folder/open', { path: folder, ...(file ? { file } : {}) }).catch((err) => { toast(err.message, 'triangle-alert'); return null; });
   if (!r) return;
   localStorage.setItem('kiln.folder.' + r.projectId, r.path);
+  if (file) keepOpen(sessionStorage, { projectId: r.projectId, file, line }); // VS Code's editor reloads the page for another project
   openFolderProject(r.projectId);
   if (!file) return toast(`Opened ${r.path}`, 'folder-open');
-  if (!await waitUntil(() => P?.id === r.projectId, 30000)) return toast(`Opened ${r.path}`, 'folder-open');
-  const proj = P.proj;
+  if (!await waitUntil(() => P?.id === r.projectId, 30000)) { dropOpen(sessionStorage); return toast(`Opened ${r.path}`, 'folder-open'); }
+  await edP?.catch(() => null); // VS Code's editor may still be starting for the project open before
+  if (vsOn && vsProject !== r.projectId) return; // the page reloads for this project, and boot() opens the file (takeOpen)
+  dropOpen(sessionStorage);
+  await openInProject(file, line);
+}
+// The file part of a command-line open, once its folder project is the open one (also after a reload, see boot).
+async function openInProject(file, line) {
+  if (!P) return;
+  const proj = P.proj, projectId = P.id;
   await proj.whenSynced;
   if (P?.proj !== proj) return; // another project was opened meanwhile
-  await loadFolderFiles(r.projectId);
+  await loadFolderFiles(projectId);
   if (P?.proj !== proj) return;
   if (!filesMap(proj.doc).has(file) && !isOther(file)) return toast(`${file} is not in this project (over 1 MB, past the file limit, or in node_modules). The folder is open.`, 'info');
   if (line) await openLocation(file, line, 1);
@@ -2002,6 +2014,8 @@ async function boot() {
     if (location.hash === '#signin' || !location.hash) location.hash = target && (auth.isLocalOnly() || !showOnStartup()) ? 'code' : 'hub';
     route();
     openFirstFile(); // connectProject skipped it while the start page was still showing
+    const kept = P && takeOpen(sessionStorage, P.id); // "Open with Kiln" whose file was still waiting when the page reloaded
+    if (kept) openPathQueue = openPathQueue.then(() => (isWork() ? null : showCode())).then(() => openInProject(kept.file, kept.line)).catch((err) => toast(err.message, 'triangle-alert'));
     loadAccount(); // fills the verification banner once the shell exists
   } catch (e) {
     if (e.status === 401) return signOutLocal();
