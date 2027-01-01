@@ -139,3 +139,16 @@ export function viewOffset(view, dist) {
 
 // Distance at which a sphere of this radius fills a vertical field of view, with a margin.
 export const frameDistance = (radius, fovDeg) => (1.2 * radius) / Math.sin((fovDeg * Math.PI) / 360);
+
+// Frees the GPU side of a three.js subtree: geometries, materials and the textures (maps) on them,
+// which material.dispose() leaves behind. Works on anything with traverse(), so it is testable without WebGL.
+export function disposeTree(o) {
+  o?.traverse?.((c) => {
+    c.geometry?.dispose?.();
+    if (!c.material) return;
+    for (const mt of [c.material].flat()) {
+      for (const v of Object.values(mt)) if (v?.isTexture) v.dispose();
+      mt.dispose?.();
+    }
+  });
+}

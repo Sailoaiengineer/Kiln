@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   defaults, normalize, diff, finalTransform, mayDelete, presets, heldKeys, throttleWait,
-  copyName, freeName, selectionCentre, groundOffset, normalizeSnap, snapOn, effectiveSnap, SNAP_DEFAULTS, viewOffset, frameDistance,
+  copyName, freeName, selectionCentre, groundOffset, normalizeSnap, snapOn, effectiveSnap, SNAP_DEFAULTS, viewOffset, frameDistance, disposeTree,
 } from './modeler-model.js';
 
 test('defaults: plane lies flat, glb is named Model, material starts at Standard', () => {
@@ -156,4 +156,18 @@ test('neither a local lock nor an active peer drag allows deletion', () => {
   assert.equal(mayDelete({ locked: true }), false);
   assert.equal(mayDelete({ lockedBy: 'peer' }), false);
   assert.equal(mayDelete({}), true);
+});
+
+test('disposeTree frees geometries, materials and their textures', () => {
+  const freed = [];
+  const tex = (n) => ({ isTexture: true, dispose: () => freed.push(n) });
+  const mat = (n, extra = {}) => ({ ...extra, color: {}, dispose: () => freed.push(n) });
+  const nodes = [
+    { geometry: { dispose: () => freed.push('g1') }, material: mat('m1', { map: tex('map'), normalMap: tex('nrm') }) },
+    { geometry: { dispose: () => freed.push('g2') }, material: [mat('m2'), mat('m3', { emissiveMap: tex('em') })] },
+    {}, // a plain group
+  ];
+  disposeTree({ traverse: (fn) => nodes.forEach(fn) });
+  assert.deepEqual(freed.sort(), ['em', 'g1', 'g2', 'm1', 'm2', 'm3', 'map', 'nrm'].sort());
+  assert.doesNotThrow(() => disposeTree(null));
 });
