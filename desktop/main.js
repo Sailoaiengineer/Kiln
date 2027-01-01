@@ -12,7 +12,7 @@ import { openTarget, pathArgs, relativeFile } from './open-path.js';
 import { restoreBounds, trackWindow } from './window-state.js';
 import { buildMenuTemplate } from './menu.js';
 import { watchApp, watchWindow } from './diagnostics.js';
-import { createUpdater, repoFromPackage } from './updater.js';
+import { createUpdater, repoFromAppUpdateYml, repoFromPackage } from './updater.js';
 
 const BG = '#181818'; // matches the Kiln title bar / --bg-panel in src/style.css
 const NOT_LOCAL = 'Files on this computer open in "This computer" mode. Choose This computer in the server picker to open them.';
@@ -30,8 +30,15 @@ const pickerPreload = join(here, 'picker-preload.cjs');
 const iconPath = isDev ? resolve(here, 'build', 'icon.png') : join(process.resourcesPath, 'icon.png');
 const distDir = isDev ? resolve(here, '..', 'dist') : join(process.resourcesPath, 'dist');
 const serverDir = isDev ? undefined : join(process.resourcesPath, 'server');
-// The GitHub repo whose releases carry updates: build.publish in package.json (packed into app.asar).
+// The GitHub repo whose releases carry updates: build.publish in package.json. Installed, that is resources/app-update.yml,
+// because electron-builder drops "build" from the package.json it packs into app.asar.
 const updateRepo = (() => {
+  if (!isDev) {
+    try {
+      const fromYml = repoFromAppUpdateYml(readFileSync(join(process.resourcesPath, 'app-update.yml'), 'utf8'));
+      if (fromYml) return fromYml;
+    } catch { /* not there: fall back below */ }
+  }
   try {
     return repoFromPackage(JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')));
   } catch {

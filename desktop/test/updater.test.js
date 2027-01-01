@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   compareVersions, createUpdater, DAY_MS, downloadVerified, DOWNLOAD_HOSTS, fetchAllowed, findUpdate, INSTALLER_ARGS,
-  isAllowedUrl, isNewer, launchInstaller, parseLatestYml, parseVersion, planFromRelease, repoFromPackage, selectInstaller,
+  isAllowedUrl, isNewer, launchInstaller, parseLatestYml, parseVersion, planFromRelease, repoFromAppUpdateYml, repoFromPackage, selectInstaller,
   sha512Base64, sha512Matches, shouldAutoCheck, FALLBACK_REPO, latestReleaseApiUrl,
 } from '../updater.js';
 import { readFileSync } from 'node:fs';
@@ -101,6 +101,23 @@ test('repoFromPackage reads build.publish and falls back when missing or odd', (
   assert.deepEqual(repoFromPackage({ build: { publish: { provider: 'github', owner: 'a/../x', repo: 'b' } } }), FALLBACK_REPO);
   assert.deepEqual(repoFromPackage(null), FALLBACK_REPO);
   assert.equal(latestReleaseApiUrl(REPO), 'https://api.github.com/repos/saileshrajaram1-cmyk/Kiln-1/releases/latest');
+});
+
+// electron-builder deletes "build" from the package.json it packs, so the installed app reads app-update.yml instead
+// (written from build.publish into resources). This is the file's shape as serializeToYaml writes it.
+test('repoFromAppUpdateYml reads the repo the installed app updates from', () => {
+  const yml = 'owner: saileshrajaram1-cmyk\nrepo: Kiln-1\nprovider: github\nreleaseType: release\nupdaterCacheDirName: kiln-desktop-updater\n';
+  assert.deepEqual(repoFromAppUpdateYml(yml), REPO);
+  assert.deepEqual(repoFromAppUpdateYml(yml.replace(/\n/g, '\r\n')), REPO);
+  assert.deepEqual(repoFromAppUpdateYml("owner: 'a'\nrepo: \"b\"\nprovider: github\n"), { owner: 'a', repo: 'b' });
+  assert.equal(repoFromAppUpdateYml('provider: generic\nurl: https://example.com\n'), null);
+  assert.equal(repoFromAppUpdateYml('owner: a/../x\nrepo: b\nprovider: github\n'), null);
+  assert.equal(repoFromAppUpdateYml(undefined), null);
+});
+
+test('the fallback repo is the one build.publish names, so an app without app-update.yml still checks the right place', () => {
+  const pkg = JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8'));
+  assert.deepEqual(repoFromPackage(pkg), FALLBACK_REPO);
 });
 
 test('package.json publishes to the Kiln-1 repo, names the installer without spaces and never uploads from dist', () => {

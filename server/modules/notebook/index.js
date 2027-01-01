@@ -19,6 +19,8 @@ const MAX_CODE = 1_000_000;
 // The exact package to install, as Arch (KilnOS) names it, and the pip name for a virtual environment.
 export const MISSING = 'Notebooks need the Python package ipykernel, which is not installed. On KilnOS: sudo pacman -S python-ipykernel. In a virtual environment (.venv): pip install ipykernel.';
 export const NO_NET = 'Kiln could not turn off the network for the notebook, so its cells do not run. Kiln needs the unshare program (util-linux) and user namespaces turned on.';
+// Windows and macOS have no unshare, so cells could only run with the network on. They are refused there with a plain reason.
+export const NO_NET_HERE = 'Notebook cells run only on Linux for now: Kiln turns the network off for them with unshare, which this system does not have.';
 
 const states = new WeakMap(); // ctx -> kernels
 
@@ -48,6 +50,7 @@ export default {
       const file = await ctx.services.folder?.localFile(projectId, path);
       if (!file || !/\.ipynb$/i.test(path)) throw new HttpError(400, 'Cells run in the desktop app on This computer, for a notebook in a folder you opened there.');
       if ([...kernels.values()].filter((k) => k.userId === client.user.id).length >= MAX_KERNELS) throw new HttpError(429, `At most ${MAX_KERNELS} notebook kernels at once. Close a notebook first.`);
+      if (process.platform !== 'linux') throw new HttpError(400, NO_NET_HERE);
       const py = await findPython(file.root);
       const cwd = dirname(file.abs);
       // unshare --net: a network namespace of its own with no network devices, so cell code reaches nothing, not even this computer.

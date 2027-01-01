@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fakeEngine, setEnv, starts } from '../../test/fake-engine.js';
@@ -120,4 +120,38 @@ test('an engine that ends by itself is logged with its exit code; one Kiln stops
     await rm(dir, { recursive: true, force: true, maxRetries: 10 }).catch(() => {});
   }
   assert.equal(logs.filter((l) => l.includes('exited by itself')).length, 0, 'stopping with Kiln is not logged as an exit by itself');
+});
+
+// The mirror's last pass runs when Kiln quits. It must land in the database: sync closes after the modules that write into
+// project documents. Before, sync closed first, the last pass went into a doc that was never stored, and the next start saw
+// the disk match the saved hash and wrote the old text back over the disk file.
+test('a disk edit caught by the last pass at quit is stored, not undone at the next start', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'kiln-engine-'));
+  const restore = setEnv({ FAKE_ENGINE_RECORD: join(dir, 'starts.jsonl') });
+  const extHost = { engineDir: await fakeEngine(dir), dataDir: join(dir, 'ext'), projectsDir: join(dir, 'projects') };
+  const dbPath = join(dir, 'kiln.db');
+  let pid, folder;
+  const t = await boot({ dbPath, extHost });
+  try {
+    const owner = makeUser(t.ctx.db, 'Alex');
+    pid = makeProject(t.ctx.db, owner.user.id);
+    await t.ctx.services.sync.writeFile(pid, 'a.txt', 'old\n');
+    const r = await t.api('POST', `/api/projects/${pid}/exthost`, {}, owner.token);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    folder = r.data.folder;
+    for (let i = 0; i < 50 && !existsSync(join(folder, 'a.txt')); i++) await new Promise((res) => setTimeout(res, 100));
+    assert.equal(await readFile(join(folder, 'a.txt'), 'utf8'), 'old\n');
+    await new Promise((res) => setTimeout(res, 300)); // the first pass is done
+    await writeFile(join(folder, 'a.txt'), 'new\n'); // an extension saves just before Kiln quits
+  } finally {
+    await t.close();
+  }
+  const again = await boot({ dbPath });
+  try {
+    assert.equal((await again.ctx.services.sync.getProjectFiles(pid)).get('a.txt'), 'new\n');
+  } finally {
+    await again.close();
+    restore();
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 }).catch(() => {});
+  }
 });

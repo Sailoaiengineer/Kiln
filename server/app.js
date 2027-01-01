@@ -10,7 +10,7 @@ import { createRouter, send } from './lib/http.js';
 import { createHub } from './lib/ws.js';
 import { createMailer } from './lib/mailer.js';
 import { userForToken, sha256 } from './lib/access.js';
-import { modules } from './modules/index.js';
+import { closeFirst, modules } from './modules/index.js';
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.wasm': 'application/wasm', '.glb': 'model/gltf-binary' };
 
@@ -92,7 +92,7 @@ export async function createApp(overrides = {}) {
     }),
     close: async () => {
       clearInterval(sweep);
-      for (const m of modules) await m.close?.(ctx);
+      for (const m of [...closeFirst, ...modules.filter((x) => !closeFirst.includes(x))]) await m.close?.(ctx);
       for (const c of hub.clients) c.ws.terminate();
       hub.close?.();
       const closed = new Promise((r) => server.close(r));

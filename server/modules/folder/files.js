@@ -42,7 +42,7 @@ export async function locate(root, rel) {
     if (!st.isDirectory()) return { skip: 'not-file' };
   }
   const abs = join(root, ...parts);
-  if (!abs.startsWith(root + sep)) throw new Error(`Not a valid file name: ${rel}`);
+  if (!abs.startsWith(root.endsWith(sep) ? root : root + sep)) throw new Error(`Not a valid file name: ${rel}`); // a drive root (C:\ or /) already ends in sep
   const st = await lstatOrNull(abs);
   if (st?.isSymbolicLink()) return { skip: 'symlink' };
   return { abs, st };

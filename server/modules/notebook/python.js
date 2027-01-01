@@ -3,10 +3,13 @@
 import { access, constants } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export async function findPython(root) {
+// On Windows a virtual environment keeps python.exe in Scripts, and python.org's installer puts python (not python3) on PATH;
+// python3 there is usually the Microsoft Store placeholder, which only says "Python was not found".
+export async function findPython(root, platform = process.platform) {
+  const win = platform === 'win32';
   for (const env of ['.venv', 'venv']) {
-    const p = join(root, env, 'bin', 'python');
-    if (await access(p, constants.X_OK).then(() => true, () => false)) return { cmd: p, label: `Python (${env})` };
+    const p = win ? join(root, env, 'Scripts', 'python.exe') : join(root, env, 'bin', 'python');
+    if (await access(p, win ? constants.F_OK : constants.X_OK).then(() => true, () => false)) return { cmd: p, label: `Python (${env})` };
   }
-  return { cmd: 'python3', label: 'Python' };
+  return { cmd: win ? 'python' : 'python3', label: 'Python' };
 }

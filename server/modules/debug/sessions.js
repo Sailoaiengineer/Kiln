@@ -13,12 +13,21 @@ export const NO_DEBUGPY = 'Debugging Python needs the package debugpy, which is 
 export const NO_NODE = 'Debugging JavaScript needs Node.js, which is not installed. On KilnOS: sudo pacman -S nodejs.';
 const START_MS = 30_000;
 
-const killGroup = (proc) => { try { process.kill(-proc.pid, 'SIGKILL'); } catch {} };
+// The adapter or program and everything it started. Windows has no process groups to signal (process.kill(-pid) throws
+// there and nothing stopped), so the tree is ended with taskkill. Children are not detached on Windows: a detached
+// console program gets no console, and the program debugpy starts would then open a console window of its own.
+const WIN = process.platform === 'win32';
+const SPAWN_OPTS = { stdio: ['pipe', 'pipe', 'pipe'], detached: !WIN, windowsHide: true };
+const killGroup = (proc) => {
+  if (proc.pid === undefined) return;
+  if (WIN) { spawn('taskkill', ['/pid', String(proc.pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true }).on('error', () => {}); return; }
+  try { process.kill(-proc.pid, 'SIGKILL'); } catch {}
+};
 const withTimeout = (p, ms, message) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new Error(message)), ms).unref())]);
 
 // ---------- Python: debugpy's own adapter, spoken to over stdio (as VS Code does) ----------
 export function pythonSession({ python, root, program, args = [], breakpoints, hooks }) {
-  const proc = spawn(python, ['-m', 'debugpy.adapter'], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+  const proc = spawn(python, ['-m', 'debugpy.adapter'], { cwd: root, ...SPAWN_OPTS });
   let stderr = '', threadId = null, ended = false, exitCode = null, onInitialized;
   const initialized = new Promise((r) => { onInitialized = r; });
   proc.stderr.on('data', (d) => { if (stderr.length < 8000) stderr += d; });
@@ -89,7 +98,7 @@ function describe(v) {
 
 export function nodeSession({ node = 'node', root, program, args = [], breakpoints, hooks }) {
   // publish-uid=stderr: the socket's secret address is printed to Kiln only, not served to anyone who asks the port.
-  const proc = spawn(node, ['--inspect-brk=127.0.0.1:0', '--inspect-publish-uid=stderr', program, ...args], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+  const proc = spawn(node, ['--inspect-brk=127.0.0.1:0', '--inspect-publish-uid=stderr', program, ...args], { cwd: root, ...SPAWN_OPTS });
   proc.stdin.end();
   let ws = null, seq = 0, ended = false, exitCode = null, frames = [], first = true;
   const pending = new Map(), refs = new Map(), bpIds = new Map(); // bpIds: abs -> breakpoint ids

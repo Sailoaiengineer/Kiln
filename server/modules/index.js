@@ -14,3 +14,6 @@ import folder from './folder/index.js';
 import notebook from './notebook/index.js';
 import debug from './debug/index.js';
 export const modules = [auth, projects, sync, history, ai, run, chat, scene, github, extensions, folder, notebook, debug, exthost];
+// Closed before the others: they write into project documents (the extension mirror's last pass, a folder pass in flight)
+// or run programs, so sync must still be open to store what they write. The rest close in the order above.
+export const closeFirst = [exthost, debug, notebook, folder];

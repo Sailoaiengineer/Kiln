@@ -182,6 +182,20 @@ export function repoFromPackage(pkg) {
   return { ...FALLBACK_REPO };
 }
 
+// { owner, repo } from the app-update.yml that electron-builder writes into the installed app's resources folder from
+// build.publish. The packed package.json cannot be used for this: electron-builder deletes its "build" key when it packs
+// the app (app-builder-lib/out/fileTransformer.js, ignoredPackageMetadataProperties). null when it names no GitHub repo.
+export function repoFromAppUpdateYml(text) {
+  if (typeof text !== 'string') return null;
+  const top = {};
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^([A-Za-z]+):(.*)$/.exec(line);
+    if (m) top[m[1]] = unquote(m[2]);
+  }
+  if (top.provider !== 'github' || !GH_NAME_RE.test(top.owner ?? '') || !GH_NAME_RE.test(top.repo ?? '')) return null;
+  return { owner: top.owner, repo: top.repo };
+}
+
 export function latestReleaseApiUrl({ owner, repo }) {
   return `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`;
 }
