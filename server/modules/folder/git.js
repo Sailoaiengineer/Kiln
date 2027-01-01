@@ -4,6 +4,7 @@
 // (git reset --soft). Nothing here pushes, pulls, deletes a branch or throws away changes in the files.
 import { execFile } from 'node:child_process';
 import { HttpError } from '../../lib/http.js';
+import { SAFE_GIT_CONFIG, gitBin } from './git-bin.js';
 
 const GIT_MS = 15000;
 const LOG_MAX = 50;
@@ -12,7 +13,7 @@ const SHA = /^[0-9a-f]{7,40}$/;
 
 // Runs git in dir. Resolves to { ok, out, err }; never rejects (a missing git gives ok false).
 const run = (dir, args) => new Promise((resolve) => {
-  execFile('git', ['-c', 'core.quotepath=off', ...args], { cwd: dir, timeout: GIT_MS, maxBuffer: 4 << 20, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true' } },
+  execFile(gitBin(), [...SAFE_GIT_CONFIG, '-c', 'core.quotepath=off', ...args], { cwd: dir, timeout: GIT_MS, maxBuffer: 4 << 20, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true' } },
     (err, out, stderr) => resolve({ ok: !err, out: out ?? '', err: String(stderr || err?.message || '').trim() }));
 });
 const lines = (s) => s.split('\n').filter(Boolean);
