@@ -136,7 +136,7 @@ export function initTerminal(ctx, runner) {
     output: (_runId, _stream, data) => out(term, data),
     exit: (_runId, r) => {
       term.run = null; term.pending = '';
-      const status = r.error ?? (r.timedOut ? 'timed out' : r.killed ? 'stopped' : `exit ${r.code ?? r.signal}`);
+      const status = r.error ?? (r.timedOut ? 'timed out' : r.killed ? 'stopped' : `exit ${r.code ?? r.signal ?? 'unknown'}`);
       out(term, `\n[${status} · ${r.durationMs ?? 0} ms]\n`);
       for (const d of r.diagnostics ?? []) out(term, `${d.file}:${d.line}:${d.column} ${d.severity}: ${d.message}\n`);
       out(term, prompt);

@@ -214,6 +214,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     if (m.timedOut) { text = `Timed out after ${secs} s`; tone = 'warn'; }
     else if (userKilled) { text = 'Stopped'; tone = 'warn'; }
     else if (m.signal) { text = `Killed by ${m.signal}`; tone = 'warn'; }
+    else if (m.error || m.code == null) { text = m.error ?? 'Ended without an exit code'; tone = 'err'; } // the sandbox failed, or the program never started
     else { text = m.code === 0 ? `Done in ${secs} s` : `Exited with code ${m.code} in ${secs} s`; tone = m.code === 0 ? 'ok' : 'err'; }
     userKilled = false;
     setRunning(false);

@@ -298,3 +298,20 @@ test('blockedAncestor finds a folder the sandbox user cannot enter', { skip: pro
     assert.equal(blockedAncestor(join(base, 'private/data/not-yet')), null);
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
+
+test('sweepRunDirs removes only run folders older than the age limit', async (t) => {
+  const { sweepRunDirs } = await import('./sandbox.js');
+  const { mkdir, utimes, writeFile } = await import('node:fs/promises');
+  const data = await mkdtemp(path.join(tmpdir(), 'kiln-sweep-'));
+  t.after(() => rm(data, { recursive: true, force: true }));
+  assert.equal(await sweepRunDirs(data, 1000), 0); // no runs folder yet
+  const old = path.join(data, 'runs', 'old');
+  const fresh = path.join(data, 'runs', 'fresh');
+  await mkdir(path.join(old, 'sub'), { recursive: true });
+  await writeFile(path.join(old, 'sub', 'a.txt'), 'x');
+  await mkdir(fresh, { recursive: true });
+  const past = new Date(Date.now() - 10 * 24 * 3600 * 1000);
+  await utimes(old, past, past);
+  assert.equal(await sweepRunDirs(data, 2 * 24 * 3600 * 1000), 1);
+  assert.deepEqual(await readdir(path.join(data, 'runs')), ['fresh']);
+});

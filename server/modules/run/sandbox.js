@@ -8,7 +8,7 @@ import { spawn, spawnSync, execFile } from 'node:child_process';
 import { winCommand } from './wincmd.js';
 import { createHash, randomUUID } from 'node:crypto';
 import http from 'node:http';
-import { chown, mkdir, rm, writeFile } from 'node:fs/promises';
+import { chown, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { statSync } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -33,6 +33,23 @@ const STDIO_GRACE_MS = 1000; // after exit, wait this long for pipes to close (e
 const IMAGE_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/; // a leading '-' would be read by docker as an option
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const isPosInt = (x) => Number.isInteger(x) && x > 0;
+
+export const RM_RETRY = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 };
+
+// Run folders left behind by a server that was killed mid-run (the app closed, a crash) are never deleted by their run.
+// Removes those under <dataDir>/runs not touched for maxAgeMs (longer than any run may last). Returns how many it removed.
+export async function sweepRunDirs(dataDir, maxAgeMs, now = Date.now()) {
+  const root = path.join(path.resolve(dataDir), 'runs');
+  const names = await readdir(root).catch(() => []);
+  let n = 0;
+  for (const name of names) {
+    const dir = path.join(root, name);
+    const st = await stat(dir).catch(() => null);
+    if (!st?.isDirectory() || now - st.mtimeMs < maxAgeMs) continue;
+    if (await rm(dir, RM_RETRY).then(() => true, () => false)) n++;
+  }
+  return n;
+}
 
 // The process driver runs steps as uid 65534, which must be able to enter every folder above the data dir.
 // Returns the first folder that blocks it (no o+x), or null.
@@ -410,7 +427,8 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {}, extra
     } finally {
       st.finished = true;
       st.stop?.();
-      await rm(workdir, { recursive: true, force: true }).catch((e) => notice(`could not delete run workspace: ${e.message}`));
+      // Windows: a killed program's files stay locked for a moment after taskkill (EBUSY/EPERM), so removal retries.
+      await rm(workdir, RM_RETRY).catch((e) => notice(`could not delete run workspace: ${e.message}`));
     }
   })();
 
