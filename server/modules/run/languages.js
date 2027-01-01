@@ -3,6 +3,7 @@
 // cwd = HOME = the run workdir and TMPDIR = workdir/.tmp, and merges each plan's `env` over its base env.
 import { execFile } from 'node:child_process';
 import { basename, dirname, extname } from 'node:path';
+import { winCommand } from './wincmd.js';
 
 const RUN_MS = 10_000;
 const COMPILE_MS = 30_000;
@@ -365,7 +366,8 @@ const hostCmd = (c) => (process.platform === 'win32' && c === 'python3' ? 'pytho
 
 function probeVersion(argv) {
   return new Promise((resolve) => {
-    execFile(hostCmd(argv[0]), argv.slice(1), { timeout: 5000 }, (err, stdout, stderr) => {
+    const { file, args, options } = winCommand(hostCmd(argv[0]), argv.slice(1)); // kotlinc, groovy, elixir are .bat/.cmd on Windows
+    execFile(file, args, { timeout: 5000, windowsHide: true, ...options }, (err, stdout, stderr) => {
       // javac and java print "Picked up JAVA_TOOL_OPTIONS" before the version line
       const line = `${stdout}\n${stderr}`.split('\n').map((s) => s.trim()).find((s) => s && !s.startsWith('Picked up'));
       resolve(err || !line ? null : line.slice(0, 120));
