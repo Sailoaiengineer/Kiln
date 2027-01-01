@@ -11,6 +11,7 @@
 //   head       the last commit (HEAD) of a Git repo.
 // Rows in folder_review_base hold per-file "before" texts: the outside records, the checkpoint copies, and every Accept.
 import { execFile } from 'node:child_process';
+import { SAFE_GIT_CONFIG, gitBin } from './git-bin.js';
 import { HttpError } from '../../lib/http.js';
 import { tx } from '../../lib/db.js';
 import { legal } from '../../lib/project-files.js';
@@ -37,7 +38,7 @@ const GIT_MS = 15000;
 
 // Runs git in root. Resolves to stdout (a string), or null when git fails or is not installed.
 const git = (root, args) => new Promise((resolve) => {
-  execFile('git', ['-c', 'core.quotepath=off', ...args], { cwd: root, timeout: GIT_MS, maxBuffer: 4 * MAX_FILE, encoding: 'utf8' },
+  execFile(gitBin(), [...SAFE_GIT_CONFIG, '-c', 'core.quotepath=off', ...args], { cwd: root, timeout: GIT_MS, maxBuffer: 4 * MAX_FILE, encoding: 'utf8' },
     (err, out) => resolve(err ? null : out));
 });
 const zList = (out) => (out ?? '').split('\0').filter(Boolean);
@@ -57,7 +58,7 @@ export function createReview({ db, root, files }) {
   // The text of path in a Git commit, or null when it is not there or is not text.
   async function gitText(dir, ref, path) {
     const out = await new Promise((resolve) => {
-      execFile('git', ['show', `${ref}:${path}`], { cwd: dir, timeout: GIT_MS, maxBuffer: 2 * MAX_FILE, encoding: 'buffer' }, (err, buf) => resolve(err ? null : buf));
+      execFile(gitBin(), [...SAFE_GIT_CONFIG, 'show', `${ref}:${path}`], { cwd: dir, timeout: GIT_MS, maxBuffer: 2 * MAX_FILE, encoding: 'buffer' }, (err, buf) => resolve(err ? null : buf));
     });
     return out && out.length <= MAX_FILE ? textOf(out) : null;
   }
