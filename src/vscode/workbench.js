@@ -47,6 +47,7 @@ import EditorWorker from '@codingame/monaco-vscode-editor-api/esm/vs/editor/edit
 import TextMateWorker from '@codingame/monaco-vscode-textmate-service-override/worker?worker';
 import { toMonacoMarkers } from '../run/diagnostics.js';
 import { languageForPath } from '../languages/registry.js';
+import { watchSideViews } from './side-views.js';
 
 export { monaco };
 export const langOf = (p) => languageForPath(p).id;
@@ -112,9 +113,10 @@ export async function start(h, k) {
   // File > New Text File and Ctrl+N in VS Code's own editor make a project file (Untitled-N) with Kiln's language list, not an untitled: editor
   // that is outside the project and that Kiln's Save cannot reach.
   CommandsRegistry.registerCommand('workbench.action.files.newUntitledFile', () => hooks.onNewFile?.());
-  views.onDidChangeViewContainers(() => hooks.onViews(sideViews()));
-  extensions.onDidChangeExtensions(() => { listCommands(); hooks.onViews(sideViews()); });
-  extensions.whenInstalledExtensionsRegistered().then(() => { listCommands(); hooks.onViews(sideViews()); });
+  // The rail follows the side views as they change, including a view that only shows once its extension runs (see side-views.js).
+  const viewsChanged = watchSideViews(views, [ViewContainerLocation.Sidebar, ViewContainerLocation.AuxiliaryBar], sideViews, (v) => hooks.onViews(v));
+  extensions.onDidChangeExtensions(() => { listCommands(); viewsChanged(); });
+  extensions.whenInstalledExtensionsRegistered().then(() => { listCommands(); viewsChanged(); });
   panes.onDidPaneCompositeOpen(({ composite, viewContainerLocation }) => { if (viewContainerLocation === ViewContainerLocation.Sidebar) hooks.onViewOpened(composite.getId()); });
 }
 

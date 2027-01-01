@@ -11,7 +11,8 @@ import { createSecrets } from './secrets.js';
 import { openTarget, pathArgs, relativeFile } from './open-path.js';
 import { restoreBounds, trackWindow } from './window-state.js';
 import { buildMenuTemplate } from './menu.js';
-import { watchApp, watchWindow } from './diagnostics.js';
+import { fileLog, watchApp, watchWindow } from './diagnostics.js';
+import * as logFs from 'node:fs';
 import { createUpdater, repoFromAppUpdateYml, repoFromPackage } from './updater.js';
 
 const BG = '#181818'; // matches the Kiln title bar / --bg-panel in src/style.css
@@ -19,7 +20,9 @@ const NOT_LOCAL = 'Files on this computer open in "This computer" mode. Choose T
 const here = import.meta.dirname;
 const isDev = !app.isPackaged;
 const smoke = process.env.KILN_DESKTOP_SMOKE; // '1': print KILN_SMOKE_OK <url> after the app page loads; 'picker': same for the picker
-const log = (...args) => console.log('[kiln]', ...args);
+// Also written to %APPDATA%\Kiln\logs\main.log (userData/logs), because an installed Windows app has no console to print to.
+const logToFile = fileLog(() => join(app.getPath('userData'), 'logs'), { fs: logFs, join });
+const log = (...args) => { console.log('[kiln]', ...args); logToFile(...args); };
 // Every quit Kiln asks for says why first, so a log shows which path ended the app (see diagnostics.js for the rest).
 const quit = (reason) => { log('quit:', reason); app.quit(); };
 const pickerPage = join(here, 'picker', 'index.html');

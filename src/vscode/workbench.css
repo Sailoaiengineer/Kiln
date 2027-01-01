@@ -10,6 +10,12 @@
 .vs-on #tabs { justify-content: flex-end; height: 28px; }
 #view-ext { position: relative; }
 #view-ext.monaco-workbench { font-size: 13px; color: var(--vscode-foreground); } /* src/extensions/extensions.css sizes Kiln's own view by its id */
+/* Webviews (Claude Code, Codex and other extension pages) are iframes that VS Code lays over their view from a box it adds straight
+   to #vs-root, its layout container. That box is clipped with clip-path, which makes it a stacking context of its own at z-index auto,
+   while Kiln's .monaco-host (which holds #vs-editor and #vs-aux) sits at z-index 1: without a z-index of its own the page painted
+   under VS Code's parts and showed as a blank dark view. Above Kiln's layout (sashes are 5), below Kiln's menus and dialogs (40 up).
+   Only that box has no class and pointer-events none; VS Code's menus and hovers in #vs-root keep their own z-index. */
+#vs-root > div:not([class])[style*="pointer-events: none"] { z-index: 10; }
 #sb-ext { flex: 1; min-width: 0; height: 100%; position: relative; }
 #sb-ext [id="status.host"], #sb-ext [id="status.problems"], #sb-ext [id="status.notifications"] { display: none; } /* Kiln shows these itself */
 .rail .vs-ico { width: 24px; height: 24px; background: currentColor; -webkit-mask: var(--ico) center / contain no-repeat; mask: var(--ico) center / contain no-repeat; }
