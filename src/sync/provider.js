@@ -31,8 +31,14 @@ function onMessage(e, data) {
   if (type === MSG_SYNC) {
     const enc = encoding.createEncoder();
     encoding.writeVarUint(enc, MSG_SYNC);
-    if (syncProto.readSyncMessage(dec, enc, e.doc, e) === syncProto.messageYjsSyncStep2) e.resolveSynced();
+    const step = syncProto.readSyncMessage(dec, enc, e.doc, e);
+    if (step === syncProto.messageYjsSyncStep2) e.resolveSynced();
     if (encoding.length(enc) > 1) send(e, encoding.toUint8Array(enc));
+    // Our answer to the server's step 1 carries every local change it lacks, so nothing is left unsent.
+    if (step === syncProto.messageYjsSyncStep1 && e.socket?.readyState === WebSocket.OPEN) {
+      e.unsent = false;
+      if (e.draining) finish(e);
+    }
   } else if (type === MSG_AWARENESS) {
     awarenessProto.applyAwarenessUpdate(e.awareness, decoding.readVarUint8Array(dec), e);
   }
@@ -55,8 +61,8 @@ function connect(e) {
     if (e.socket === ws) e.socket = null;
     if (e.closed) return;
     if ([NO_ACCESS, 1003, 1009, 4408].includes(ev.code)) e.resolveSynced(false);
-    if ([1003, 1009, 4408].includes(ev.code)) return setStatus(e, 'rejected');
-    if (ev.code === NO_ACCESS) return setStatus(e, 'denied'); // not a member: do not retry
+    if ([1003, 1009, 4408].includes(ev.code)) { setStatus(e, 'rejected'); if (e.draining) finish(e); return; }
+    if (ev.code === NO_ACCESS) { setStatus(e, 'denied'); if (e.draining) finish(e); return; } // not a member: do not retry
     setStatus(e, 'offline');
     e.timer = setTimeout(() => connect(e), e.backoff);
     e.backoff = Math.min(e.backoff * 2, BACKOFF_MAX);
@@ -66,10 +72,15 @@ function connect(e) {
 function open(name) {
   const doc = new Y.Doc();
   const awareness = new awarenessProto.Awareness(doc);
-  const e = { name, doc, awareness, status: 'connecting', listeners: new Set(), refs: 0, socket: null, closed: false, timer: null, backoff: BACKOFF_MIN };
+  // unsent: a local change may not have reached the server yet. draining: released, but kept until it has (see release).
+  const e = { name, doc, awareness, status: 'connecting', listeners: new Set(), refs: 0, socket: null, closed: false, timer: null, backoff: BACKOFF_MIN, unsent: false, draining: false };
   e.whenSynced = new Promise((r) => { e.resolveSynced = r; });
   if (localUser) awareness.setLocalStateField('user', localUser);
-  doc.on('update', (update, origin) => { if (origin !== e) send(e, frame(MSG_SYNC, (enc) => syncProto.writeUpdate(enc, update))); });
+  doc.on('update', (update, origin) => {
+    if (origin === e) return;
+    if (e.status !== 'connected' || e.socket?.readyState !== WebSocket.OPEN) e.unsent = true; // dropped: the next resync sends it
+    send(e, frame(MSG_SYNC, (enc) => syncProto.writeUpdate(enc, update)));
+  });
   awareness.on('update', ({ added, updated, removed }, origin) => {
     if (origin !== e) send(e, sendAwareness(e, [...added, ...updated, ...removed])); // remote changes are not echoed
   });
@@ -91,23 +102,33 @@ function handle(e) {
       if (released) return;
       released = true;
       if (--e.refs > 0) return;
-      e.closed = true;
-      e.resolveSynced(false);
-      clearTimeout(e.timer);
       e.awareness.setLocalState(null); // tell peers we left while the socket is still open
-      e.socket?.close(1000);
-      e.awareness.destroy();
-      e.doc.destroy();
-      e.listeners.clear();
-      docs.delete(e.name);
+      // Edits made offline (or before the first resync) exist only in this doc: keep it, reconnecting, until the
+      // server has them, instead of destroying them with the doc. Opening the same name again picks it back up.
+      if (e.unsent && e.status !== 'denied' && e.status !== 'rejected') { e.draining = true; return; }
+      finish(e);
     },
   };
+}
+
+function finish(e) {
+  e.closed = true;
+  e.draining = false;
+  e.resolveSynced(false);
+  clearTimeout(e.timer);
+  e.awareness.setLocalState(null);
+  e.socket?.close(1000);
+  e.awareness.destroy();
+  e.doc.destroy();
+  e.listeners.clear();
+  if (docs.get(e.name) === e) docs.delete(e.name);
 }
 
 // Returns { doc, awareness, whenSynced, status(), onStatus(fn) -> unsub, release() }.
 // Status is 'connecting' | 'connected' | 'offline' | 'denied' | 'rejected'. Same name, same doc.
 export function openDoc(docName) {
   const e = docs.get(docName) ?? open(docName);
+  if (e.draining) { e.draining = false; if (localUser) e.awareness.setLocalState({ user: localUser }); }
   e.refs++;
   return handle(e);
 }

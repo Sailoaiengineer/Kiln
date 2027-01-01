@@ -37,3 +37,36 @@ test('a request made while connected is sent once and resolves on its reply', as
     await p;
   } finally { mock.timers.reset(); }
 });
+
+test('disconnect cancels a pending reconnect, so a signed-out page does not reconnect', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const n = sockets.length;
+    const s = sockets.at(-1);
+    s.readyState = 3; s.onclose(); // dropped by the server: a reconnect is scheduled
+    rt.disconnect(); // sign out before it fires
+    mock.timers.tick(20000);
+    assert.equal(sockets.length, n);
+  } finally { mock.timers.reset(); }
+});
+
+test("a replaced socket's late close does not fail the new socket's requests", async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    rt.connect();
+    const old = sockets.at(-1);
+    const oldClose = old.onclose;
+    rt.disconnect();
+    rt.connect(); // sign in again
+    const fresh = sockets.at(-1);
+    fresh.open();
+    let closes = 0; const off = rt.on('rt.close', () => closes++);
+    const p = rt.request({ t: 'chat.send', body: 'after' });
+    oldClose?.(); // the browser delivers the old socket's close event late
+    const f = fresh.sent.find((x) => x.body === 'after');
+    fresh.onmessage({ data: JSON.stringify({ t: 'chat.send.ok', id: f.id }) });
+    await p;
+    assert.equal(closes, 0);
+    off();
+  } finally { mock.timers.reset(); }
+});
