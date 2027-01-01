@@ -127,6 +127,7 @@ export function initTerminal(ctx, runner) {
       if (UNNAMED.test(normalize(file))) throw new Error(`${file} has no file name, so the terminal cannot tell its language: run it from the editor, or save it with a name.`);
       if (term.run) throw new Error('a program is already running; press Ctrl+C to stop it');
       term.run = await runner.start({ user: term.user, client: term.client, projectId: term.projectId, entry: normalize(file), args, listener: programListener(term) });
+      if (term.exited) term.run.handle.kill(); // the terminal closed while the program was starting
     },
   };
 

@@ -30,8 +30,13 @@ const lstatOrNull = (p) => lstat(p).catch((e) => { if (e.code === 'ENOENT' || e.
 
 // Where a project path lives under root. { skip } when a folder or the file on the way is a link (or a file where a folder
 // should be), so nothing outside root is ever reached. Otherwise { abs, st } with st null when nothing is there yet.
-export async function locate(root, rel) {
+// Names Windows cannot store or stores as something else: "a:b" is a hidden stream of a, "a." is a, CON and NUL are devices
+// (reading one would wait forever). The same rule as the extension mirror's storable().
+export const windowsName = (rel) => rel.split('/').every((p) => !/[<>:"|?*\x00-\x1f]|[. ]$/.test(p) && !/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(p));
+
+export async function locate(root, rel, win = process.platform === 'win32') {
   if (!legal(rel)) throw new Error(`Not a valid file name: ${rel}`);
+  if (win && !windowsName(rel)) throw new Error(`Windows cannot store a file named ${rel}. Rename it in Kiln to save it.`);
   const parts = rel.split('/');
   let dir = root;
   for (const part of parts.slice(0, -1)) {
@@ -178,11 +183,19 @@ export async function walkFiles(root, limit = 5000) {
   return { paths, more };
 }
 
-// Deletes a plain file that Kiln had agreed with. Never inside .git or node_modules, never a link.
+// True when the folder lists abs's file under exactly that name. Windows and macOS find "A.txt" for "a.txt", and Windows
+// finds "a.txt" for "a.txt." or "a.txt ", so a name that only matched that way must never be deleted as if it were Kiln's.
+export async function storedAs(abs) {
+  const name = basename(abs).normalize('NFC'); // macOS may list a name in its decomposed form
+  return (await readdir(dirname(abs)).catch(() => [])).some((n) => n.normalize('NFC') === name);
+}
+
+// Deletes a plain file that Kiln had agreed with. Never inside .git or node_modules, never a link, never a file stored
+// under another spelling of the name.
 export async function removeText(root, rel) {
   if (ignoredPath(rel)) return false;
   const loc = await locate(root, rel);
-  if (loc.skip || !loc.st?.isFile()) return false;
+  if (loc.skip || !loc.st?.isFile() || !(await storedAs(loc.abs))) return false;
   await rm(loc.abs);
   return true;
 }

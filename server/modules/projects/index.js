@@ -111,7 +111,8 @@ export default {
     const presence = setupPresence(ctx);
     const hooks = { memberRemoved: [], projectDeleted: [] };
     // Hooks run after the change is committed; a failing hook is logged, never turned into a failed request.
-    const fire = (fns, ...args) => { for (const fn of fns) { try { fn(...args); } catch (e) { ctx.log('error', e); } } };
+    // An async hook's rejection is logged too: left unhandled it would end the whole server process.
+    const fire = (fns, ...args) => { for (const fn of fns) { try { Promise.resolve(fn(...args)).catch((e) => ctx.log('error', e)); } catch (e) { ctx.log('error', e); } } };
 
     const row = (id) => db.prepare('SELECT id, name, description, icon, personal FROM projects WHERE id = ?').get(id);
     const isPersonal = (projectId) => !!db.prepare('SELECT personal FROM projects WHERE id = ?').get(projectId)?.personal;

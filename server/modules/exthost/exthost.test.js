@@ -40,3 +40,22 @@ test('real engine: starts behind a token, mirrors the project both ways, stops o
   } finally { await t.close(); await rm(dir, { recursive: true, force: true, maxRetries: 10 }).catch(() => {}); }
   await assert.rejects(fetch(url), 'the engine is gone');
 });
+
+test('deleting a project stops its mirror; the files stay in its folder', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'kiln-ext-'));
+  // No engine here: the route answers 503, but the project's mirror folder is made all the same.
+  const t = await boot({ extHost: { engineDir: join(dir, 'no-engine'), dataDir: join(dir, 'ext'), projectsDir: join(dir, 'projects') } });
+  try {
+    const owner = makeUser(t.ctx.db, 'Alex');
+    const pid = makeProject(t.ctx.db, owner.user.id);
+    await t.ctx.services.sync.writeFile(pid, 'a.txt', 'keep me');
+    assert.equal((await t.api('POST', `/api/projects/${pid}/exthost`, {}, owner.token)).status, 503);
+    const { readdir } = await import('node:fs/promises');
+    const folder = async () => join(dir, 'projects', (await readdir(join(dir, 'projects')))[0] ?? 'none');
+    await until(async () => existsSync(join(await folder(), 'a.txt')));
+    assert.equal((await t.api('DELETE', `/api/projects/${pid}`, undefined, owner.token)).status, 200);
+    await t.ctx.services.sync.writeFile(pid, 'late.txt', 'x'); // loads an empty doc for the deleted project
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(await readFile(join(await folder(), 'a.txt'), 'utf8'), 'keep me');
+  } finally { await t.close(); await rm(dir, { recursive: true, force: true }); }
+});
