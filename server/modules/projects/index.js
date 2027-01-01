@@ -161,7 +161,7 @@ export default {
       if (!ceiling) return null;
       return rank(inv.role) <= rank(ceiling) ? inv.role : ceiling;
     };
-    const findInvite = (token) => db.prepare(`SELECT i.id, i.project_id AS projectId, i.role, i.max_uses AS maxUses, i.uses,
+    const findInvite = (token) => db.prepare(`SELECT i.id, i.project_id AS projectId, i.role, i.email, i.max_uses AS maxUses, i.uses,
       i.expires_at AS expiresAt, i.revoked_at AS revokedAt, i.created_by AS createdBy, p.name AS projectName, u.name AS inviterName
       FROM invites i JOIN projects p ON p.id = i.project_id JOIN users u ON u.id = i.created_by WHERE i.token_hash = ?`).get(sha256(token));
 
@@ -348,13 +348,20 @@ export default {
       if (status !== 'active') throw new HttpError(410, `This invite is ${status}`);
       const role = inviteRole(inv);
       if (!role) throw new HttpError(410, 'This invite is no longer valid');
+      // A link made for one email works only for that account, once the account has verified the address.
+      if (inv.email) {
+        const me = db.prepare('SELECT email, email_verified FROM users WHERE id = ?').get(user.id);
+        if (String(me?.email ?? '').toLowerCase() !== inv.email.toLowerCase()) throw new HttpError(403, 'This invite is for a different email address');
+        if (!me.email_verified) throw new HttpError(403, 'Verify your email address to accept this invite');
+      }
       const current = roleIn(db, inv.projectId, user.id);
       if (current && rank(current) >= rank(role)) return { projectId: inv.projectId, role: current };
       const at = Date.now();
       tx(db, () => {
         // Counting the use and adding the member is one transaction, so two accepts cannot both take the last slot.
         // A refused member cap rolls the use back, so the link stays usable once a seat frees up.
-        if (!current && !db.prepare('UPDATE invites SET uses = uses + 1 WHERE id = ? AND uses < max_uses AND revoked_at IS NULL AND expires_at > ?').run(inv.id, at).changes) {
+        // An upgrade of an existing member takes a slot too, so a one-use link cannot raise every member.
+        if (!db.prepare('UPDATE invites SET uses = uses + 1 WHERE id = ? AND uses < max_uses AND revoked_at IS NULL AND expires_at > ?').run(inv.id, at).changes) {
           throw new HttpError(410, 'This invite is no longer valid');
         }
         if (current) db.prepare('UPDATE members SET role = ? WHERE project_id = ? AND user_id = ?').run(role, inv.projectId, user.id);
