@@ -5,7 +5,7 @@ import '@codingame/monaco-vscode-theme-defaults-default-extension';
 import * as monaco from '@codingame/monaco-vscode-editor-api';
 import {
   initialize, getService, ICodeEditorService, ICommandService, IEditorGroupsService, IEditorService, IExtensionService, IFileService,
-  IPaneCompositePartService, IURLService, IViewDescriptorService, IWorkbenchLayoutService,
+  IPaneCompositePartService, IThemeService, IURLService, IViewDescriptorService, IWorkbenchLayoutService,
 } from '@codingame/monaco-vscode-api';
 import viewsService, { attachPart, onPartVisibilityChange, isPartVisibile, Parts, ViewContainerLocation } from '@codingame/monaco-vscode-views-service-override';
 import { createIndexedDBProviders } from '@codingame/monaco-vscode-files-service-override';
@@ -48,6 +48,9 @@ import TextMateWorker from '@codingame/monaco-vscode-textmate-service-override/w
 import { toMonacoMarkers } from '../run/diagnostics.js';
 import { languageForPath } from '../languages/registry.js';
 import { watchSideViews } from './side-views.js';
+import { isUntitled } from '../run/unsaved.js';
+import { lendLanguages, lendTokenTheme } from './monarch.js';
+import monarchLoaders from 'virtual:kiln-monarch';
 
 export { monaco };
 export const langOf = (p) => languageForPath(p).id;
@@ -108,8 +111,19 @@ export async function start(h, k) {
   const urls = await getService(IURLService);
   window.kilnDesktop.onExtensionLink((url) => urls.open(monaco.Uri.parse(url)));
   editors.onDidEditorsChange(syncTabs);
-  editors.onDidActiveEditorChange(() => { syncTabs(); watchCursor(); watchContent(); paintDebug(); });
+  editors.onDidActiveEditorChange(() => { syncTabs(); watchCursor(); watchContent(); paintDebug(); untitledHint(); });
   monaco.editor.onDidCreateModel((m) => { const id = wantLang.get(pathOf(m.uri)); if (id) monaco.editor.setModelLanguage(m, id); });
+  // A language picked in VS Code's own list (status bar, Change Language Mode) for an Untitled file is the one Kiln runs it as.
+  monaco.editor.onDidChangeModelLanguage(({ model }) => {
+    const p = pathOf(model.uri), id = model.getLanguageId();
+    if (p && isUntitled(p) && wantLang.get(p) !== id) { wantLang.set(p, id); hooks.onModelLanguage?.(p, id); }
+    untitledHint();
+  });
+  // Colours: VS Code's themes lack what monaco's tokenizers ask of a theme, and the engine brings no grammars (monarch.js).
+  try { lendTokenTheme((await getService(IThemeService)).getColorTheme()); } catch (e) { console.warn('[kiln] token colours', e); }
+  extensions.whenInstalledExtensionsRegistered().then(() => {
+    try { lendLanguages(monaco, extensions.extensions, monarchLoaders); } catch (e) { console.warn('[kiln] languages', e); }
+  });
   // File > New Text File and Ctrl+N in VS Code's own editor make a project file (Untitled-N) with Kiln's language list, not an untitled: editor
   // that is outside the project and that Kiln's Save cannot reach.
   CommandsRegistry.registerCommand('workbench.action.files.newUntitledFile', () => hooks.onNewFile?.());
@@ -233,7 +247,32 @@ export function onCursorChange(fn) { cursorFn = fn; watchCursor(); }
 function watchContent() {
   contentSub?.dispose();
   const ed = svc?.code.getActiveCodeEditor();
-  contentSub = ed && contentFns.length ? ed.onDidChangeModelContent(() => contentFns.forEach((f) => f())) : null;
+  contentSub = ed ? ed.onDidChangeModelContent(() => { contentFns.forEach((f) => f()); untitledHint(); }) : null;
+}
+
+// ---------- The hint in an empty Untitled file, as VS Code shows in its own untitled files ----------
+// Kiln's Untitled-N files are project files, so VS Code's own hint (for untitled: files) does not show. "Select a language"
+// opens Kiln's language list (main.js), whose pick is also the language Run uses.
+let hint = null; // { ed, widget }
+function untitledHint() {
+  const ed = svc?.code.getActiveCodeEditor(), model = ed?.getModel(), p = pathOf(model?.uri);
+  const want = !!(p && isUntitled(p) && model.getValueLength() === 0 && hooks.onPickLanguage);
+  if (hint && (!want || hint.ed !== ed)) { try { hint.ed.removeContentWidget(hint.widget); } catch { /* its editor is gone */ } hint = null; }
+  if (!want || hint) return;
+  const node = document.createElement('div');
+  node.className = 'kiln-untitled-hint';
+  node.innerHTML = '<a role="button" tabindex="0">Select a language</a>, or start typing to dismiss.';
+  const link = node.firstChild;
+  const pick = (e) => { e.preventDefault(); e.stopPropagation(); hooks.onPickLanguage(pathOf(ed.getModel()?.uri) ?? p); };
+  link.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); }); // the editor would take the click
+  link.addEventListener('click', pick);
+  link.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') pick(e); });
+  const widget = {
+    getId: () => 'kiln.untitledHint', getDomNode: () => node,
+    getPosition: () => ({ position: { lineNumber: 1, column: 1 }, preference: [monaco.editor.ContentWidgetPositionPreference.EXACT] }),
+  };
+  ed.addContentWidget(widget);
+  hint = { ed, widget };
 }
 export function onContentChange(fn) { contentFns.push(fn); watchContent(); }
 

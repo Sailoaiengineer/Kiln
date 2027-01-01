@@ -29,3 +29,7 @@
 :where(.monaco-workbench) .tree { padding: 0; }
 :where(.monaco-workbench) .empty { display: block; padding: 0; gap: normal; place-content: normal; text-align: start; }
 #sb-ext .right-items { flex-wrap: nowrap; overflow: hidden; }
+/* The hint in an empty Untitled file (workbench.js untitledHint), as VS Code's own untitled hint looks. */
+.kiln-untitled-hint { color: var(--vscode-editorGhostText-foreground, var(--vscode-descriptionForeground)); font-style: italic; white-space: nowrap; pointer-events: none; }
+.kiln-untitled-hint a { color: var(--vscode-textLink-foreground); cursor: pointer; pointer-events: auto; }
+.kiln-untitled-hint a:hover { text-decoration: underline; }

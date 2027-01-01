@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, websitePage, namesPage, nameToSave, runnableLanguage, notRunnableText, pickOrder } from './unsaved.js';
+import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, websitePage, namesPage, nameToSave, runnableLanguage, notRunnableText, pickOrder, modelLanguageFor, languageForModel, languageChoices } from './unsaved.js';
 
 const LIST = [{ id: 'python', extensions: ['.py'] }, { id: 'c', extensions: ['.c'] }];
 
@@ -93,4 +93,47 @@ test('pickOrder: the likely language, then installed ones in their order, then t
   const list = [{ id: 'html' }, { id: 'rust', available: false }, { id: 'c' }, { id: 'python' }];
   assert.deepEqual(pickOrder(list, 'python').map((l) => l.id), ['python', 'html', 'c', 'rust']);
   assert.deepEqual(pickOrder(list, 'rust').map((l) => l.id), ['html', 'c', 'python', 'rust']);
+});
+
+const SERVER = [
+  { id: 'python', name: 'Python', extensions: ['.py'] },
+  { id: 'bash', name: 'Bash', extensions: ['.sh', '.bash'] },
+  { id: 'racket', name: 'Racket', extensions: ['.rkt'], available: false },
+];
+
+test('New Text File lists every language, not only the ones Run knows', () => {
+  const list = languageChoices(SERVER);
+  const ids = list.map((l) => l.id);
+  for (const id of ['python', 'bash', 'racket', 'html', 'markdown', 'yaml', 'scheme', 'json', 'haskell']) assert.ok(ids.includes(id), id);
+  assert.ok(!ids.includes('shell'), "Bash runs .sh files, so Kiln's Shell entry would be the same language twice");
+  assert.equal(new Set(ids).size, ids.length);
+  assert.equal(list.find((l) => l.id === 'markdown').runs, false);
+  assert.equal(list.find((l) => l.id === 'python').runs, true);
+  assert.equal(list.find((l) => l.id === 'racket').available, false, 'the server\'s own fields stay');
+  assert.deepEqual(ids.slice(0, 3), [...ids].sort((a, b) => list.find((l) => l.id === a).name.localeCompare(list.find((l) => l.id === b).name, 'en', { sensitivity: 'base' })).slice(0, 3));
+  assert.ok(languageChoices(null).length > 80, 'the list works before the server answers');
+});
+
+test('a language Run does not know is kept for colours and Save As, and Run says it cannot run it', () => {
+  assert.deepEqual(unsavedRunPlan('markdown', null, SERVER), { action: 'cant' });
+  assert.deepEqual(unsavedRunPlan('python', null, SERVER), { action: 'run', language: 'python' });
+  assert.deepEqual(unsavedRunPlan('html', null, SERVER), { action: 'save' });
+  assert.deepEqual(unsavedRunPlan('markdown', null), { action: 'run', language: 'markdown' }, 'without the list, as before');
+  assert.equal(extensionFor('markdown', SERVER), '.md');
+  assert.equal(extensionFor('python', SERVER), '.py');
+});
+
+test("editor languages and Kiln's languages map both ways", () => {
+  assert.equal(modelLanguageFor(null, SERVER), 'plaintext');
+  assert.equal(modelLanguageFor('bash', SERVER), 'shell');
+  assert.equal(modelLanguageFor('python', SERVER), 'python');
+  assert.equal(modelLanguageFor('markdown', SERVER), 'markdown');
+  assert.equal(modelLanguageFor('html', SERVER), 'html');
+  assert.equal(modelLanguageFor('vue', SERVER), 'vue', "an installed extension's language, picked in VS Code's list, stays");
+  assert.equal(modelLanguageFor('bash', null), 'plaintext', 'a run language before the list loads');
+  assert.equal(languageForModel('shell', SERVER), 'bash');
+  assert.equal(languageForModel('python', SERVER), 'python');
+  assert.equal(languageForModel('markdown', SERVER), 'markdown');
+  assert.equal(languageForModel('plaintext', SERVER), null);
+  assert.equal(languageForModel('html', SERVER), 'html');
 });

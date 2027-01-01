@@ -1,13 +1,15 @@
 // Untitled tabs: which language a run uses, and the name to suggest when the file is saved. Pure, see unsaved.test.js.
-import { languageForPath } from '../languages/registry.js';
+import { languageForPath, LANGUAGES } from '../languages/registry.js';
 
 const UNTITLED = /(^|\/)Untitled-\d+$/;
 export const isUntitled = (path) => UNTITLED.test(path ?? '');
 
 // What Run does with an Untitled tab. remembered: the language picked for this tab. guess: guessLanguage(text).
 // -> { action: 'run', language } | { action: 'save' } (a website needs a file name) | { action: 'ask' } (show the list).
-export function unsavedRunPlan(remembered, guess) {
+// serverList (optional): a remembered language the server does not run gives { action: 'cant' }.
+export function unsavedRunPlan(remembered, guess, serverList) {
   if (remembered === 'html') return { action: 'save' };
+  if (remembered && serverList && !serverList.some((l) => l.id === remembered)) return { action: 'cant' };
   if (remembered) return { action: 'run', language: remembered };
   if (guess?.sure && guess.id === 'html') return { action: 'save' };
   if (guess?.sure && guess.id) return { action: 'run', language: guess.id };
@@ -35,7 +37,36 @@ export const effectiveLanguage = (remembered, guess) => remembered || (guess?.su
 export function extensionFor(id, serverList) {
   if (!id) return '';
   if (id === 'html') return '.html';
-  return serverList?.find((l) => l.id === id)?.extensions?.[0] ?? '';
+  return serverList?.find((l) => l.id === id)?.extensions?.[0] ?? LANGUAGES.find((l) => l.id === id)?.extensions?.[0] ?? '';
+}
+
+// The editor language (Monaco/VS Code id) an Untitled file is coloured as, for a run language or any other language picked.
+export function modelLanguageFor(id, serverList) {
+  if (!id) return 'plaintext';
+  if (id !== 'html' && serverList?.some((l) => l.id === id)) return monacoIdFor(extensionFor(id, serverList));
+  // Else one of Kiln's, or one VS Code named (an installed extension's language), kept as it is.
+  return LANGUAGES.some((l) => l.id === id) || serverList ? id : monacoIdFor(extensionFor(id, serverList));
+}
+
+// The other way: the Kiln language for an editor language picked in VS Code's own list (null for plain text).
+export function languageForModel(modelId, serverList) {
+  if (!modelId || modelId === 'plaintext') return null;
+  if (modelId === 'html') return 'html';
+  return serverList?.find((l) => l.extensions?.[0] && monacoIdFor(l.extensions[0]) === modelId)?.id ?? modelId;
+}
+
+// New Text File's list: every language, not only the ones Run knows. The server's languages keep their ids (Run uses
+// them), HTML is a website, and every other language Kiln colours is added, unless a server language has its file type.
+// -> [{ id, name, available?, runs }] by name.
+export function languageChoices(serverList, known = LANGUAGES) {
+  const server = serverList ?? [];
+  const runExts = new Set(server.flatMap((l) => l.extensions ?? []).map((e) => e.toLowerCase()));
+  const others = known.filter((l) => l.id !== 'html' && !server.some((s) => s.id === l.id) && !(l.extensions[0] && runExts.has(l.extensions[0].toLowerCase())));
+  return [
+    { id: 'html', name: 'HTML (website)', runs: true },
+    ...server.map((l) => ({ ...l, runs: true })),
+    ...others.map((l) => ({ id: l.id, name: l.name, runs: false })),
+  ].sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
 }
 
 // Monaco language id for a file extension, the same mapping the editor uses for named files.
