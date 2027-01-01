@@ -65,7 +65,7 @@ test('Node.js: step over goes line by line, and a breakpoint added while running
   } finally { await h.stop(); }
 });
 
-test('Python through the Debug Adapter Protocol (debugpy stand-in): breakpoints, stop, variables, evaluate, continue', async () => {
+test('Python through the Debug Adapter Protocol (debugpy stand-in): breakpoints, stop, variables, evaluate, continue', { skip: process.platform === 'win32' && 'the stand-in is a script with a shebang in .venv/bin; Windows venvs use Scripts\\python.exe' }, async () => {
   const h = await setup({ 'main.py': 'x = 41\nprint(x + 1)\n' });
   try {
     mkdirSync(join(h.dir, '.venv', 'bin'), { recursive: true });

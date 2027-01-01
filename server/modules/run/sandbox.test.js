@@ -27,7 +27,7 @@ function stdoutOf(out) {
 function alive(pid) {
   try { process.kill(pid, 0); } catch { return false; }
   // A zombie has exited; it only waits to be reaped.
-  return !/\) Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8'));
+  return process.platform !== 'linux' || !/\) Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8'));
 }
 
 test('hello world: input files are in the cwd, stdout and stderr are both reported', async (t) => {
@@ -50,7 +50,7 @@ test('hello world: input files are in the cwd, stdout and stderr are both report
   assert.deepEqual(await runsLeft(dataDir), []);
 });
 
-test('steps run as an unprivileged user when root, and get only the minimal env', async (t) => {
+test('steps run as an unprivileged user when root, and get only the minimal env', { skip: process.platform === 'win32' && 'Windows has no uids, and steps get the whole env there (SystemRoot and friends)' }, async (t) => {
   const { sb } = await setup(t);
   process.env.KILN_TEST_SECRET = 'leak';
   t.after(() => { delete process.env.KILN_TEST_SECRET; });
@@ -187,7 +187,7 @@ test('a multi-byte character split across chunks is decoded whole', async (t) =>
   assert.ok(!stdoutOf(out).includes('\ufffd'));
 });
 
-test('memMb sets an address-space limit and a null memMb leaves it unlimited', async (t) => {
+test('memMb sets an address-space limit and a null memMb leaves it unlimited', { skip: process.platform !== 'linux' && 'reads /proc/self/limits, set by prlimit (Linux only)' }, async (t) => {
   const { sb } = await setup(t);
   const procLimits = (memMb) => {
     const out = [];
@@ -283,7 +283,7 @@ test('dockerArgs falls back to the default memory cap when memMb is null', () =>
   assert.equal(args.some((a) => a.startsWith('cpu=')), false);
 });
 
-test('blockedAncestor finds a folder the sandbox user cannot enter', async () => {
+test('blockedAncestor finds a folder the sandbox user cannot enter', { skip: process.platform === 'win32' && 'Windows has no POSIX mode bits; the product only calls it as root' }, async () => {
   const { blockedAncestor } = await import('./sandbox.js');
   const { mkdtempSync, mkdirSync, chmodSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');

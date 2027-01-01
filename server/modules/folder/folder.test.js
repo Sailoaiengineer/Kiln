@@ -71,7 +71,7 @@ test('Kiln edits are written back with mode and CRLF kept, and an unchanged file
     const res = await saveNow(h, projectId, 'win.txt');
     assert.equal(res.data.ok, true);
     assert.equal(read(h.at('win.txt')), 'one\r\ntwo\r\nthree\r\n');
-    assert.equal(statSync(h.at('win.txt')).mode & 0o777, 0o640);
+    if (process.platform !== 'win32') assert.equal(statSync(h.at('win.txt')).mode & 0o777, 0o640); // Windows has no POSIX mode bits
   } finally { await h.stop(); }
 });
 
@@ -148,7 +148,7 @@ test('rename in Kiln moves the real file', async () => {
   } finally { await h.stop(); }
 });
 
-test('a symlink inside the folder is never followed, so nothing outside is written', async () => {
+test('a symlink inside the folder is never followed, so nothing outside is written', { skip: process.platform === 'win32' && 'symlinkSync needs Developer Mode or admin on Windows' }, async () => {
   const h = await setup();
   const outside = mkdtempSync(join(tmpdir(), 'kiln-outside-'));
   try {
@@ -187,7 +187,7 @@ test('copy names do not overwrite an existing copy', async () => {
   } finally { await h.stop(); }
 });
 
-test('locate refuses a path through a link', async () => {
+test('locate refuses a path through a link', { skip: process.platform === 'win32' && 'symlinkSync needs Developer Mode or admin on Windows' }, async () => {
   const h = await setup();
   const outside = mkdtempSync(join(tmpdir(), 'kiln-outside-'));
   try {

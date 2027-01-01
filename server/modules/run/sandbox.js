@@ -5,6 +5,7 @@
 //   Terminals (openShell): one container per shell with the same flags. Attach, start, resize and wait go through the
 //   Engine API on the socket, because only that can resize the container's pty.
 import { spawn, spawnSync, execFile } from 'node:child_process';
+import { winCommand } from './wincmd.js';
 import { createHash, randomUUID } from 'node:crypto';
 import http from 'node:http';
 import { chown, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -266,10 +267,11 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {}, extra
         labels: [...ctx.labels, 'kiln.sandbox=run'],
       })]
       : (ctx.prlimit ? ['prlimit', ...prlimitArgs(lim, step.memMb ?? null), '--', ...step.cmd] : step.cmd);
-    const [file, ...args] = argv;
     const childEnv = isDocker
       ? process.env
       : { ...(process.platform === 'win32' ? process.env : {}), PATH: process.env.PATH ?? DEFAULT_PATH, HOME: workdir, LANG: 'C.UTF-8', TMPDIR: path.join(workdir, '.tmp'), ...userEnv }; // Windows needs SystemRoot and friends
+    // Windows: kotlinc, groovy, elixir, mvn, npx... are .cmd/.bat files, which spawn can only start through cmd.exe.
+    const { file, args, options: winOpts } = winCommand(argv[0], argv.slice(1), { env: childEnv });
 
     return new Promise((resolve) => {
       let child;
@@ -280,6 +282,7 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {}, extra
           detached: true,
           windowsHide: true,
           stdio: ['pipe', 'pipe', 'pipe'],
+          ...winOpts,
           ...(!isDocker && ROOT ? { uid: SANDBOX_UID, gid: SANDBOX_UID } : {}),
         });
       } catch (e) {
