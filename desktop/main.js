@@ -454,6 +454,7 @@ function main() {
   function handleLink(link) {
     if (link.kind === 'extension') { // only a sign-in started from an open window can come back
       if (appWin && !appWin.isDestroyed() && appLoaded && localServer) { appWin.webContents.send('kiln:extension-link', link.url); focusWindow(); }
+      else log('extension sign-in link dropped: no open window on this computer');
       return;
     }
     const route = routeFor(link);

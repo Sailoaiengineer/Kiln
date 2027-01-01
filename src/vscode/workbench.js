@@ -74,10 +74,11 @@ export async function start(h, k) {
   self.MonacoEnvironment = { getWorker: (_, label) => (label === 'TextMateWorker' ? new TextMateWorker() : new EditorWorker()) };
   const folder = ('/' + host.folder.replaceAll('\\', '/').replace(/^\//, '')).replace(/^\/[A-Z]:/, (d) => d.toLowerCase());
   root = monaco.Uri.from({ scheme: 'vscode-remote', authority: host.authority, path: folder });
-  await createIndexedDBProviders(); // settings and extension choices survive a restart
+  // Settings and extension choices survive a restart. A broken or full IndexedDB only loses that, not the whole workbench.
+  await createIndexedDBProviders().catch((e) => console.warn('[kiln] settings storage unavailable, settings last until Kiln closes', e));
   const el = document.body.appendChild(Object.assign(document.createElement('div'), { id: 'vs-root' }));
   const bridge = window.kilnDesktop.secrets;
-  const secretStorageProvider = await bridge('available') ? {
+  const secretStorageProvider = await Promise.resolve(bridge?.('available')).catch(() => false) ? {
     type: 'persisted', get: (key) => bridge('get', key), set: (key, value) => bridge('set', key, value), delete: (key) => bridge('delete', key), keys: () => bridge('keys'),
   } : undefined;
   await initialize({
