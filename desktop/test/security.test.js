@@ -486,7 +486,7 @@ describe('engineCorsHeaders', () => {
     let engine = null;
     session.webRequest = { onHeadersReceived(filter, fn) { session.headersFilter = filter; session.headers = fn; } };
     hardenSession(session, { appOrigin: LOCAL, engineOrigin: () => engine });
-    assert.deepEqual(session.headersFilter, { urls: ['http://127.0.0.1/*'] });
+    assert.deepEqual(session.headersFilter, { urls: ['http://127.0.0.1/*', 'http://127.0.0.1:*/*'] }, 'any port: the engine gets a random one');
     const answer = (url) => { let got; session.headers({ url, responseHeaders: {} }, (v) => { got = v; }); return got; };
     assert.deepEqual(answer(ICON), {}); // engine not started yet
     engine = ENGINE;
@@ -497,6 +497,17 @@ describe('engineCorsHeaders', () => {
     hardenSession(s2, { appOrigin: LOCAL, engineOrigin: () => { throw new Error('boom'); } });
     let got; s2.headers({ url: ICON }, (v) => { got = v; });
     assert.deepEqual(got, {});
+  });
+
+  test('hardenSession falls back to the port-less pattern if Electron refuses the pair, and still sets the permission handlers', () => {
+    const session = fakeSession();
+    const filters = [];
+    session.webRequest = { onHeadersReceived(filter, fn) { if (filter.urls.some((u) => u.includes(':*'))) throw new TypeError('Invalid url pattern'); filters.push(filter); session.headers = fn; } };
+    hardenSession(session, { appOrigin: LOCAL, engineOrigin: () => ENGINE });
+    assert.deepEqual(filters, [{ urls: ['http://127.0.0.1/*'] }]);
+    let got; session.headers({ url: ICON, responseHeaders: {} }, (v) => { got = v; });
+    assert.deepEqual(got, { responseHeaders: { 'Access-Control-Allow-Origin': [LOCAL] } });
+    assert.equal(session.check(null, 'notifications', LOCAL), true);
   });
 });
 

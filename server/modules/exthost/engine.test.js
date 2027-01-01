@@ -95,3 +95,27 @@ test('an engine that stops while starting is a 503, and the next request starts 
     await rm(dir, { recursive: true, force: true, maxRetries: 10 }).catch(() => {});
   }
 });
+
+test('an engine that ends by itself is logged with its exit code; one Kiln stops is not', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'kiln-engine-'));
+  const record = join(dir, 'starts.jsonl');
+  const restore = setEnv({ FAKE_ENGINE_RECORD: record });
+  const logs = [];
+  const t = await boot({ log: (...a) => logs.push(a.join(' ')), extHost: { engineDir: await fakeEngine(dir), dataDir: join(dir, 'ext'), projectsDir: join(dir, 'projects') } });
+  try {
+    const owner = makeUser(t.ctx.db, 'Alex');
+    const pid = makeProject(t.ctx.db, owner.user.id);
+    assert.equal((await t.api('POST', `/api/projects/${pid}/exthost`, {}, owner.token)).status, 200);
+    const [s] = await starts(record);
+    process.kill(s.pid, 'SIGTERM');
+    for (let i = 0; i < 50 && !logs.some((l) => l.includes('exited by itself')); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(logs.some((l) => /^warn extension engine exited by itself \(code/.test(l)), logs.join('\n'));
+    logs.length = 0;
+    assert.equal((await t.api('POST', `/api/projects/${pid}/exthost`, {}, owner.token)).status, 200, 'a new engine starts');
+  } finally {
+    await t.close();
+    restore();
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 }).catch(() => {});
+  }
+  assert.equal(logs.filter((l) => l.includes('exited by itself')).length, 0, 'stopping with Kiln is not logged as an exit by itself');
+});

@@ -22,19 +22,29 @@ const port = 9333 + Math.floor(Math.random() * 500);
 const app = spawn(repo + '/desktop/node_modules/electron/dist/electron.exe', [`--remote-debugging-port=${port}`, `--user-data-dir=${ud}`, repo + '/desktop'], { env });
 let out = ''; app.stdout.on('data', (d) => out += d); app.stderr.on('data', (d) => out += d);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-app.on('exit', (c, sig) => console.log('APP EXIT', c, sig, out.slice(-1500)));
+// closing: set once the driver itself asks Kiln to close (Browser.close), so an exit before that is Kiln's own doing.
+let closing = null; const t0 = Date.now(), at = () => ((Date.now() - t0) / 1000).toFixed(1) + 's';
+app.on('exit', (c, sig) => console.log('APP EXIT', at(), c, sig, closing ? `(after the driver closed it: ${closing})` : '(ON ITS OWN, the driver did not close it)', out.slice(-3000)));
 let ws, id = 0; const pend = new Map(), logs = {};
 async function connect() { for (let i = 0; i < 60; i++) { try { const t = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === 'page' && x.url.startsWith('http://127')); if (t) { ws = new WebSocket(t.webSocketDebuggerUrl); await new Promise((r) => ws.onopen = r); break; } } catch {} await wait(500); }
   if (!ws) throw new Error('no page\n' + out);
-  ws.onclose = () => { console.log('PAGE CLOSED'); for (const f of pend.values()) f({ result: { result: {}, data: '', exceptionDetails: null } }); };
-  ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id) { pend.get(d.id)?.(d); pend.delete(d.id); } else { let k; if (d.method === 'Runtime.exceptionThrown') k = 'EXC ' + (d.params.exceptionDetails.exception?.description ?? d.params.exceptionDetails.text); if (d.method === 'Runtime.consoleAPICalled' && ['error', 'warning'].includes(d.params.type)) k = d.params.type + ' ' + d.params.args.map((a) => a.value ?? a.description).join(' '); if (d.method === 'Log.entryAdded' && d.params.entry.level === 'error') k = 'LOG ' + d.params.entry.text + ' ' + (d.params.entry.url ?? ''); if (k) { k = k.replace(/tkn=\w+/g, 'tkn=…').slice(0, 420); logs[k] = (logs[k] || 0) + 1; } } };
-  await cdp('Runtime.enable'); await cdp('Log.enable'); await cdp('Page.enable'); }
-const cdp = (method, params = {}) => new Promise((r) => { const n = ++id; pend.set(n, r); ws.send(JSON.stringify({ id: n, method, params })); });
-export const js = async (s) => { const r = await cdp('Runtime.evaluate', { expression: `(async()=>{${s}})()`, awaitPromise: true, returnByValue: true }); if (r.result.exceptionDetails) return 'THREW ' + r.result.exceptionDetails.exception?.description; return r.result.result.value; };
-const shot = async (n) => { const r = await cdp('Page.captureScreenshot'); fs.writeFileSync(path.join(W, n + '.png'), Buffer.from(r.result.data, 'base64')); };
-const until = async (s, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js('return ' + s); if (v && !String(v).startsWith('THREW')) return v; await wait(200); } return 'TIMEOUT ' + s; };
+  ws.onclose = () => { console.log('PAGE CLOSED', at()); for (const f of pend.values()) f({ error: { message: 'DevTools connection closed' } }); pend.clear(); };
+  ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id) { pend.get(d.id)?.(d); pend.delete(d.id); } else { let k; if (d.method === 'Runtime.exceptionThrown') k = 'EXC ' + (d.params.exceptionDetails.exception?.description ?? d.params.exceptionDetails.text); if (d.method === 'Runtime.consoleAPICalled' && ['error', 'warning'].includes(d.params.type)) k = d.params.type + ' ' + d.params.args.map((a) => a.value ?? a.description).join(' '); if (d.method === 'Log.entryAdded' && d.params.entry.level === 'error') k = 'LOG ' + d.params.entry.text + ' ' + (d.params.entry.url ?? '');
+    // Events that explain a lost page: printed at once, with the time, because the run may end right after.
+    if (d.method === 'Inspector.targetCrashed') console.log('PAGE CRASHED', at());
+    if (d.method === 'Inspector.detached') console.log('DEVTOOLS DETACHED', at(), d.params.reason);
+    if (d.method === 'Runtime.executionContextsCleared') console.log('PAGE CONTEXTS CLEARED (reload or new page)', at());
+    if (d.method === 'Page.frameNavigated' && !d.params.frame.parentId) console.log('PAGE LOADED', at(), d.params.frame.url.replace(/[?#].*/, '')); if (k) { k = k.replace(/tkn=\w+/g, 'tkn=…').slice(0, 420); logs[k] = (logs[k] || 0) + 1; } } };
+  await cdp('Runtime.enable'); await cdp('Log.enable'); await cdp('Page.enable'); await cdp('Inspector.enable'); }
+// A DevTools error answer ({ error }) comes back as a value, never a throw: before, js() read r.result of an error answer,
+// threw, and the catch below closed Kiln with Browser.close, which looked like Kiln quitting by itself (exit code 0).
+const cdp = (method, params = {}) => new Promise((r) => { if (ws.readyState !== WebSocket.OPEN) return r({ error: { message: 'DevTools connection closed' } }); const n = ++id; pend.set(n, r); ws.send(JSON.stringify({ id: n, method, params })); });
+const cdpErr = (r, what) => { const m = `CDP ERROR ${what}: ${r.error.message}`; logs[m] = (logs[m] || 0) + 1; return m; };
+export const js = async (s) => { const r = await cdp('Runtime.evaluate', { expression: `(async()=>{${s}})()`, awaitPromise: true, returnByValue: true }); if (r.error) return cdpErr(r, 'evaluate'); if (r.result.exceptionDetails) return 'THREW ' + r.result.exceptionDetails.exception?.description; return r.result.result.value; };
+const shot = async (n) => { const r = await cdp('Page.captureScreenshot'); if (r.error) return say('no screenshot', n, cdpErr(r, 'screenshot')); fs.writeFileSync(path.join(W, n + '.png'), Buffer.from(r.result.data, 'base64')); };
+const until = async (s, ms = 15000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await js('return ' + s); if (v && !/^(THREW|CDP ERROR)/.test(String(v))) return v; await wait(200); } return 'TIMEOUT ' + s; };
 const key = async (k, code, mod, vk) => { for (const type of ['rawKeyDown', 'keyUp']) await cdp('Input.dispatchKeyEvent', { type, key: k, code, modifiers: mod, windowsVirtualKeyCode: vk }); };
-const say = (...a) => console.log(...a.map((x) => typeof x === 'string' ? x : JSON.stringify(x)));
+const say = (...a) => console.log(at(), ...a.map((x) => typeof x === 'string' ? x : JSON.stringify(x)));
 try {
   await connect();
   await until(`!!document.querySelector('[data-act=sign-mode]')`); await js(`document.querySelector('[data-act=sign-mode]').click()`); await wait(300);
@@ -46,7 +56,7 @@ try {
   say('first file', await js(`return document.querySelector('#vs-editor').innerText.slice(0,200)+' |hash '+location.hash+' |box '+JSON.stringify(document.querySelector('#vs-editor').getBoundingClientRect())+' |cls '+document.querySelector('#vs-editor').className`)); await wait(3000); say('later tabs', await js(`return document.querySelector('#tree').innerText.slice(0,40)`)); say('LOGS1', logs); say('openErr', await js(`const c=document.querySelectorAll('.notification-toast');return [...c].map(e=>e.innerText).join('/')`)); say('dialog', await js(`return document.querySelector('.monaco-dialog-box')?.innerText.replace(/\\n+/g,' | ')??''`));
   const proj = path.join(run, 'home', 'Kiln Projects'); say('folders', fs.existsSync(proj) ? fs.readdirSync(proj) : 'NONE');
   const folder = path.join(proj, fs.readdirSync(proj)[0]); say('files', fs.readdirSync(folder));
-  await key('X', 'KeyX', 10, 88); say('rail', await js(`return [...document.querySelectorAll('.rail a')].map(a=>a.getAttribute('aria-label')+(a.classList.contains('on')?'*':''))`));
+  say('Ctrl+Shift+X'); await key('X', 'KeyX', 10, 88); say('rail', await js(`return [...document.querySelectorAll('.rail a')].map(a=>a.getAttribute('aria-label')+(a.classList.contains('on')?'*':''))`));
   say('store', await until(`document.querySelectorAll('#view-ext .extension-list-item').length>3 && [...document.querySelectorAll('#view-ext .extension-list-item')].slice(0,3).map(e=>e.innerText.replace(/\\s+/g,' ').slice(0,50))`, 12000)); await shot('2-store');
   fs.writeFileSync(path.join(folder, 'ai.txt'), 'BAD from disk'); say('disk->kiln', await until(`document.querySelector('#tree').innerText.includes('ai.txt')`));
   await js(`location.hash='code'`); await wait(300); await js(`[...document.querySelectorAll('#tree [data-act=file]')].find(b=>b.dataset.path==='ai.txt').click()`);
@@ -70,7 +80,8 @@ try {
     say('secret after restart', fs.readFileSync(path.join(folder,'secret.txt'),'utf8')); await shot('5-reload');
   }
   say('quickopen'); await key('p', 'KeyP', 2, 80); await wait(500); say(await js(`return document.querySelector('.qi-list, .qi')?.innerText.replace(/\\n+/g,' | ').slice(0,160)??'none'`)); await key('Escape', 'Escape', 0, 27);
-} catch (e) { say('DRIVER', e.stack); }
+  closing = 'all steps done';
+} catch (e) { say('DRIVER', e.stack); closing = 'the driver failed: ' + e.message; }
 say('LOGS', JSON.stringify(logs, null, 1)); say('MAIN', out.replace(/DevTools.*\n/g, '').slice(-1200));
 const kids = () => execFileSync('powershell', ['-NoProfile', '-Command', `@(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*${path.basename(run)}*' -and $_.Name -match 'node|electron' }).Count`]).toString().trim();
-try { await Promise.race([cdp('Browser.close'), wait(1500)]); } catch {} await wait(4000); say('left running after quit', kids()); app.kill(); process.exit(0);
+say('closing Kiln:', closing); try { await Promise.race([cdp('Browser.close'), wait(1500)]); } catch {} await wait(4000); say('left running after quit', kids()); app.kill(); process.exit(0);

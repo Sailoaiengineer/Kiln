@@ -49,6 +49,7 @@
       "deeplink.js",
       "secrets.js",
       "window-state.js",
+      "diagnostics.js",
       "picker/**",
       "package.json"
     ],

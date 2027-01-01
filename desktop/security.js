@@ -143,15 +143,25 @@ export function engineCorsHeaders(url, responseHeaders, { appOrigin, engineOrigi
 
 // engineOrigin: () => the engine's origin while it runs, else null. Asked on every answer, because the engine starts
 // on first use and gets a new port when it restarts.
+export const ENGINE_URLS = ['http://127.0.0.1/*', 'http://127.0.0.1:*/*'];
+
 export function hardenSession(session, { appOrigin, engineOrigin = () => null }) {
   const app = requireAppOrigin(appOrigin, 'hardenSession');
 
   // One listener per session: each call replaces the last one, so a new app origin takes effect at once.
-  session.webRequest?.onHeadersReceived({ urls: ['http://127.0.0.1/*'] }, (details, callback) => {
+  // Chromium's match patterns take any port when none is given, so the first pattern alone should do; the second names
+  // "any port" outright, in case this Electron reads a missing port as port 80. Electron throws on a pattern it cannot
+  // read, so if it refuses the pair, the first one is used alone, and the rest of the hardening below still runs.
+  const onHeaders = (details, callback) => {
     let headers = null;
     try { headers = engineCorsHeaders(details?.url, details?.responseHeaders, { appOrigin: app, engineOrigin: engineOrigin() }); } catch { /* leave the answer alone */ }
     callback(headers ? { responseHeaders: headers } : {});
-  });
+  };
+  try {
+    session.webRequest?.onHeadersReceived({ urls: ENGINE_URLS }, onHeaders);
+  } catch {
+    session.webRequest?.onHeadersReceived({ urls: [ENGINE_URLS[0]] }, onHeaders);
+  }
 
   session.setPermissionRequestHandler((_webContents, permission, callback, details) => {
     callback(permissionDecision(permission, { requestingOrigin: details?.requestingUrl, appOrigin: app }));

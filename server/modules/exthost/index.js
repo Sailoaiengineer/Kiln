@@ -32,8 +32,12 @@ async function startEngine({ engineDir, dataDir }, log) {
   const child = spawn(node, [join(engineDir, 'out', 'server-main.js'), '--host', HOST, '--port', String(port), '--connection-token-file', tokenFile,
     '--accept-server-license-terms', '--telemetry-level', 'off', '--server-data-dir', join(dataDir, 'data'), '--extensions-dir', join(dataDir, 'extensions')],
   { env, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-  const exited = new Promise((r) => child.once('exit', r));
-  let tail = '';
+  let stopping = false, tail = '';
+  const exited = new Promise((r) => child.once('exit', (code, signal) => {
+    // Diagnostics: an engine that ends on its own is logged with how it ended (Kiln itself keeps running).
+    if (!stopping) log('warn', `extension engine exited by itself (code ${code}, signal ${signal})`, tail.slice(-1000).replace(/tkn=[\w-]+/g, 'tkn=…'));
+    r(code);
+  }));
   const ready = new Promise((ok, fail) => {
     const on = (b) => { tail = (tail + b).slice(-4000); if (/Extension host agent listening/.test(tail)) ok(); };
     child.stdout.on('data', on); child.stderr.on('data', on);
@@ -43,6 +47,7 @@ async function startEngine({ engineDir, dataDir }, log) {
   });
   const stop = async () => {
     if (child.exitCode !== null || child.pid === undefined) return;
+    stopping = true;
     // Extensions start their own programs, and Windows does not end those with the parent.
     if (process.platform === 'win32') await new Promise((r) => execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, r));
     else try { process.kill(-child.pid); } catch { /* already gone */ }

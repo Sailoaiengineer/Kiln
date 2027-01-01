@@ -10,12 +10,15 @@ import { findDeepLinkArg, parseDeepLink, registerProtocol, routeFor } from './de
 import { createSecrets } from './secrets.js';
 import { restoreBounds, trackWindow } from './window-state.js';
 import { buildMenuTemplate } from './menu.js';
+import { watchApp, watchWindow } from './diagnostics.js';
 
 const BG = '#181818'; // matches the Kiln title bar / --bg-panel in src/style.css
 const here = import.meta.dirname;
 const isDev = !app.isPackaged;
 const smoke = process.env.KILN_DESKTOP_SMOKE; // '1': print KILN_SMOKE_OK <url> after the app page loads; 'picker': same for the picker
 const log = (...args) => console.log('[kiln]', ...args);
+// Every quit Kiln asks for says why first, so a log shows which path ended the app (see diagnostics.js for the rest).
+const quit = (reason) => { log('quit:', reason); app.quit(); };
 const pickerPage = join(here, 'picker', 'index.html');
 const pickerUrl = pathToFileURL(pickerPage).href;
 const appPreload = join(here, 'preload.cjs');
@@ -28,7 +31,7 @@ const engineDir = process.env.KILN_ENGINE_DIR ?? (isDev ? resolve(here, 'engine'
 
 app.setName('Kiln');
 if (!app.requestSingleInstanceLock()) {
-  app.quit();
+  quit('another Kiln is already running');
 } else {
   main();
 }
@@ -48,6 +51,7 @@ function main() {
   let pendingRoute = null; // deep-link route waiting for an app window
   let creating = null; // role of the window whose webContents is being created
   let quitting = false;
+  watchApp(app, log);
 
   const persist = () => {
     saving = saving.then(() => saveSettings(settingsFile, settings)).catch((err) => log('could not save settings:', err.message));
@@ -79,7 +83,7 @@ function main() {
     if (link) handleLink(link);
   });
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') app.quit();
+    if (process.platform !== 'darwin') quit('the last window closed');
   });
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) openFromSettings();
@@ -97,7 +101,7 @@ function main() {
       .finally(() => {
         localServer = null;
         localStarting = null;
-        app.quit();
+        quit('local server closed, quitting now');
       });
   });
 
@@ -242,6 +246,7 @@ function main() {
       webPreferences: windowWebPreferences(pickerPreload),
     });
     pickerWin = win;
+    watchWindow(win, 'picker', log);
     win.once('ready-to-show', () => win.show());
     win.on('closed', () => {
       if (pickerWin === win) pickerWin = null;
@@ -254,7 +259,7 @@ function main() {
         )
         .then((result) => {
           console.log('KILN_SMOKE_OK picker', JSON.stringify(result));
-          app.quit();
+          quit('smoke test done');
         });
     });
     win.loadFile(pickerPage);
@@ -284,6 +289,7 @@ function main() {
     });
     creating = null;
     appWin = win;
+    watchWindow(win, 'app', log);
     if (maximized) win.maximize();
     win.once('ready-to-show', () => win.show());
     win.on('page-title-updated', (event) => event.preventDefault());
@@ -303,7 +309,7 @@ function main() {
       if (smoke === '1') {
         console.log('KILN_SMOKE_FAIL', code, description);
         process.exitCode = 1;
-        app.quit();
+        quit('smoke test failed');
       }
     });
     win.webContents.on('did-finish-load', () => {
@@ -311,14 +317,14 @@ function main() {
       appLoaded = true;
       if (smoke === '1') {
         console.log('KILN_SMOKE_OK', win.webContents.getURL());
-        app.quit();
+        quit('smoke test done');
       }
     });
 
     const route = pendingRoute;
     pendingRoute = null;
     win.loadURL(route ? new URL(route, url).href : url);
-    if (old && old !== win) old.close();
+    if (old && old !== win) { log('diag: closing the old app window for', origin); old.close(); }
     if (pickerWin) pickerWin.close();
   }
 
@@ -336,7 +342,7 @@ function main() {
       })
       .then(({ response }) => {
         if (response === 0) openPicker();
-        else app.quit();
+        else quit('the person chose Quit after the local server failed');
       });
   }
 

@@ -47,3 +47,11 @@ test('the Windows build ships the extension engine in resources/engine, where ma
   const main = readFileSync(fileURLToPath(new URL('../main.js', import.meta.url)), 'utf8');
   assert.match(main, /join\(process\.resourcesPath, 'engine'\)/);
 });
+
+// electron-builder packs only the files listed, so a module main.js imports but the list leaves out breaks the installed app.
+test('files lists every local module main.js imports', () => {
+  const main = readFileSync(fileURLToPath(new URL('../main.js', import.meta.url)), 'utf8');
+  const local = [...main.matchAll(/from '\.\/([^']+)'/g)].map((m) => m[1]);
+  assert.ok(local.includes('diagnostics.js'));
+  for (const f of local) assert.ok(build.files.includes(f), `${f} is imported by main.js but not in build.files`);
+});
