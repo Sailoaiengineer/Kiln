@@ -1,6 +1,6 @@
 {
   "name": "kiln",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Kiln: code, chat, shared AI and 3D modeling for small teams",
   "scripts": {
     "dev": "vite",
