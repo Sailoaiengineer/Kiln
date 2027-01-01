@@ -48,7 +48,7 @@ import TextMateWorker from '@codingame/monaco-vscode-textmate-service-override/w
 import { toMonacoMarkers } from '../run/diagnostics.js';
 import { languageForPath } from '../languages/registry.js';
 import { watchSideViews } from './side-views.js';
-import { isUntitled } from '../run/unsaved.js';
+import { isUntitled, wantsUntitledHint } from '../run/unsaved.js';
 import { lendLanguages, lendTokenTheme } from './monarch.js';
 import monarchLoaders from 'virtual:kiln-monarch';
 
@@ -256,7 +256,7 @@ function watchContent() {
 let hint = null; // { ed, widget }
 function untitledHint() {
   const ed = svc?.code.getActiveCodeEditor(), model = ed?.getModel(), p = pathOf(model?.uri);
-  const want = !!(p && isUntitled(p) && model.getValueLength() === 0 && hooks.onPickLanguage);
+  const want = !!(p && hooks.onPickLanguage && wantsUntitledHint(p, model.getLanguageId(), model.getValueLength()));
   if (hint && (!want || hint.ed !== ed)) { try { hint.ed.removeContentWidget(hint.widget); } catch { /* its editor is gone */ } hint = null; }
   if (!want || hint) return;
   const node = document.createElement('div');

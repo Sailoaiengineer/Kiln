@@ -3,6 +3,8 @@ import { languageForPath, LANGUAGES } from '../languages/registry.js';
 
 const UNTITLED = /(^|\/)Untitled-\d+$/;
 export const isUntitled = (path) => UNTITLED.test(path ?? '');
+// The "Select a language" hint shows in an empty Untitled file until a language is picked, as VS Code's own does.
+export const wantsUntitledHint = (path, languageId, length) => isUntitled(path) && length === 0 && (!languageId || languageId === 'plaintext');
 
 // What Run does with an Untitled tab. remembered: the language picked for this tab. guess: guessLanguage(text).
 // -> { action: 'run', language } | { action: 'save' } (a website needs a file name) | { action: 'ask' } (show the list).

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, websitePage, namesPage, nameToSave, runnableLanguage, notRunnableText, pickOrder, modelLanguageFor, languageForModel, languageChoices } from './unsaved.js';
+import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, websitePage, namesPage, nameToSave, runnableLanguage, notRunnableText, pickOrder, modelLanguageFor, languageForModel, languageChoices, wantsUntitledHint } from './unsaved.js';
 
 const LIST = [{ id: 'python', extensions: ['.py'] }, { id: 'c', extensions: ['.c'] }];
 
@@ -136,4 +136,12 @@ test("editor languages and Kiln's languages map both ways", () => {
   assert.equal(languageForModel('markdown', SERVER), 'markdown');
   assert.equal(languageForModel('plaintext', SERVER), null);
   assert.equal(languageForModel('html', SERVER), 'html');
+});
+
+test('wantsUntitledHint: only an empty Untitled file still in plain text', () => {
+  assert.equal(wantsUntitledHint('Untitled-1', 'plaintext', 0), true);
+  assert.equal(wantsUntitledHint('Untitled-1', undefined, 0), true);
+  assert.equal(wantsUntitledHint('Untitled-1', 'python', 0), false); // a language was picked: the hint would still say "Select a language"
+  assert.equal(wantsUntitledHint('Untitled-1', 'plaintext', 3), false);
+  assert.equal(wantsUntitledHint('main.py', 'plaintext', 0), false);
 });
