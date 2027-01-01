@@ -37,6 +37,8 @@ Done in a cloud session on Linux from the pushed `extensions` branch. It could n
 - **CORS filter port.** Chromium match patterns take any port when none is written, so `http://127.0.0.1/*` should already match the engine's port (checked from Chromium's match-pattern rules, not in a running Electron: the Electron binary is not installed here). To be sure, the filter is now `['http://127.0.0.1/*', 'http://127.0.0.1:*/*']`; if Electron refused the pair it falls back to the first one alone, and the permission handlers are still set.
 - **Not checked:** NOTICE copyright lines for VSCodium and CodinGame, the engine's own licence files and Node.js version, whether the `!**/test/**` filter drops anything the engine needs, and the Open VSX versions in the shortlist.
 
+- **Engine missing its node_modules in the installer (found 2027-01-01 after the first laptop install).** The installed Kiln said "Extensions could not start: the engine stopped". electron-builder's copy filter always drops a `node_modules` folder at the top of an `extraResources` source, whatever the filter says (`app-builder-lib/out/util/filter.js`), so `resources\engine\node_modules` was missing and the engine could not load. `build.win.extraResources` now has a second entry, `engine/node_modules` to `engine/node_modules`, and `desktop/test/packaging.test.js` checks it. Checked by running electron-builder's own copy code on a small folder; not yet in a real installer.
+
 ## Test results
 
 Linux, 2027-01-01, after the changes above.
