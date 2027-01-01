@@ -55,3 +55,12 @@ test('files lists every local module main.js imports', () => {
   assert.ok(local.includes('diagnostics.js'));
   for (const f of local) assert.ok(build.files.includes(f), `${f} is imported by main.js but not in build.files`);
 });
+
+// electron-builder's copy filter always drops a node_modules folder at the top of an extraResources source,
+// whatever the filter says (app-builder-lib util/filter.js). The engine cannot start without it, so it needs its own entry.
+test('the Windows build also ships the engine\'s own node_modules', () => {
+  const mods = (build.win?.extraResources ?? []).find((r) => r.from === 'engine/node_modules');
+  assert.ok(mods, 'no win.extraResources entry for engine/node_modules');
+  assert.equal(mods.to, 'engine/node_modules');
+  assert.ok(mods.filter.includes('**/*'), 'the engine\'s node_modules filter must include the whole folder');
+});

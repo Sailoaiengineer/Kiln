@@ -147,6 +147,15 @@
             "!**/*.test.js",
             "!**/test/**"
           ]
+        },
+        {
+          "from": "engine/node_modules",
+          "to": "engine/node_modules",
+          "filter": [
+            "**/*",
+            "!**/*.test.js",
+            "!**/test/**"
+          ]
         }
       ]
     },
