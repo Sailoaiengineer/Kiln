@@ -1,7 +1,16 @@
 // Pure menu template for the Electron app menu. main.js passes it to Menu.buildFromTemplate.
-// actions: { switchServer(), about() }
-export function buildMenuTemplate({ platform, isDev, actions }) {
+// actions: { switchServer(), about(), checkForUpdates?(), setAutoUpdate?(checked) }
+// updates: { autoCheck } for the "Check for Updates at Start" tick; the update items appear only when the actions exist.
+export function buildMenuTemplate({ platform, isDev, actions, updates = {} }) {
   const mac = platform === 'darwin';
+  const updateItems = actions.checkForUpdates
+    ? [
+        { label: 'Check for Updates…', click: () => actions.checkForUpdates() },
+        ...(actions.setAutoUpdate
+          ? [{ label: 'Check for Updates at Start', type: 'checkbox', checked: updates.autoCheck !== false, click: (item) => actions.setAutoUpdate(!!item?.checked) }]
+          : []),
+      ]
+    : [];
   const file = {
     label: 'File',
     submenu: [
@@ -28,11 +37,15 @@ export function buildMenuTemplate({ platform, isDev, actions }) {
     ],
   };
   const windowMenu = { label: 'Window', role: 'window' };
-  const help = { label: 'Help', submenu: [{ label: 'About Kiln', click: actions.about }] };
+  const help = {
+    label: 'Help',
+    submenu: [{ label: 'About Kiln', click: actions.about }, ...(updateItems.length ? [{ type: 'separator' }, ...updateItems] : [])],
+  };
   const appMenu = {
     label: 'Kiln',
     submenu: [
       { label: 'About Kiln', click: actions.about },
+      ...(actions.checkForUpdates ? [{ label: 'Check for Updates…', click: () => actions.checkForUpdates() }] : []),
       { type: 'separator' },
       { role: 'services' },
       { type: 'separator' },

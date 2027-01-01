@@ -1,6 +1,6 @@
 // Kiln desktop main process: single instance, windows, server choice, deep links, hardening.
 import { app, BrowserWindow, Menu, dialog, ipcMain, nativeImage, safeStorage, screen, session, shell } from 'electron';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { startLocalServer } from './server-host.js';
@@ -11,6 +11,7 @@ import { createSecrets } from './secrets.js';
 import { restoreBounds, trackWindow } from './window-state.js';
 import { buildMenuTemplate } from './menu.js';
 import { watchApp, watchWindow } from './diagnostics.js';
+import { createUpdater, repoFromPackage } from './updater.js';
 
 const BG = '#181818'; // matches the Kiln title bar / --bg-panel in src/style.css
 const here = import.meta.dirname;
@@ -27,6 +28,14 @@ const pickerPreload = join(here, 'picker-preload.cjs');
 const iconPath = isDev ? resolve(here, 'build', 'icon.png') : join(process.resourcesPath, 'icon.png');
 const distDir = isDev ? resolve(here, '..', 'dist') : join(process.resourcesPath, 'dist');
 const serverDir = isDev ? undefined : join(process.resourcesPath, 'server');
+// The GitHub repo whose releases carry updates: build.publish in package.json (packed into app.asar).
+const updateRepo = (() => {
+  try {
+    return repoFromPackage(JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')));
+  } catch {
+    return repoFromPackage(null);
+  }
+})();
 const engineDir = process.env.KILN_ENGINE_DIR ?? (isDev ? resolve(here, 'engine') : join(process.resourcesPath, 'engine'));
 
 app.setName('Kiln');
@@ -385,26 +394,6 @@ function main() {
     // Deny everything until an app origin is known; openApp() replaces these with hardenSession().
     session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
-    Menu.setApplicationMenu(
-      Menu.buildFromTemplate(
-        buildMenuTemplate({
-          platform: process.platform,
-          isDev,
-          actions: {
-            switchServer: openPicker,
-            about: () =>
-              dialog.showMessageBox({
-                type: 'info',
-                icon: nativeImage.createFromPath(iconPath),
-                title: 'About Kiln',
-                message: `Kiln ${app.getVersion()}`,
-                detail: `Electron ${process.versions.electron}`,
-                buttons: ['OK'],
-              }),
-          },
-        }),
-      ),
-    );
 
     settingsFile = join(app.getPath('userData'), 'settings.json');
     if (existsSync(settingsFile)) {
@@ -420,8 +409,46 @@ function main() {
       settings.mode = 'local';
       hasChoice = true;
     }
+    const updater = createUpdater({
+      app, dialog, shell, log, quit,
+      getWindow: () => appWin ?? pickerWin,
+      getSettings: () => settings,
+      // Only saved once the person has chosen a server, like the window bounds; until then it lives in memory.
+      persist: () => { if (hasChoice) persist(); },
+      platform: process.platform,
+      isPackaged: app.isPackaged,
+      repo: updateRepo,
+    });
+    const setMenu = () => Menu.setApplicationMenu(
+      Menu.buildFromTemplate(
+        buildMenuTemplate({
+          platform: process.platform,
+          isDev,
+          updates: settings.updates,
+          actions: {
+            switchServer: openPicker,
+            checkForUpdates: () => updater.check(),
+            setAutoUpdate: (on) => { updater.setAutoCheck(on); setMenu(); },
+            about: () =>
+              dialog.showMessageBox({
+                type: 'info',
+                icon: nativeImage.createFromPath(iconPath),
+                title: 'About Kiln',
+                message: `Kiln ${app.getVersion()}`,
+                detail: `Electron ${process.versions.electron}`,
+                buttons: ['OK', 'Check for Updates…'],
+                defaultId: 0,
+                cancelId: 0,
+              }).then(({ response }) => { if (response === 1) updater.check(); }),
+          },
+        }),
+      ),
+    );
+    setMenu();
+
     const link = findDeepLinkArg(process.argv);
     if (link) handleLink(link);
     await openFromSettings();
+    if (!smoke && !process.env.KILN_NO_UPDATE_CHECK) updater.scheduleStartupCheck();
   });
 }

@@ -18,7 +18,27 @@ test('defaults has the documented shape', () => {
     activeServer: null,
     localPort: null,
     window: { x: null, y: null, width: 1280, height: 800, maximized: false },
+    updates: { autoCheck: true, lastCheck: null, skipVersion: null },
   });
+});
+
+test('updates settings keep valid values and fall back to defaults otherwise', async () => {
+  const dir = await tempDir();
+  try {
+    const file = join(dir, 'settings.json');
+    const cases = [
+      [undefined, { autoCheck: true, lastCheck: null, skipVersion: null }],
+      [{ autoCheck: false, lastCheck: 1700000000000.4, skipVersion: '1.2.3-beta.1' }, { autoCheck: false, lastCheck: 1700000000000, skipVersion: '1.2.3-beta.1' }],
+      [{ autoCheck: 'no', lastCheck: -5, skipVersion: 'latest' }, { autoCheck: true, lastCheck: null, skipVersion: null }],
+      [[1, 2], { autoCheck: true, lastCheck: null, skipVersion: null }],
+    ];
+    for (const [raw, want] of cases) {
+      await writeFile(file, JSON.stringify({ updates: raw }));
+      assert.deepEqual((await loadSettings(file)).updates, want, JSON.stringify(raw));
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('localPort is kept when it is a usable port, and dropped otherwise', async () => {
