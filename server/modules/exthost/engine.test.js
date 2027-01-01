@@ -83,7 +83,9 @@ test('an engine that stops while starting is a 503, and the next request starts 
     const pid = makeProject(t.ctx.db, owner.user.id);
     const failed = await t.api('POST', `/api/projects/${pid}/exthost`, {}, owner.token);
     assert.equal(failed.status, 503);
-    assert.match(failed.data.error ?? JSON.stringify(failed.data), /Extensions could not start: the engine stopped/);
+    assert.match(failed.data.error ?? JSON.stringify(failed.data), /Extensions could not start: the engine stopped \(exit code 3\)\. Details: .*engine\.log/);
+    const saved = await readFile(join(dir, 'ext', 'engine.log'), 'utf8');
+    assert.match(saved, /Cannot find module 'fake-missing'/, 'the engine\'s own error is kept in engine.log');
 
     process.env.FAKE_ENGINE_MODE = '';
     const ok = await t.api('POST', `/api/projects/${pid}/exthost`, {}, owner.token);

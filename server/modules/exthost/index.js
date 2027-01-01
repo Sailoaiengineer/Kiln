@@ -55,7 +55,19 @@ async function startEngine({ engineDir, dataDir }, log) {
     await exited;
     clearTimeout(late);
   };
-  try { await ready; } catch (e) { log('error', 'extension engine:', e.message, tail); await stop(); throw new HttpError(503, `Extensions could not start: ${e.message}`); }
+  const closed = new Promise((r) => child.once('close', r)); // all output read
+  let exitCode = null;
+  exited.then((code) => { exitCode = code; });
+  try { await ready; } catch (e) {
+    await stop();
+    await Promise.race([closed, new Promise((r) => setTimeout(r, 1000).unref())]);
+    const output = tail.slice(-3000).replace(/tkn=[\w-]+/g, 'tkn=…').replaceAll(token, '…');
+    log('error', 'extension engine:', e.message, output);
+    // The desktop app's log only goes to a console, so keep what the engine said where the person can open it.
+    const logFile = join(dataDir, 'engine.log');
+    const saved = await writeFile(logFile, `${new Date().toISOString()} ${e.message} (exit code ${exitCode})\n${node} ${join(engineDir, 'out', 'server-main.js')}\n\n${output}\n`).then(() => true, () => false);
+    throw new HttpError(503, `Extensions could not start: ${e.message}${exitCode != null ? ` (exit code ${exitCode})` : ''}.${saved ? ` Details: ${logFile}` : ''}`);
+  }
   return { authority: `${HOST}:${port}`, token, commit, quality, proposals, exited, stop };
 }
 
