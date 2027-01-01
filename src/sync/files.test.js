@@ -31,6 +31,11 @@ test('listTree: empty project is an empty array', () => {
   assert.deepEqual(listTree(new Y.Doc()), []);
 });
 
+test('listTree: hide() leaves files out of the tree', () => {
+  const doc = project('main.py', 'Untitled-1');
+  assert.deepEqual(listTree(doc, (p) => p.startsWith('Untitled-')).map((n) => n.path), ['main.py']);
+});
+
 test('createFile / readFile: content, default empty content, missing file is null', () => {
   const doc = new Y.Doc();
   createFile(doc, 'a/b.txt', 'hello');
@@ -131,4 +136,13 @@ test('rename preserves concurrent typing, even when the previous name is reused'
     assert.equal(readFile(doc, 'b.js'), 'one two');
     assert.equal(readFile(doc, 'a.js'), 'new');
   }
+});
+
+test('listTree: extra paths outside the document show as files marked other, never a duplicate', () => {
+  const doc = project('a.txt');
+  const tree = listTree(doc, () => false, ['a.txt', 'img/chart.png']);
+  assert.deepEqual(tree, [
+    { type: 'dir', name: 'img', path: 'img', children: [{ type: 'file', name: 'chart.png', path: 'img/chart.png', other: true }] },
+    { type: 'file', name: 'a.txt', path: 'a.txt' },
+  ]);
 });

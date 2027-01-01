@@ -9,6 +9,7 @@ const MAX_TERMS = 2;
 const MAX_HISTORY = 50;
 const SCROLLBACK = 64 * 1024; // characters replayed to a watcher on attach (64 KB of ASCII output)
 const MODES = ['off', 'view', 'type'];
+const UNNAMED = /(^|\/)Untitled-\d+$/; // a new file nobody has named yet (src/run/unsaved.js)
 const PROMPT = 'kiln:/project$ ';
 const CLEAR = '\x1b[2J\x1b[H';
 const WELCOME = 'Kiln shell: a restricted shell over the project files (dev sandbox). Type help for commands.\r\n';
@@ -20,6 +21,7 @@ const HELP = [
   '  cat <file>            print a file',
   '  languages             show which languages can run',
   '  run <file> [args...]  run a project file (Ctrl+C stops it)',
+  '  checkpoint            start a review: Source Control shows every change from now on',
   '  clear                 clear the screen',
   '  exit                  close this terminal',
 ].join('\r\n') + '\r\n';
@@ -87,6 +89,10 @@ export function initTerminal(ctx, runner) {
   const COMMANDS = {
     help: (term) => out(term, HELP),
     clear: (term) => out(term, CLEAR),
+    async checkpoint(term) {
+      if (!(await ctx.services.folder?.checkpoint(term.projectId))) throw new Error('this project is not a folder on this computer, so there is nothing to review');
+      out(term, 'Checkpoint set. Source Control shows every change from now on, to accept or reject.\n');
+    },
     exit: (term) => closeTerm(term, 0),
     async ls(term, [dir = '']) {
       const names = children([...(await runner.files(term.projectId)).keys()], normalize(dir));
@@ -118,6 +124,7 @@ export function initTerminal(ctx, runner) {
     },
     async run(term, [file, ...args]) {
       if (!file) throw new Error('usage: run <file> [args...]');
+      if (UNNAMED.test(normalize(file))) throw new Error(`${file} has no file name, so the terminal cannot tell its language: run it from the editor, or save it with a name.`);
       if (term.run) throw new Error('a program is already running; press Ctrl+C to stop it');
       term.run = await runner.start({ user: term.user, client: term.client, projectId: term.projectId, entry: normalize(file), args, listener: programListener(term) });
     },

@@ -9,8 +9,8 @@ export function setShowOnStartup(on, ls = globalThis.localStorage) { ls?.setItem
 
 // Walkthrough steps. `done` says which ones the app has seen happen; `act` runs a data-act, `cmd` a command.
 export const WALKTHROUGH = [
-  { id: 'project', title: 'Create a project', text: 'Projects hold your files, team chat and shared AI.', act: 'new-project' },
-  { id: 'file', title: 'Open or create a file', text: 'New File makes an Untitled file; Save asks for its name.', cmd: 'workbench.action.files.newFile' },
+  { id: 'project', title: 'Create a project', text: 'Projects hold your files.', act: 'new-project' },
+  { id: 'file', title: 'Write and run code', text: 'Type code, then press F5 to run it. No file name needed.', cmd: 'kiln.writeAndRun' },
   { id: 'team', title: 'Invite your team', text: 'Make an invite link for a role and send it yourself.', act: 'share' },
 ];
 export function walkthroughProgress(done = {}) {
@@ -37,7 +37,7 @@ export function welcomeHtml(ctx) {
           <section class="wel-col" aria-labelledby="wel-start">
             <h2 class="wel-h" id="wel-start">Start</h2>
             <ul class="wel-list">
-              ${startLink('data-cmd="workbench.action.files.newFile"', 'file-plus', 'New File...')}
+              ${startLink('data-cmd="kiln.writeAndRun"', 'play', 'Write and run code')}
               ${startLink('data-cmd="workbench.action.files.openFile"', 'file', 'Open File...')}
               ${startLink('data-cmd="workbench.action.files.openFolder"', 'folder-open', 'Open Folder...')}
               ${startLink('data-act="gh-import"', 'git-branch', 'Clone Git Repository...')}

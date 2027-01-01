@@ -187,3 +187,43 @@ test('sign-in keys saved in the app turn the provider on at once and survive a r
     await second.close();
   }
 }));
+
+test('local sign-in: the issued secret opens the local account once, and the secret is never kept', () => withTemp(async (root) => {
+  const dataRoot = join(root, 'kiln');
+  const logs = [];
+  const server = await startLocalServer({ dataRoot, distDir: await fakeDist(root), sandbox: 'process', log: (...a) => logs.push(a) });
+  try {
+    const secret = server.issueLocalSecret();
+    assert.match(secret, /^[\w-]{43}$/);
+    const claim = (value) => fetch(`${server.url}/api/auth/local`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ secret: value }),
+    });
+    assert.equal((await claim('not-the-secret')).status, 401);
+    const ok = await claim(secret);
+    assert.equal(ok.status, 200);
+    const { token, user } = await ok.json();
+    assert.equal(user.local, true);
+    assert.equal((await fetch(`${server.url}/api/auth/me`, { headers: { authorization: `Bearer ${token}` } })).status, 200);
+    assert.equal((await claim(secret)).status, 401, 'a used secret is refused');
+    assert.notEqual(server.issueLocalSecret(), secret, 'each request gets a new secret');
+    assert.equal((await readFile(join(dataRoot, 'kiln.db'))).includes(secret), false, 'the secret is not in the database file');
+    assert.equal(JSON.stringify(logs).includes(secret), false, 'the secret is not logged');
+  } finally {
+    await server.close();
+  }
+}));
+
+test('the folder endpoint exists only when the local server is started with folderLocal', () => withTemp(async (root) => {
+  const distDir = await fakeDist(root);
+  const off = await startLocalServer({ dataRoot: join(root, 'off'), distDir, sandbox: 'process', log: () => {} });
+  const on = await startLocalServer({ dataRoot: join(root, 'on'), distDir, sandbox: 'process', folderLocal: true, log: () => {} });
+  try {
+    // No account: the route itself answers 401 when present and 404 when absent.
+    const post = (s) => fetch(`${s.url}/api/folder/open`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    assert.equal((await post(off)).status, 404);
+    assert.equal((await post(on)).status, 401);
+  } finally {
+    await off.close();
+    await on.close();
+  }
+}));

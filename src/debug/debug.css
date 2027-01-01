@@ -1,0 +1,57 @@
+/* Run and Debug (debug-view.js): breakpoints in the editor gutter, the paused line, the floating toolbar, the side bar view
+   and the Debug Console. Colours follow VS Code Dark Modern's debug colours. */
+.monaco-editor .kiln-bp::before, .kiln-bp-dot { content: ''; display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #E51400; }
+.monaco-editor .kiln-bp, .monaco-editor .kiln-dbg-at { display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.monaco-editor .kiln-dbg-at::after { content: ''; width: 0; height: 0; border-top: 6px solid transparent; border-bottom: 6px solid transparent; border-left: 9px solid #FFCC00; position: absolute; }
+.monaco-editor .kiln-dbg-line { background: rgba(255, 255, 0, 0.2); }
+.monaco-editor .margin-view-overlays .cgmr { cursor: pointer; }
+
+.editor-stage .dbg-bar { position: absolute; top: 4px; left: 50%; transform: translateX(-50%); z-index: 20; display: flex; gap: 2px; padding: 2px 4px; background: var(--bg-widget); border: 1px solid var(--border-strong); border-radius: var(--r-md); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36); }
+.dbg-bar .icon-btn { width: 26px; height: 24px; }
+.dbg-bar [data-dbg="continue"] .ic, .dbg-bar [data-dbg="restart"] .ic { color: #89D185; }
+.dbg-bar [data-dbg="stop"] .ic { color: #F48771; }
+.dbg-bar .ic { color: #75BEFF; }
+
+.dbg-start { display: grid; gap: 8px; padding: 8px 12px 12px; }
+.dbg-start .btn { height: 26px; font-size: 12px; }
+.dbg-note { margin: 0; color: var(--text-3); font-size: 11px; line-height: 15px; padding: 0 12px 6px; }
+.dbg-start .dbg-note { padding: 0; }
+.dbg-state { padding: 2px 12px 6px; color: var(--text-2); font-size: 11px; }
+.dbg-vars, .dbg-stack { display: grid; font-size: 12px; max-height: 40vh; overflow: auto; }
+.dbg-scope, .dbg-var { display: flex; align-items: center; gap: 2px; min-height: 22px; padding-right: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; }
+.dbg-scope { padding-left: 8px; font-weight: 600; }
+.dbg-scope:hover, .dbg-var:hover, .dbg-frame:hover, .dbg-bp:hover { background: var(--list-hover); }
+.dbg-scope:focus-visible, .dbg-var:focus-visible, .dbg-frame:focus-visible, .dbg-bp-go:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
+.dbg-var .chev-s { width: 14px; flex: none; }
+.dbg-name { color: #C586C0; }
+.dbg-colon { color: var(--text-2); }
+.dbg-val { overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.dbg-t-str, .dbg-t-string { color: #CE9178; }
+.dbg-t-int, .dbg-t-float, .dbg-t-number, .dbg-t-bool, .dbg-t-boolean { color: #B5CEA8; }
+.dbg-frame { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 22px; padding: 0 12px 0 20px; text-align: left; }
+.dbg-frame.on { background: var(--bg-sel); }
+.dbg-fn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbg-dim { color: var(--text-3); font-size: 11px; margin-left: auto; white-space: nowrap; }
+.dbg-bp { display: flex; align-items: center; padding-right: 4px; }
+.dbg-bp-go { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; min-height: 22px; padding-left: 20px; text-align: left; font-size: 12px; }
+.dbg-bp-go .dbg-dim { margin-left: 0; overflow: hidden; text-overflow: ellipsis; }
+.dbg-line { margin-left: auto; color: var(--text-2); font-size: 11px; padding: 0 4px; }
+.dbg-bp .icon-btn { width: 20px; height: 20px; visibility: hidden; }
+.dbg-bp:hover .icon-btn, .dbg-bp:focus-within .icon-btn { visibility: visible; }
+.kiln-bp-dot { width: 8px; height: 8px; flex: none; }
+
+.run-dbg { display: flex; flex-direction: column; }
+.run-dbg .dbg-part { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.run-dbg .dbg-part:empty { display: none; }
+.run-dbg:not(:has(.dbg-part:not(:empty)))::before { content: 'Start debugging (F5) or open the preview to see a console here.'; display: block; padding: 8px 20px; font-size: 13px; color: var(--text-3); }
+.dbgc { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg-panel); }
+.dbgc-log { flex: 1; min-height: 0; overflow: auto; padding: 2px 20px; font: 12px/18px var(--mono); user-select: text; }
+.dbgc-line { white-space: pre-wrap; word-break: break-word; }
+.dbgc-stderr { color: #F48771; }
+.dbgc-console { color: var(--text-2); }
+.dbgc-input, .dbgc-input + * { font: 12px var(--mono); }
+.dbgc-in { flex: none; display: flex; align-items: center; gap: 4px; height: 26px; padding: 0 8px; border-top: 1px solid var(--border); }
+.dbgc-in .ic { color: var(--accent); }
+.dbgc-input { flex: 1; min-width: 0; background: transparent; border: 0; outline: 0; color: var(--text); }
+.dbgc-input-line, .dbgc-input { color: var(--text); }
+.dbgc-result { color: #9CDCFE; }

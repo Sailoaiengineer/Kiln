@@ -7,7 +7,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 
 export const MENUS = [
   { label: 'File', items: [
-    { cmd: 'workbench.action.files.newFile', label: 'New Untitled File' },
+    { cmd: 'workbench.action.files.newFile', label: 'New Text File' },
     { cmd: 'workbench.action.files.openFile', label: 'Open File...' },
     { cmd: 'workbench.action.files.openFolder', label: 'Open Folder...' },
     SEP,
@@ -69,6 +69,8 @@ export const MENUS = [
     { cmd: 'workbench.view.search', label: 'Search' },
     { cmd: 'workbench.view.scm', label: 'Source Control' },
     { cmd: 'workbench.view.extensions', label: 'Extensions' },
+    { cmd: 'kiln.modeler.open', label: '3D Modeler' },
+    { cmd: 'workbench.view.chat', label: 'Chat' },
     SEP,
     { label: 'Appearance', sub: [
       { cmd: 'workbench.action.toggleSidebarVisibility', label: 'Primary Side Bar' },
@@ -84,7 +86,19 @@ export const MENUS = [
     { cmd: 'workbench.action.previousEditor', label: 'Previous Editor' },
   ] },
   { label: 'Run', items: [
-    { cmd: 'kiln.run', label: 'Run' },
+    { cmd: 'workbench.action.debug.start', label: 'Start Debugging' },
+    { cmd: 'kiln.run', label: 'Run Without Debugging' },
+    { cmd: 'workbench.action.debug.stop', label: 'Stop Debugging' },
+    { cmd: 'workbench.action.debug.restart', label: 'Restart Debugging' },
+    SEP,
+    { cmd: 'workbench.action.debug.stepOver', label: 'Step Over' },
+    { cmd: 'workbench.action.debug.stepInto', label: 'Step Into' },
+    { cmd: 'workbench.action.debug.stepOut', label: 'Step Out' },
+    { cmd: 'workbench.action.debug.continue', label: 'Continue' },
+    SEP,
+    { cmd: 'editor.debug.action.toggleBreakpoint', label: 'Toggle Breakpoint' },
+    SEP,
+    { cmd: 'kiln.run.pick', label: 'Run a File...' },
     { cmd: 'kiln.preview.open', label: 'Open Preview' },
   ] },
   { label: 'Terminal', items: [

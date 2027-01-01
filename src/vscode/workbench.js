@@ -187,6 +187,10 @@ export async function openInEditor(path) {
   for (let i = 0; i < 40 && !await svc.files.exists(uri); i++) await new Promise((r) => setTimeout(r, 100)); // a new file reaches the disk a moment later
   return !!await svc.editors.openEditor({ resource: uri, options: { pinned: true } });
 }
+// Same as ../editor.js: colours an open file as another language (New Text File's language list).
+export function setModelLanguage(path, id) {
+  for (const m of monaco.editor.getModels()) if (pathOf(m.uri) === path) monaco.editor.setModelLanguage(m, id);
+}
 export function closeModel(path) {
   const uri = uriOf(path).toString();
   for (const g of svc.groups.groups) for (const e of [...g.editors]) if (e.resource?.toString() === uri) g.closeEditor(e);

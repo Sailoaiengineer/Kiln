@@ -64,3 +64,12 @@ test('the Windows build also ships the engine\'s own node_modules', () => {
   assert.equal(mods.to, 'engine/node_modules');
   assert.ok(mods.filter.includes('**/*'), 'the engine\'s node_modules filter must include the whole folder');
 });
+
+// The Linux launcher takes the files a file manager passes (%F), and claims the text and folder types Kiln opens.
+test('linux launcher takes %F and claims text, folder and code types', () => {
+  assert.deepEqual(build.linux.executableArgs, ['%F']);
+  assert.equal(build.linux.desktop, undefined, 'desktop.entry.Exec is refused by electron-builder; use executableArgs');
+  for (const t of ['text/plain', 'inode/directory', 'text/javascript', 'text/x-python']) {
+    assert.ok(build.linux.mimeTypes.includes(t), `linux.mimeTypes lacks ${t}`);
+  }
+});

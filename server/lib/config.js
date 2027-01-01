@@ -13,6 +13,14 @@ const intEnv = (name, def, min, max) => {
   return n;
 };
 
+// 'on' or 'off' (unset means def); anything else stops the server at boot.
+const onOff = (name, def) => {
+  const raw = env[name];
+  if (raw === undefined || raw === '') return def;
+  if (raw !== 'on' && raw !== 'off') throw new Error(`${name} must be on or off, got "${raw}"`);
+  return raw === 'on';
+};
+
 export function loadConfig(overrides = {}) {
   return {
     port: Number(env.PORT ?? 8787),
@@ -30,6 +38,8 @@ export function loadConfig(overrides = {}) {
     // Local Ollama server for the AI module. Unset disables it. Only the server sets this, never a request.
     ollamaUrl: env.KILN_OLLAMA_URL || undefined,
     ollamaModels: env.KILN_OLLAMA_MODELS ?? '', // comma list; empty means ask <KILN_OLLAMA_URL>/api/tags
+    // KILN_AI_KEYS=off: this server keeps no provider API keys (no saving, no use of saved ones). Ollama still works.
+    aiKeys: onOff('KILN_AI_KEYS', true),
     github: { clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET },
     google: { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET },
     // Verification and reset mail. Production defaults to Resend, because the console transport writes live links to the log.

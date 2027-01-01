@@ -9,6 +9,7 @@ export const ALLOWED_PERMISSIONS = new Set([
   'ui:panel',
   'status:item',
   'commands',
+  'ui:theme',
 ]);
 
 export const EXTENSION_CSP =
@@ -36,7 +37,7 @@ export const BUILTIN_EXTENSIONS = [
     name: 'TODO Tree',
     version: '1.0.0',
     author: 'Kiln',
-    icon: 'check-square',
+    icon: 'list-checks',
     category: 'Productivity',
     description: 'Scans every project file for TODO, FIXME, HACK, and NOTE comments with one-click jump to line.',
     permissions: ['files:read', 'ui:panel', 'status:item'],
@@ -133,7 +134,7 @@ kiln.onActivate(async () => {
     name: 'Markdown Preview',
     version: '1.0.0',
     author: 'Kiln',
-    icon: 'book-open',
+    icon: 'eye',
     category: 'Preview',
     description: 'Live rendered Markdown preview for the active .md file right inside the sidebar.',
     permissions: ['files:read', 'ui:panel'],
@@ -217,6 +218,38 @@ kiln.onActivate(async () => {
   });
   kiln.on('editor:changed', () => draw());
   await draw();
+});
+`.trim(),
+  },
+  {
+    id: 'kiln.themes-pack',
+    name: 'Themes Pack',
+    version: '1.0.0',
+    author: 'Kiln',
+    icon: 'palette',
+    category: 'Themes',
+    description: 'Three colour themes for the editor: Default, Midnight Blueprint and Emerald Terminal. A theme lasts until the page is reloaded.',
+    permissions: ['ui:theme', 'ui:panel'],
+    contributes: { sidebar: { title: 'Themes' } },
+    defaultInstalled: false,
+    defaultEnabled: false,
+    builtin: true,
+    native: false,
+    code: `
+kiln.onActivate(() => {
+  const THEMES = [
+    { id: 'default', name: 'Kiln Dark Modern', vars: {} },
+    { id: 'blueprint', name: 'Midnight Blueprint', vars: { '--bg-app': '#0B1220', '--bg-panel': '#0F1828', '--bg-elev': '#172238', '--bg-sel': '#1E2D4A', '--bg-input': '#172238', '--bg-widget': '#0F1828', '--accent': '#38BDF8', '--accent-h': '#0EA5E9', '--focus': '#38BDF8', '--list-active': '#1E3A5F', '--statusbar-bg': '#0F1828' } },
+    { id: 'emerald', name: 'Emerald Terminal', vars: { '--bg-app': '#0A120E', '--bg-panel': '#0D1712', '--bg-elev': '#14241C', '--bg-sel': '#1B3327', '--bg-input': '#14241C', '--bg-widget': '#0D1712', '--accent': '#34D399', '--accent-h': '#10B981', '--focus': '#34D399', '--list-active': '#173A2A', '--statusbar-bg': '#0D1712' } },
+  ];
+  kiln.onCommand('apply', (id) => {
+    const t = THEMES.find((x) => x.id === id);
+    if (t) kiln.theme.apply(t.vars);
+  });
+  const rows = THEMES.map((t) =>
+    '<button class="ext-row" data-cmd="apply" data-arg="' + t.id + '"><span class="ext-main">' + kiln.esc(t.name) + '</span><span class="ext-meta">Apply</span></button>'
+  ).join('');
+  kiln.ui.render('<div class="ext-list">' + rows + '</div>');
 });
 `.trim(),
   },

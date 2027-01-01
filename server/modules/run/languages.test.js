@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { LANGUAGES, availability, detectLanguage, planRun } from './languages.js';
+import { LANGUAGES, availability, detectLanguage, planRun, stageUnnamed } from './languages.js';
 import { parseDiagnostics } from './diagnostics.js';
 
 const dirs = [];
@@ -78,6 +78,49 @@ describe('detectLanguage', () => {
     assert.equal(detectLanguage('util.h'), 'c');
     assert.equal(detectLanguage('util.h', ['main.cpp']), 'cpp');
     assert.equal(detectLanguage('util.h', new Map([['main.c', '']])), 'c');
+  });
+});
+
+describe('stageUnnamed', () => {
+  test('names the copy for its language and keeps a taken name free', () => {
+    const files = new Map([['Untitled-1', 'print(1)'], ['main.py', 'print(2)']]);
+    const s = stageUnnamed('python', 'Untitled-1', files);
+    assert.equal(s.entry, 'main2.py');
+    assert.equal(s.files.get('main2.py'), 'print(1)');
+    assert.equal(s.files.get('main.py'), 'print(2)');
+    assert.equal(s.files.has('Untitled-1'), false);
+    assert.equal(files.has('main2.py'), false, 'the project map is not changed');
+  });
+
+  test('Java takes the public class name, and a project file with that name is left out', () => {
+    const files = new Map([['Untitled-1', 'public class Hello { public static void main(String[] a) { new Other(); } }'], ['Hello.java', 'class Old {}'], ['Other.java', 'class Other {}']]);
+    const s = stageUnnamed('java', 'Untitled-1', files);
+    assert.equal(s.entry, 'Hello.java');
+    assert.deepEqual([...s.files.keys()].sort(), ['Hello.java', 'Other.java']);
+    assert.equal(s.files.get('Hello.java'), files.get('Untitled-1'));
+  });
+
+  test('C keeps a helper .c file, but leaves out a .c file with its own main, and keeps headers and other kinds', () => {
+    const files = new Map([['Untitled-1', '#include "util.h"\nint main(void){return twice(2);}'], ['helper.c', 'int twice(int x){return 2*x;}'], ['other.c', 'int main(void){return 0;}'], ['util.h', ''], ['notes.txt', '']]);
+    const s = stageUnnamed('c', 'Untitled-1', files);
+    assert.equal(s.entry, 'main.c');
+    assert.deepEqual([...s.files.keys()].sort(), ['helper.c', 'main.c', 'notes.txt', 'util.h']);
+  });
+
+  test('a quick program that uses no other file is built alone, so a broken file elsewhere cannot stop it', () => {
+    const kept = (id, text, other) => [...stageUnnamed(id, 'Untitled-1', new Map([['Untitled-1', text], [other, 'broken (']])).files.keys()].includes(other);
+    assert.equal(kept('c', '#include <stdio.h>\nint main(void){puts("hi");}', 'lib.c'), false);
+    assert.equal(kept('cpp', 'int main(){}', 'lib.cpp'), false);
+    assert.equal(kept('go', 'package main\nfunc main() {}', 'lib.go'), false);
+    assert.equal(kept('java', 'class Main { public static void main(String[] a) {} }', 'Lib.java'), false);
+    assert.equal(kept('kotlin', 'fun main() {}', 'Lib.kt'), false);
+    assert.equal(kept('python', 'print(1)', 'lib.py'), true);
+  });
+
+  test('Go leaves out a same-folder file with its own main, and keeps a helper with no main', () => {
+    const files = new Map([['Untitled-1', 'package main\nfunc main() { greet() }'], ['helper.go', 'package main\nfunc greet() {}'], ['old.go', 'package main\nfunc main() {}']]);
+    const s = stageUnnamed('go', 'Untitled-1', files);
+    assert.deepEqual([...s.files.keys()].sort(), ['helper.go', 'main.go']);
   });
 });
 

@@ -26,6 +26,10 @@
 .tb-command { gap: 6px; height: 22px; max-width: 100%; min-width: 0; }
 .tb-command span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tb-command:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+/* Below ~1400px the menus need more than half the bar: give the left side its natural width and let the command box shrink. */
+@media (max-width: 1399px) {
+  .titlebar { grid-template-columns: minmax(max-content, 1fr) minmax(60px, 1fr) minmax(max-content, 1fr); }
+}
 
 /* Activity bar: badges sit at the bottom right of the icon, separator before extension items */
 .rail-badge { top: auto; right: 6px; bottom: 6px; min-width: 16px; height: 16px; padding: 0 4px; background: var(--accent); color: #fff; font: 11px/16px var(--font); border-radius: 8px; }

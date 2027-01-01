@@ -541,3 +541,28 @@ test('migration ai-002 keeps existing keys, grants and usage, and then accepts t
   db.exec("INSERT INTO ai_keys (id, owner_id, provider, label, enc_key, hint, created_at) VALUES ('k2', 'u1', 'google', 'G', 'x', 'AIz…', 1)");
   assert.throws(() => db.exec("INSERT INTO ai_keys (id, owner_id, provider, label, enc_key, hint, created_at) VALUES ('k3', 'u1', 'nvidia', 'N', 'x', 'n', 1)"), /CHECK/);
 });
+
+test('KILN_AI_KEYS=off: no provider key is saved, a key stored earlier is not used, Ollama still works', async () => {
+  const s = await setup({ aiKeys: false, ollamaUrl: 'http://ollama.internal:11434', ollamaModels: 'llama3.2' });
+  try {
+    const mock = fakeFetch(() => ({ body: { message: { content: 'hi' }, done: true, prompt_eval_count: 3, eval_count: 1 } }));
+    s.t.ctx.fetch = mock.f;
+    const refused = await s.api('POST', '/api/ai/keys', { provider: 'anthropic', label: 'Team key', key: ANT }, s.owner.token);
+    assert.equal(refused.status, 400);
+    assert.match(refused.data.error, /keeps no AI keys/);
+    assert.equal(s.db.prepare('SELECT COUNT(*) AS n FROM ai_keys').get().n, 0, 'nothing is stored');
+
+    // A row left from before the setting was turned off must not be usable either.
+    s.db.prepare('INSERT INTO ai_keys (id, owner_id, provider, label, enc_key, hint, created_at) VALUES (?,?,?,?,?,?,?)')
+      .run('key_old', s.owner.user.id, 'anthropic', 'Old key', keyBox(s.t.ctx.config.secretKey).seal(ANT), 'sk-ant…Op2q', Date.now());
+    assert.deepEqual((await s.api('GET', '/api/ai/sources', undefined, s.owner.token)).data, []);
+    assert.equal((await s.chat(s.owner.token, { sourceId: 'key_old', model: 'claude-opus-5-5', messages: [{ role: 'user', content: 'hi' }], maxTokens: 10 })).status, 404);
+    assert.equal(mock.calls.length, 0);
+
+    const local = await s.api('POST', '/api/ai/keys', { provider: 'ollama', label: 'Office GPU' }, s.owner.token);
+    assert.equal(local.status, 200);
+    const r = await s.chat(s.owner.token, { sourceId: local.data.id, model: 'llama3.2', messages: [{ role: 'user', content: 'hi' }], maxTokens: 10 });
+    assert.equal(r.status, 200);
+    assert.equal(mock.calls[0].url, 'http://ollama.internal:11434/api/chat');
+  } finally { await s.close(); }
+});

@@ -7,6 +7,8 @@ import { icon } from '../icons.js';
 import { createTerminal } from './terminal.js';
 import { SHARE_MODES, teammateTerminals, peopleLine } from './sharing.js';
 import { openWatch } from './watch.js';
+import { isUntitled, namesPage } from './unsaved.js';
+import { wantsOutputFocus, isTyping, QUIET_MS } from './output-focus.js';
 import './run.css';
 
 const HEIGHT_KEY = 'kiln.panelH';
@@ -19,7 +21,12 @@ const SEV_ICON = { error: 'circle-alert', warning: 'triangle-alert', info: 'info
 const extOf = (p) => (/\.([^./]+)$/.exec(p)?.[1] ?? '').toLowerCase();
 
 // me() -> { id, role } of the signed-in user in the open project. host is the #panel slot; this module fills it.
-export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocation, onDiagnostics, onPreview, me }) {
+// resolveRun(path) -> { language?, sha? (of the text to run) } to run, or null to stop. The host decides the language of an Untitled file.
+// pageFor(path) -> the page a website file shows in the preview, or null. Run on such a file opens that page.
+// canRun() says if this user may run code. onNoFile() runs when no tab is open; onNotRunnable(path) when the open file
+// cannot run. The host shows a list of files to pick from in both cases.
+// onApi() runs each time the API tab is shown (src/apitester draws into apiHost).
+export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocation, onDiagnostics, onPreview, me, resolveRun, pageFor, canRun, onNoFile, onNotRunnable, onApi }) {
   const panel = host;
   const main = host.parentElement; // #main: the height of the panel is a share of it
   panel.classList.add('run-panel');
@@ -33,9 +40,11 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
         <button class="tab" role="tab" id="run-tab-output" aria-controls="run-view-output" data-tab="output" aria-selected="true" tabindex="0">Output</button>
         <button class="tab" role="tab" id="run-tab-debug" aria-controls="run-view-debug" data-tab="debug" aria-selected="false" tabindex="-1">Debug Console</button>
         <button class="tab" role="tab" id="run-tab-terminal" aria-controls="run-view-terminal" data-tab="terminal" aria-selected="false" tabindex="-1">Terminal</button>
+        <button class="tab" role="tab" id="run-tab-api" aria-controls="run-view-api" data-tab="api" aria-selected="false" tabindex="-1">API</button>
       </div>
       <div class="run-acts">
         <span class="run-status" role="status" aria-live="polite"></span>
+        <button class="icon-btn run-stop" data-act="run-stop" aria-label="Stop the program" title="Stop (Ctrl+C in the output)" hidden>${icon('square', 14)}</button>
         <span class="run-act-output">
           <select class="run-channel" aria-label="Output channel"><option>Kiln Run</option></select>
         </span>
@@ -59,11 +68,12 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
           <span class="badge run-lang" hidden></span>
           <input class="input run-args" type="text" aria-label="Program arguments" placeholder="Arguments" spellcheck="false" autocomplete="off">
           <button class="btn ghost" data-act="preview" title="Open live preview">${icon('monitor', 14)} Preview</button>
-          <button class="btn primary run-go" data-act="run" aria-keyshortcuts="Control+Enter" title="Run (Ctrl+Enter)"></button>
+          <button class="btn primary run-go" data-act="run" aria-keyshortcuts="Control+F5 Control+Enter" title="Run (Ctrl+F5)"></button>
         </div>
         <div class="run-xterm run-out"></div>
       </div>
       <div class="run-view run-dbg" role="tabpanel" id="run-view-debug" aria-labelledby="run-tab-debug" hidden></div>
+      <div class="run-view run-api" role="tabpanel" id="run-view-api" aria-labelledby="run-tab-api" hidden></div>
       <div class="run-view" role="tabpanel" id="run-view-terminal" aria-labelledby="run-tab-terminal" hidden>
         <div class="run-share-bar"><span class="run-people" aria-live="polite"></span></div>
         <div class="run-xterm run-pty"></div>
@@ -104,17 +114,33 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   let teamTerms = new Map(); // termId -> teammate terminal, for the picker
   let listedFor = null; // project the shared-terminal list was last fetched for
   let typed = ''; // stdin line being typed in the Output tab; sent on Enter
+  let inputClosed = false; // Ctrl+D ended the input of this run
   let diags = [];
   const collapsedFiles = new Set(); // problem files the user folded
   let maximized = false;
+  let unsavedRun = false; // the run in progress is of an Untitled file: offer saving when it ends well
+  // Focus moves to the output only for a program that waits for input (see output-focus.js).
+  let lastEndedLine = true, lastOutputAt = 0, typedInEditor = false, promptTimer = 0;
+  document.addEventListener('keydown', (e) => { if (isTyping(e) && e.target.closest?.('.monaco-editor')) typedInEditor = true; }, true);
+  let unsavedJs = false; // ...and it is JavaScript: a page-only name (document, window) hints at a website
+  let pageHint = false; // the output named document or window as missing
+  let busy = false; // a run is being set up: the host may be asking which language or file to use
 
   const setStatus = (text, tone = '') => { statusEl.textContent = text; statusEl.className = `run-status ${tone}`; };
 
   function setRunning(on) {
     running = on;
-    runBtn.innerHTML = `${icon(on ? 'square' : 'play', 14)}<span>${on ? 'Stop' : 'Run'}</span>`;
-    runBtn.title = on ? 'Stop' : 'Run (Ctrl+Enter)';
+    $('.run-stop').hidden = !on;
+    paintRunBtn();
     refresh();
+  }
+
+  // Disabled while the start request is out, so a second press cannot start a run or stop it by accident.
+  function paintRunBtn() {
+    const label = !running ? 'Run' : starting ? 'Starting…' : 'Stop';
+    runBtn.innerHTML = `${icon(running ? 'square' : 'play', 14)}<span>${label}</span>`;
+    runBtn.title = running ? 'Stop' : 'Run (Ctrl+F5)';
+    runBtn.disabled = starting;
   }
 
   const langFor = (p) => langs?.find((l) => (l.extensions ?? []).some((e) => e.replace(/^\./, '').toLowerCase() === extOf(p)));
@@ -124,11 +150,12 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     const path = getActivePath();
     const lang = path && langs ? langFor(path) : null;
     langEl.hidden = !langs;
-    langEl.textContent = !path ? 'No file' : !langs ? '' : lang ? (lang.available === false ? `${lang.name} (not installed)` : lang.name) : 'No runner';
+    const page = pageFor?.(path); // a website file: Run shows its preview
+    langEl.textContent = !path ? 'No file' : !langs ? '' : lang ? (lang.available === false ? `${lang.name} (not installed)` : lang.name) : page ? 'Website' : 'No runner';
     langEl.title = lang?.version ?? '';
-    runBtn.disabled = !running && (!path || (!!langs && !lang));
-    // Say why Run is off, since a disabled button gives no other hint.
-    if (!running) runBtn.title = !path ? 'Open a file to run it' : lang ? 'Run (Ctrl+Enter)' : `No runner for ${extOf(path) ? '.' + extOf(path) : 'this file'} files yet`;
+    const untitled = isUntitled(path); // the host picks its language when it runs
+    // Run stays on: where a file cannot run, it offers the files that can. Only the tooltip says why.
+    if (!running) runBtn.title = canRun && !canRun() ? 'Viewers can’t run code' : page ? 'Show the website preview' : !path || lang || untitled || !langs ? 'Run (Ctrl+F5)' : `No runner for ${extOf(path) ? '.' + extOf(path) : 'this file'} files. Run lists the files Kiln can run`;
     if (getProjectId() !== listedFor) refreshShared(); // the shared list belongs to one project
   }
 
@@ -146,8 +173,13 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     if (d === '\x03') return stop();
     if (!runId || d.startsWith('\x1b')) return;
     for (const ch of d) {
+      if (inputClosed) return;
       if (ch === '\r') { out.write('\r\n'); send({ t: 'run.stdin', runId, data: `${typed}\n` }); typed = ''; }
       else if (ch === '\x7f') { if (typed) { typed = typed.slice(0, -1); out.write('\b \b'); } }
+      else if (ch === '\x04') { // Ctrl+D: send the typed text as it is, else end the input (the program sees end of file)
+        if (typed) { send({ t: 'run.stdin', runId, data: typed }); typed = ''; }
+        else { inputClosed = true; send({ t: 'run.stdin.end', runId }); out.write(`${DIM('[end of input]')}\r\n`); }
+      }
       else if (ch >= ' ') { typed += ch; out.write(ch); }
     }
   }
@@ -155,51 +187,80 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   function onRunMsg(m) {
     if (!runId) { if (starting) heldRun.push(m); return; } // output can overtake the run.start reply
     if (m.runId !== runId) return;
-    if (m.t === 'run.output') out.write(m.stream === 'stderr' ? RED(m.data) : m.stream === 'system' ? DIM(m.data) : m.data);
+    if (m.t === 'run.output') {
+      if (namesPage(m.data)) pageHint = true;
+      out.write(m.stream === 'stderr' ? RED(m.data) : m.stream === 'system' ? DIM(m.data) : m.data);
+      if (m.stream !== 'system') {
+        // shortcut: a prompt is any output that ends without a newline and then goes quiet; that is how input() shows it. Upgrade: ask the server when stdin is read.
+        lastEndedLine = /[\r\n]$/.test(m.data);
+        lastOutputAt = Date.now();
+        clearTimeout(promptTimer);
+        if (!lastEndedLine) promptTimer = setTimeout(() => {
+          if (wantsOutputFocus({ endedLine: lastEndedLine, quietMs: Date.now() - lastOutputAt, running: !!runId, typedInEditor })) out.focus();
+        }, QUIET_MS);
+      }
+    }
+    else if (m.t === 'run.waiting') { if (!typedInEditor) out.focus(); } // the server saw it wait for input; the timer above is for when it cannot
     else if (m.t === 'run.exit') finish(m);
   }
 
   function finish(m) {
     runId = null;
     typed = '';
+    inputClosed = false;
     const secs = ((m.durationMs ?? 0) / 1000).toFixed(1);
     let text, tone;
     if (m.timedOut) { text = `Timed out after ${secs} s`; tone = 'warn'; }
-    else if (userKilled) { text = 'Killed'; tone = 'warn'; }
+    else if (userKilled) { text = 'Stopped'; tone = 'warn'; }
     else if (m.signal) { text = `Killed by ${m.signal}`; tone = 'warn'; }
-    else { text = `Exited ${m.code} in ${secs} s`; tone = m.code === 0 ? 'ok' : 'err'; }
+    else { text = m.code === 0 ? `Done in ${secs} s` : `Exited with code ${m.code} in ${secs} s`; tone = m.code === 0 ? 'ok' : 'err'; }
     userKilled = false;
     setRunning(false);
     setStatus(text, tone);
     out.write(`\r\n${DIM(`[${text}]`)}\r\n`);
+    if (unsavedRun && m.code === 0 && !m.timedOut && !m.signal) out.write(`${DIM('This file has no name yet. Press Ctrl+S to name it.')}\r\n`);
+    if (unsavedJs && pageHint) out.write(`${DIM('document and window exist only in a web page. Save this as index.html and press Run to see it.')}\r\n`);
+    unsavedRun = unsavedJs = pageHint = false;
     diags = m.diagnostics ?? [];
     renderProblems();
     onDiagnostics?.(diags);
   }
 
   async function run() {
-    if (running) return;
-    const projectId = getProjectId();
-    const entry = getActivePath();
+    if (running) return setStatus('Already running. Press Stop to end it.', 'warn');
     toggle(true);
-    if (!projectId || !entry) return setStatus('Open a file to run', 'warn');
-    if (langs && !langFor(entry)) return setStatus('No runner for this file type', 'warn');
+    const projectId = getProjectId();
+    if (!projectId) return setStatus('Open a project to run files', 'warn');
+    if (canRun && !canRun()) return setStatus('Viewers can’t run code. Ask an Editor to run it.', 'warn');
+    if (busy) return setStatus('Already starting…', 'busy');
+    const entry = getActivePath();
+    if (!entry) return onNoFile?.();
+    busy = true;
+    let plan;
+    try { plan = resolveRun ? await resolveRun(entry) : {}; } finally { busy = false; }
+    if (!plan) return;
+    if (langs && !langFor(entry) && !plan.language) return onNotRunnable?.(entry);
+    unsavedRun = isUntitled(entry);
+    unsavedJs = unsavedRun && plan.language === 'javascript';
+    pageHint = false;
     select('output');
-    out.clear();
-    out.focus();
+    out.clear(); // focus stays where it is; the output takes it only when the program waits for input
+    typedInEditor = false; lastEndedLine = true; clearTimeout(promptTimer);
     typed = '';
+    inputClosed = false;
     diags = [];
     renderProblems();
     onDiagnostics?.([]);
     const args = argsEl.value.trim() ? argsEl.value.trim().split(/\s+/) : [];
     out.write(`${DIM(`$ ${[entry, ...args].join(' ')}`)}\r\n`);
-    setRunning(true);
     starting = true;
+    setRunning(true);
     setStatus('Running…', 'busy');
     try {
-      const r = await request({ t: 'run.start', projectId, entry, args });
+      const r = await request({ t: 'run.start', projectId, entry, args, ...(plan.language ? { language: plan.language } : {}), ...(plan.sha ? { sha: plan.sha } : {}) });
       starting = false;
       runId = r.runId;
+      paintRunBtn();
       const held = heldRun;
       heldRun = [];
       for (const m of held) onRunMsg(m);
@@ -437,6 +498,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     actsTerm.hidden = name !== 'terminal';
     syncPicker();
     if (name === 'output') ensureOut();
+    if (name === 'api') onApi?.();
     if (name === 'terminal') refreshShared();
     if (name === 'terminal' && !pty) {
       pty = createTerminal(ptyHost, {
@@ -526,6 +588,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
 
   // ---------- Controls ----------
   runBtn.addEventListener('click', () => (running ? stop() : run()));
+  $('[data-act=run-stop]').addEventListener('click', stop);
   $('[data-act=preview]').addEventListener('click', () => onPreview?.());
   $('[data-act=close]').addEventListener('click', () => toggle(false));
   maxBtn.addEventListener('click', () => setMax(!maximized));
@@ -535,6 +598,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   const offs = [
     on('run.output', onRunMsg),
     on('run.exit', onRunMsg),
+    on('run.waiting', onRunMsg),
     on('term.output', onPtyMsg),
     on('term.exit', onPtyMsg),
     on('term.people', onPtyMsg),
@@ -573,6 +637,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     newTerminal,
     refresh,
     debugHost: dbgHost, // the Debug Console tab; the preview mounts its console here
+    apiHost: $('.run-api'), // the API tab (src/apitester)
     toggleTerminal() { if (!panel.hidden && view === 'terminal') toggle(false); else show('terminal'); },
     dispose() {
       offs.forEach((off) => off());

@@ -8,12 +8,14 @@ import { defaults, loadSettings, saveSettings, validateServerUrl, addServer, rem
 import { appOriginOf, externalUrlAction, hardenSession, hardenWebContents, windowWebPreferences } from './security.js';
 import { findDeepLinkArg, parseDeepLink, registerProtocol, routeFor } from './deeplink.js';
 import { createSecrets } from './secrets.js';
+import { openTarget, pathArgs, relativeFile } from './open-path.js';
 import { restoreBounds, trackWindow } from './window-state.js';
 import { buildMenuTemplate } from './menu.js';
 import { watchApp, watchWindow } from './diagnostics.js';
 import { createUpdater, repoFromPackage } from './updater.js';
 
 const BG = '#181818'; // matches the Kiln title bar / --bg-panel in src/style.css
+const NOT_LOCAL = 'Files on this computer open in "This computer" mode. Choose This computer in the server picker to open them.';
 const here = import.meta.dirname;
 const isDev = !app.isPackaged;
 const smoke = process.env.KILN_DESKTOP_SMOKE; // '1': print KILN_SMOKE_OK <url> after the app page loads; 'picker': same for the picker
@@ -45,6 +47,14 @@ if (!app.requestSingleInstanceLock()) {
   main();
 }
 
+// On Wayland a hidden window is never drawn, so ready-to-show may not come and the window would stay hidden for good.
+// The page having loaded is the second sign. The dark background covers the moment before its first picture.
+function showWhenReady(win) {
+  const show = () => { if (!win.isDestroyed() && !win.isVisible()) win.show(); };
+  win.once('ready-to-show', show);
+  win.webContents.once('did-finish-load', show);
+}
+
 function main() {
   let settingsFile = null;
   let settings = defaults();
@@ -58,6 +68,7 @@ function main() {
   let localServer = null;
   let localStarting = null;
   let pendingRoute = null; // deep-link route waiting for an app window
+  let pendingOpen = []; // { folder, file, line } from the command line, waiting for an app window
   let creating = null; // role of the window whose webContents is being created
   let quitting = false;
   watchApp(app, log);
@@ -81,9 +92,10 @@ function main() {
     else guardOther(contents);
   });
 
-  app.on('second-instance', (_event, argv) => {
+  app.on('second-instance', (_event, argv, workingDirectory) => {
     const link = findDeepLinkArg(argv);
     if (link) handleLink(link);
+    openPaths(argv, workingDirectory);
     focusWindow();
   });
   app.on('open-url', (event, url) => {
@@ -127,8 +139,16 @@ function main() {
   });
   // Google and GitHub sign-in on This computer. Only the app window, and only while it shows the local server.
   const localFor = (e) => (fromApp(e) && localServer && appOrigin === new URL(localServer.url).origin ? localServer : null);
+  // Local mode: the app window asks for a one-time secret to trade for its session (server/modules/auth). Only that window gets one.
+  ipcMain.handle('kiln:local:secret', (e) => localFor(e)?.issueLocalSecret() ?? null);
   const PROVIDER_RE = /^(github|google)$/;
   ipcMain.handle('kiln:signin:status', (e) => localFor(e)?.oauthStatus() ?? null);
+  // Open Folder on This computer: the system folder dialog. Null when this is not the local server; { path: null } when cancelled.
+  ipcMain.handle('kiln:folder:choose', async (e) => {
+    if (!localFor(e)) return null;
+    const picked = await dialog.showOpenDialog(appWin, { properties: ['openDirectory'] });
+    return { path: picked.canceled ? null : picked.filePaths[0] ?? null };
+  });
   ipcMain.handle('kiln:signin:save', async (e, provider, clientId, clientSecret) => {
     const server = localFor(e);
     if (!server) return { ok: false, error: 'Sign-in setup works only for Kiln on this computer.' };
@@ -221,7 +241,7 @@ function main() {
 
   function ensureLocal() {
     const extHost = { engineDir, dataDir: join(app.getPath('userData'), 'extensions'), projectsDir: process.env.KILN_PROJECTS_DIR ?? join(app.getPath('home'), 'Kiln Projects') };
-    localStarting ??= startLocalServer({ dataRoot: join(app.getPath('userData'), 'kiln'), distDir, serverDir, log, port: settings.localPort, extHost }).then(
+    localStarting ??= startLocalServer({ dataRoot: join(app.getPath('userData'), 'kiln'), distDir, serverDir, log, port: settings.localPort, folderLocal: true, extHost }).then(
       (server) => {
         localServer = server;
         if (settings.localPort !== server.port) {
@@ -244,6 +264,7 @@ function main() {
       return;
     }
     const win = new BrowserWindow({
+      autoHideMenuBar: true, // Kiln draws its own menus; Alt shows the system one (Linux and Windows)
       width: 560,
       height: 680,
       minWidth: 420,
@@ -256,7 +277,7 @@ function main() {
     });
     pickerWin = win;
     watchWindow(win, 'picker', log);
-    win.once('ready-to-show', () => win.show());
+    showWhenReady(win);
     win.on('closed', () => {
       if (pickerWin === win) pickerWin = null;
     });
@@ -287,6 +308,7 @@ function main() {
     const { maximized, ...bounds } = restoreBounds(saved, displays());
     creating = { origin };
     const win = new BrowserWindow({
+      autoHideMenuBar: true, // Kiln draws its own menus; Alt shows the system one (Linux and Windows)
       ...bounds,
       minWidth: 960,
       minHeight: 600,
@@ -300,7 +322,7 @@ function main() {
     appWin = win;
     watchWindow(win, 'app', log);
     if (maximized) win.maximize();
-    win.once('ready-to-show', () => win.show());
+    showWhenReady(win);
     win.on('page-title-updated', (event) => event.preventDefault());
     win.on('closed', () => {
       if (appWin !== win) return;
@@ -324,6 +346,7 @@ function main() {
     win.webContents.on('did-finish-load', () => {
       if (appWin !== win) return;
       appLoaded = true;
+      sendOpens();
       if (smoke === '1') {
         console.log('KILN_SMOKE_OK', win.webContents.getURL());
         quit('smoke test done');
@@ -370,6 +393,30 @@ function main() {
     openApp(new URL(server.url).origin, new URL('/', server.url).href);
   }
 
+  // `kiln <folder|file[:line]>`: files on this computer open in This computer mode only. A bad path gets a plain message.
+  function openPaths(argv, cwd) {
+    for (const arg of pathArgs(argv, { isDev })) {
+      const target = openTarget(arg, { cwd });
+      if (!target.ok) showMessage(target.message);
+      else if (hasChoice && settings.mode !== 'local') showMessage(NOT_LOCAL);
+      else pendingOpen.push({ folder: target.folder, file: target.file, line: target.line });
+    }
+    sendOpens();
+  }
+  // Sends the waiting targets to the app window once it has loaded. The window receives them over kiln:open-path.
+  function sendOpens() {
+    if (!pendingOpen.length || !appWin || appWin.isDestroyed() || !appLoaded) return;
+    const targets = pendingOpen;
+    pendingOpen = [];
+    if (settings.mode !== 'local') return showMessage(NOT_LOCAL);
+    for (const t of targets) appWin.webContents.send('kiln:open-path', { folder: t.folder, file: relativeFile(t), line: t.line });
+    focusWindow();
+  }
+  function showMessage(message) {
+    log(message);
+    dialog.showMessageBox({ type: 'info', title: 'Kiln', message, buttons: ['OK'] });
+  }
+
   // A deep link opens the app window at the route, or waits for it if no app window exists yet.
   function handleLink(link) {
     if (link.kind === 'extension') { // only a sign-in started from an open window can come back
@@ -404,8 +451,8 @@ function main() {
         log('could not read settings, starting fresh:', err.message);
       }
     }
-    // Smoke runs go straight to local mode on a fresh profile instead of stopping at the picker.
-    if (smoke === '1' && !hasChoice) {
+    // A first start works on this computer at once, so a file given to Kiln opens. A team server is chosen later in the picker.
+    if (!hasChoice) {
       settings.mode = 'local';
       hasChoice = true;
     }
@@ -448,6 +495,7 @@ function main() {
 
     const link = findDeepLinkArg(process.argv);
     if (link) handleLink(link);
+    openPaths(process.argv, process.cwd());
     await openFromSettings();
     if (!smoke && !process.env.KILN_NO_UPDATE_CHECK) updater.scheduleStartupCheck();
   });

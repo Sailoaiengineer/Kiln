@@ -2,7 +2,7 @@
 // Commands are argv arrays, never a shell. Paths are project-relative. The sandbox runs them with
 // cwd = HOME = the run workdir and TMPDIR = workdir/.tmp, and merges each plan's `env` over its base env.
 import { execFile } from 'node:child_process';
-import { dirname, extname } from 'node:path';
+import { basename, dirname, extname } from 'node:path';
 
 const RUN_MS = 10_000;
 const COMPILE_MS = 30_000;
@@ -74,7 +74,7 @@ export const LANGUAGES = [
     }),
   },
   {
-    id: 'c', name: 'C', extensions: ['.c'], image: 'gcc:14', probe: ['gcc', '--version'],
+    id: 'c', name: 'C', extensions: ['.c'], image: 'gcc:14', probe: ['gcc', '--version'], clash: /\bmain\s*\(/,
     plan: (entry, files, args) => ({
       steps: [
         step('compile', ['gcc', '-std=c17', '-O1', '-Wall', '-fdiagnostics-color=never', ...sourcesFor(entry, files, ['.c']), '-o', 'main', '-lm'], COMPILE_MS, 1024),
@@ -84,7 +84,7 @@ export const LANGUAGES = [
     }),
   },
   {
-    id: 'cpp', name: 'C++', extensions: ['.cpp', '.cc', '.cxx'], image: 'gcc:14', probe: ['g++', '--version'],
+    id: 'cpp', name: 'C++', extensions: ['.cpp', '.cc', '.cxx'], image: 'gcc:14', probe: ['g++', '--version'], clash: /\bmain\s*\(/,
     plan: (entry, files, args) => ({
       steps: [
         step('compile', ['g++', '-std=c++20', '-O1', '-Wall', '-fdiagnostics-color=never', ...sourcesFor(entry, files, ['.cpp', '.cc', '.cxx']), '-o', 'main', '-lm'], COMPILE_MS, 1024),
@@ -94,7 +94,7 @@ export const LANGUAGES = [
     }),
   },
   {
-    id: 'go', name: 'Go', extensions: ['.go'], image: 'golang:1.24', probe: ['go', 'version'],
+    id: 'go', name: 'Go', extensions: ['.go'], image: 'golang:1.24', probe: ['go', 'version'], clash: /^func main\s*\(/m,
     plan: (entry, files, args) => {
       const dir = dirname(entry);
       // With go.mod: build the entry's package. Without: build the .go files beside the entry as one package.
@@ -108,7 +108,7 @@ export const LANGUAGES = [
     },
   },
   {
-    id: 'java', name: 'Java', extensions: ['.java'], image: 'eclipse-temurin:21', probe: ['javac', '-version'],
+    id: 'java', name: 'Java', extensions: ['.java'], image: 'eclipse-temurin:21', probe: ['javac', '-version'], clash: 'name',
     plan: (entry, files, args) => {
       // Class name = path under src/ (or src/main/java/) without .java. Works when the package matches the folder.
       const cls = entry.replace(/\.java$/, '').replace(/^(src\/main\/java|src)\//, '').replace(/\//g, '.');
@@ -150,7 +150,7 @@ export const LANGUAGES = [
     plan: (entry, _files, args) => ({ steps: [step('run', ['dotnet', 'fsi', '--nologo', entry, ...args], RUN_MS, RUN_MB)], env: DOTNET_ENV }),
   },
   {
-    id: 'kotlin', name: 'Kotlin', extensions: ['.kt', '.kts'], image: 'danysk/kotlin:2.3.0-jdk22', probe: ['kotlinc', '-version'],
+    id: 'kotlin', name: 'Kotlin', extensions: ['.kt', '.kts'], image: 'danysk/kotlin:2.3.0-jdk22', probe: ['kotlinc', '-version'], clash: /\bfun\s+main\s*\(/,
     plan: (entry, files, args) => (ext(entry) === '.kts'
       // A script compiles and runs in one step, so it gets the compile limit.
       ? { steps: [step('run', ['kotlinc', '-script', entry, ...args], SLOW_COMPILE_MS)], env: KOTLIN_ENV }
@@ -163,7 +163,7 @@ export const LANGUAGES = [
       }),
   },
   {
-    id: 'swift', name: 'Swift', extensions: ['.swift'], image: 'swift:6.0', probe: ['swiftc', '--version'],
+    id: 'swift', name: 'Swift', extensions: ['.swift'], image: 'swift:6.0', probe: ['swiftc', '--version'], clash: 'all',
     plan: (entry, files, args) => ({
       steps: [
         step('compile', ['swiftc', '-O', ...sourcesFor(entry, files, ['.swift']), '-o', 'main'], SLOW_COMPILE_MS),
@@ -295,6 +295,48 @@ export function detectLanguage(path, files) {
   const e = ext(path);
   if (e === '.h') return pathsOf(files).some((f) => ['.cpp', '.cc', '.cxx', '.hpp'].includes(ext(f))) ? 'cpp' : 'c';
   return LANGUAGES.find((l) => l.extensions.includes(e))?.id ?? null;
+}
+
+// Whether a program in a build-together language refers to the project's other sources: a quoted include in C and C++, a function
+// or type declared in the same folder's package in Go, and a file's name (its class) in Java and Kotlin.
+function usesOthers(id, text, dir, files) {
+  const word = (w) => new RegExp(`\\b${w}\\b`).test(text);
+  if (id === 'c' || id === 'cpp') return /^\s*#\s*include\s*"/m.test(text);
+  const lang = LANGUAGES.find((l) => l.id === id);
+  const others = [...files].filter(([p]) => lang.extensions.includes(ext(p)));
+  if (id === 'go') return others.some(([p, t]) => dirname(p) === dir && /^package main\b/m.test(t) && [...t.matchAll(/^(?:func|type|var|const)\s+(\w+)/gm)].some((m) => m[1] !== 'main' && word(m[1])));
+  return others.some(([p]) => { const name = basename(p, extname(p)); return /^\w+$/.test(name) && word(name); });
+}
+
+// Copy of the project for running an unnamed file as `language`. The entry is written under the name that language reads
+// (main.<ext>, or the public class name for Java), beside the original, which is left out. A name already taken gets a number.
+// Languages with `clash` build every source of the kind together, so one broken file elsewhere in the project would stop a
+// quick program that never needed it. Their other sources are used only when the text refers to them (usesOthers), and never
+// one that brings a second main (`clash`).
+// Returns { entry, files } with new paths and a new Map; the project files are not changed.
+export function stageUnnamed(languageId, entry, files) {
+  const lang = LANGUAGES.find((l) => l.id === languageId);
+  if (!lang) throw new Error(`no run plan for language "${languageId}"`);
+  const text = files.get(entry) ?? '';
+  const dir = dirname(entry);
+  const prefix = dir === '.' ? '' : `${dir}/`;
+  const ext0 = lang.extensions[0];
+  const base = lang.id === 'java' ? (text.match(/public\s+(?:final\s+|abstract\s+)?(?:class|interface|enum|record)\s+(\w+)/)?.[1] ?? 'Main') : 'main';
+  const wanted = `${prefix}${base}${ext0}`;
+  const alone = lang.clash && !usesOthers(lang.id, text, dir, files);
+  const staged = new Map();
+  for (const [p, content] of files) {
+    if (p === entry || !lang.extensions.includes(ext(p))) {
+      if (p !== entry) staged.set(p, content);
+      continue;
+    }
+    const clashes = alone || lang.clash === 'all' || (lang.clash === 'name' ? p === wanted : lang.clash?.test(content));
+    if (!clashes) staged.set(p, content);
+  }
+  let name = wanted;
+  for (let n = 2; staged.has(name); n++) name = `${prefix}${base}${n}${ext0}`;
+  staged.set(name, text);
+  return { entry: name, files: staged };
 }
 
 // Steps, env and docker image for running `entry`. Throws on a bad language, entry or args (trust boundary).

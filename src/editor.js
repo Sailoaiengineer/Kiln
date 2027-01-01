@@ -8,6 +8,7 @@ import { filesMap } from './sync/files.js';
 import { bindEditor } from './sync/monaco-binding.js';
 import { toMonacoMarkers } from './run/diagnostics.js';
 import { languageForPath, registerLanguages } from './languages/registry.js';
+import { isUntitled } from './run/unsaved.js';
 import { registerFormatters } from './run/format.js';
 import { BASE_CPS, typeStep, minimalEdit, liveRegion } from './ai/typing.js';
 
@@ -28,7 +29,8 @@ tsd?.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: tru
 tsd?.setCompilerOptions({ jsx: 2 });
 
 let projectId = null; // set by attachProject; Format Document posts to this project
-registerFormatters(monaco, () => projectId);
+let formatFailed = null; // set by onFormatError; a failed Format Document says why in one sentence
+registerFormatters(monaco, () => projectId, (model) => [...models].find(([, m]) => m === model)?.[0] ?? '', (msg) => formatFailed?.(msg));
 
 // VS Code Dark Modern colours on the vs-dark base; token colours follow Dark+.
 const EDITOR_FONT = "Menlo, Monaco, Consolas, 'Droid Sans Mono', 'Courier New', monospace";
@@ -79,8 +81,13 @@ export const langOf = (p) => languageForPath(p).id;
 
 // One Monaco model per path while a project is open; contents come from the project's Y.Doc through y-monaco.
 const models = new Map();
+let untitledModels = 0;
 export const modelFor = (path) => {
-  if (!models.has(path)) models.set(path, monaco.editor.createModel('', langOf(path), monaco.Uri.parse('file:///' + path)));
+  if (!models.has(path)) {
+    // An Untitled file's model keeps its URI when it is saved under a new name, so it gets a URI of its own.
+    const uri = isUntitled(path) ? `file:///__untitled/${++untitledModels}` : 'file:///' + path;
+    models.set(path, monaco.editor.createModel('', langOf(path), monaco.Uri.parse(uri)));
+  }
   return models.get(path);
 };
 
@@ -99,9 +106,44 @@ export function mountEditor(el) {
     smoothScrolling: true, cursorBlinking: 'smooth', overviewRulerBorder: false,
     scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
     guides: { indentation: true }, stickyScroll: { enabled: false },
+    glyphMargin: true, // the debugger's breakpoints, as in VS Code
   });
+  bpDecos = editor.createDecorationsCollection();
+  atDecos = editor.createDecorationsCollection();
+  // A click left of the line numbers sets or removes a breakpoint.
+  editor.onMouseDown((e) => {
+    if (e.target.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && current && dbg && e.target.position) dbg.toggle(current, e.target.position.lineNumber);
+  });
+  // Breakpoints move with the lines they are on when text is added or removed above them.
+  editor.onDidChangeModelContent(() => {
+    if (!dbg || !current || !bpDecos.length) return;
+    dbg.moved(current, bpDecos.getRanges().map((r) => r.startLineNumber));
+  });
+  paintDebug();
   return editor;
 }
+
+// ---------- Debugger: breakpoints in the gutter, and the line where the program is paused (src/debug) ----------
+// hooks: { lines(path) -> number[], toggle(path, line), moved(path, lines), paused() -> { path, line } | null }
+let dbg = null, bpDecos = null, atDecos = null;
+export function setDebugHooks(hooks) { dbg = hooks; paintDebug(); }
+export function paintDebug() {
+  if (!editor || !bpDecos) return;
+  const model = editor.getModel();
+  if (!dbg || !current || !model) { bpDecos.clear(); atDecos.clear(); return; }
+  const n = model.getLineCount();
+  bpDecos.set(dbg.lines(current).filter((l) => l <= n).map((l) => ({
+    range: new monaco.Range(l, 1, l, 1),
+    options: { glyphMarginClassName: 'kiln-bp', glyphMarginHoverMessage: { value: 'Breakpoint' }, stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges },
+  })));
+  const at = dbg.paused();
+  atDecos.set(at && at.path === current && at.line <= n ? [{
+    range: new monaco.Range(at.line, 1, at.line, 1),
+    options: { isWholeLine: true, className: 'kiln-dbg-line', glyphMarginClassName: 'kiln-dbg-at', stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges },
+  }] : []);
+}
+// The line of the caret in the open file (F9), or null.
+export const cursorLine = () => (current && editor?.getPosition()?.lineNumber) || null;
 
 // Switch to another project's Y.Doc: drop every binding and model of the old one.
 export function attachProject(d, aw, pid) {
@@ -289,9 +331,26 @@ export function openInEditor(path) {
   binding = bindEditor(editor, model, ytext, awareness);
   if (viewStates[path]) editor.restoreViewState(viewStates[path]);
   current = path;
+  paintDebug();
   awareness?.setLocalStateField('file', path);
   editor.focus();
   return true;
+}
+
+// Untitled files: colour the text in the language the tab runs as (see src/run/unsaved.js).
+export function setModelLanguage(path, id) {
+  const m = models.get(path);
+  if (m) monaco.editor.setModelLanguage(m, id);
+}
+
+// Save As on an Untitled file: the same model (undo history, cursor, colours) now belongs to the new name.
+export function moveModel(from, to) {
+  const m = models.get(from);
+  if (!m) return;
+  models.delete(from); models.set(to, m);
+  if (viewStates[from]) { viewStates[to] = viewStates[from]; delete viewStates[from]; }
+  if (current === from) { current = to; awareness?.setLocalStateField('file', to); }
+  monaco.editor.setModelLanguage(m, langOf(to));
 }
 
 export function closeModel(path) {
@@ -329,4 +388,10 @@ export function diffEditor(el, a, b, lang) {
 // Status bar: fires with the caret position of the current editor (call again after each mountEditor).
 export function onCursorChange(fn) {
   return editor?.onDidChangeCursorPosition((e) => fn(e.position));
+}
+export function onContentChange(fn) {
+  return editor?.onDidChangeModelContent(() => fn());
+}
+export function onFormatError(fn) {
+  formatFailed = fn;
 }

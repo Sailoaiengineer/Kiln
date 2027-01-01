@@ -3,10 +3,11 @@ import { listCommands, matchesKeys, runCommand } from './commands.js';
 
 export const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '');
 
-// Typing in a field must keep working: a plain key only fires outside fields. Ctrl/Alt chords and F1/F5 always fire.
+// Typing in a field must keep working: a plain key only fires outside fields. Ctrl/Alt chords, F1 and the debug keys
+// (F5, F6, F9, F10, F11, also with Shift) always fire, since they type nothing; the editor itself is a field.
 export function bindingAllowed(keys, editing) {
   if (!editing) return true;
-  return keys.includes('Ctrl') || keys.includes('Alt') || /^F(1|5)$/.test(keys);
+  return keys.includes('Ctrl') || keys.includes('Alt') || /^(Shift\+)?F(1|5|6|9|10|11)$/.test(keys);
 }
 
 // The first enabled command bound to this event, or null.

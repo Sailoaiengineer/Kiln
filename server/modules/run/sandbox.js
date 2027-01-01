@@ -12,6 +12,8 @@ import { statSync } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
+import { KEEP, snapshot } from './output.js';
+import { watchInput } from './input-wait.js';
 
 const execFileP = promisify(execFile);
 const MB = 1024 * 1024;
@@ -118,7 +120,7 @@ function checkPath(p) {
   if (p.split('/').some((s) => s === '' || s === '.' || s === '..')) throw new Error(`file path has an empty, '.' or '..' segment: ${p}`);
 }
 
-function checkFiles(files) {
+function checkFiles(files, { totalBytes = MAX_TOTAL_BYTES } = {}) {
   const entries = [...(files instanceof Map ? files : Object.entries(files ?? {}))];
   if (entries.length > MAX_FILES) throw new Error(`too many files: ${entries.length} (max ${MAX_FILES})`);
   const paths = new Set(entries.map(([p]) => p));
@@ -133,7 +135,7 @@ function checkFiles(files) {
       if (paths.has(dir)) throw new Error(`${dir} is both a file and a directory`);
     }
   }
-  if (total > MAX_TOTAL_BYTES) throw new Error(`files total ${total} bytes (max 5 MB)`);
+  if (total > totalBytes) throw new Error(`files total ${total} bytes (max ${Math.floor(totalBytes / MB)} MB)`);
   return entries;
 }
 
@@ -189,7 +191,7 @@ function killGroup(pid) {
 const ownerFor = (driver) => (driver === 'docker' ? DOCKER_UID : SANDBOX_UID);
 
 // Creates the workdir and writes the project files into it, owned by the uid that runs the code.
-async function writeWorkspace(workdir, entries, owner) {
+async function writeWorkspace(workdir, entries, owner, extra = []) {
   const own = (p) => (ROOT ? chown(p, owner, owner) : undefined);
   const mkdirOwned = async (dir) => {
     await mkdir(dir).catch((e) => { if (e.code !== 'EEXIST') throw e; });
@@ -198,7 +200,7 @@ async function writeWorkspace(workdir, entries, owner) {
   await mkdir(workdir, { mode: 0o700 });
   await own(workdir);
   await mkdirOwned(path.join(workdir, '.tmp'));
-  for (const [rel, content] of entries) {
+  for (const [rel, content] of [...entries, ...extra.map((f) => [f.path, f.bytes])]) {
     const segs = rel.split('/');
     let dir = workdir;
     for (const seg of segs.slice(0, -1)) {
@@ -228,8 +230,12 @@ async function stageFile(stage, rel, content, owner) {
   await own(file);
 }
 
-function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx) {
-  const entries = checkFiles(files);
+function startRun({ files, steps, limits, image, env, onOutput = () => {}, extraFiles = [], onRunStep = null, onInputWait = null }, ctx) {
+  const entries = checkFiles(files, limits);
+  // Binary files a run reads from a linked folder: same path rules, and their own total.
+  let extraBytes = 0;
+  for (const f of extraFiles) { checkPath(f.path); extraBytes += f.bytes.length; }
+  if (extraBytes > KEEP.total) throw new Error(`binary files total ${extraBytes} bytes (max ${KEEP.total / MB} MB)`);
   checkSteps(steps);
   const lim = limitsOf(limits);
   const userEnv = checkEnv(env);
@@ -246,7 +252,7 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx
   async function prepare() {
     // Parent must stay traversable (0755) for the unprivileged sandbox uid; only the run dir itself is private.
     await mkdir(path.dirname(workdir), { recursive: true, mode: 0o755 });
-    await writeWorkspace(workdir, entries, owner);
+    await writeWorkspace(workdir, entries, owner, extraFiles);
   }
 
   function runStep(i) {
@@ -285,6 +291,7 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx
       child.stdin.on('error', () => {}); // EPIPE when the program exits without reading its stdin
       for (const chunk of st.pending.splice(0)) child.stdin.write(chunk);
       if (st.stdinEnded) child.stdin.end();
+      if (onInputWait && !isDocker && step.label === 'run' && child.pid) st.input = watchInput(child.pid, onInputWait);
 
       let exitInfo = null;
       let timedOut = false;
@@ -339,6 +346,7 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx
       child.on('exit', (code, signal) => {
         exitInfo = { code, signal };
         clearTimeout(timer);
+        st.input?.stop();
         killGroup(child.pid); // background jobs left behind must not outlive the step
         grace = setTimeout(finish, STDIO_GRACE_MS);
       });
@@ -354,8 +362,15 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx
     let failedStep = null;
     for (let i = 0; i < steps.length; i++) {
       if (st.killed || st.truncated) break;
+      // The run step's files: what it changed against the work folder just before it. Compile results are not in that set.
+      const before = onRunStep && steps[i].label === 'run' ? await snapshot(workdir) : null;
       const r = await runStep(i);
       ({ code, signal } = r);
+      if (before) {
+        // Kept whatever the outcome: a stopped, timed out or failed program keeps the files it wrote.
+        const lines = await onRunStep(workdir, before).catch((e) => [`Not kept: could not check the work folder: ${e.message}.`]);
+        for (const line of lines) notice(line);
+      }
       timedOut ||= r.timedOut;
       if (r.code !== 0) {
         failedStep = i;
@@ -367,6 +382,7 @@ function startRun({ files, steps, limits, image, env, onOutput = () => {} }, ctx
 
   const write = (data) => {
     if (st.finished || st.stdinEnded) return;
+    st.input?.fed();
     if (st.child) st.child.stdin.write(data);
     else st.pending.push(data); // between steps or before the first spawn: delivered to the next step
   };

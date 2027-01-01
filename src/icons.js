@@ -17,7 +17,7 @@ const MAP = {
   'panel-right': 'layout-sidebar-right', 'columns-2': 'split-horizontal', 'maximize-2': 'screen-full',
   'user-plus': 'person-add', user: 'account', users: 'organization', 'key-round': 'key', shield: 'shield',
   'log-out': 'log-out', bell: 'bell', 'bell-off': 'bell-slash', x: 'close', 'chevron-right': 'chevron-right',
-  'chevron-down': 'chevron-down', 'chevron-up': 'chevron-up', 'arrow-right': 'arrow-right',
+  'chevron-down': 'chevron-down', 'chevron-left': 'chevron-left', 'chevron-up': 'chevron-up', 'arrow-right': 'arrow-right',
   'arrow-down-to-line': 'cloud-download', folder: 'folder', 'folder-open': 'folder-opened', 'folder-plus': 'new-folder',
   'file-plus': 'new-file', file: 'file', 'file-code': 'file-code', 'file-text': 'file-text', braces: 'json',
   database: 'database', 'copy-minus': 'collapse-all', copy: 'copy', 'copy-plus': 'copy', 'bookmark-plus': 'bookmark',
@@ -37,7 +37,7 @@ const MAP = {
 const L = { Cylinder, Cone, Torus, TreePine, Rotate3d, Scaling, Keyboard, UserMinus };
 // Codicon names used directly (identity).
 MAP.house = 'home'; MAP.lamp = 'lightbulb';
-for (const n of ['add', 'sparkle', 'loading', 'pass', 'pass-filled', 'error', 'circle-slash', 'circle-outline', 'warning', 'info', 'history', 'ellipsis', 'close', 'refresh', 'clear-all', 'collapse-all', 'case-sensitive', 'whole-word', 'regex', 'replace-all', 'source-control', 'git-commit', 'discard', 'go-to-file', 'open-preview', 'layout-sidebar-left', 'layout-sidebar-right', 'layout-panel', 'split-horizontal', 'chevron-up', 'record', 'debug-start', 'symbol-number', 'mail', 'home', 'account', 'organization', 'sync', 'bell', 'search', 'package', 'play', 'more']) if (!Object.hasOwn(MAP, n)) MAP[n] = n;
+for (const n of ['add', 'sparkle', 'loading', 'pass', 'pass-filled', 'error', 'circle-slash', 'circle-outline', 'warning', 'info', 'history', 'ellipsis', 'close', 'refresh', 'clear-all', 'collapse-all', 'case-sensitive', 'whole-word', 'regex', 'replace-all', 'source-control', 'git-commit', 'discard', 'go-to-file', 'open-preview', 'layout-sidebar-left', 'layout-sidebar-right', 'layout-panel', 'split-horizontal', 'chevron-up', 'record', 'debug-start', 'debug-alt', 'debug-continue', 'debug-step-over', 'debug-step-into', 'debug-step-out', 'debug-stop', 'debug-pause', 'debug-restart', 'debug', 'run-all', 'notebook', 'arrow-up', 'arrow-down', 'check-all', 'trash', 'symbol-number', 'mail', 'home', 'account', 'organization', 'sync', 'bell', 'search', 'package', 'play', 'more']) if (!Object.hasOwn(MAP, n)) MAP[n] = n;
 const LUCIDE = {
   cylinder: 'Cylinder', cone: 'Cone', torus: 'Torus', 'tree-pine': 'TreePine', 'rotate-3d': 'Rotate3d',
   scaling: 'Scaling', keyboard: 'Keyboard', 'user-minus': 'UserMinus',

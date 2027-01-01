@@ -26,7 +26,7 @@ cd desktop && npm test                       # node:test
 cd desktop && xvfb-run -a npm test           # on Linux without a display, the e2e test needs xvfb
 ```
 
-The e2e test (`desktop/test/e2e.test.js`) starts the real app with Playwright, signs up in local mode, creates a project and checks the security policy. It skips with a message when Linux has no `DISPLAY`. It also needs `dist/` built. It requires the `playwright` package and an installed Chromium, which are not listed in `desktop/package.json`, so they must be installed globally (or added as a dev dependency).
+The e2e test (`desktop/test/e2e.test.js`) starts the real app with Playwright, checks that This computer opens as the local account with no sign-in, creates a project and checks the security policy. It skips with a message when Linux has no `DISPLAY`. It also needs `dist/` built. It requires the `playwright` package and an installed Chromium, which are not listed in `desktop/package.json`, so they must be installed globally (or added as a dev dependency).
 
 ## Build installers
 
@@ -78,7 +78,7 @@ No secrets are in the repository. electron-builder reads signing credentials fro
 
 ## Local and team modes
 
-On first start the app shows a server picker: **This computer** (local) or a server address. The choice is saved in `settings.json` and can be changed from **File > Switch server** (Ctrl+Alt+S, Cmd+Alt+S on macOS).
+The first start works on **This computer** at once. To use a team server, open the server picker from the menu or from Chat. The choice is saved in `settings.json` and can be changed there again.
 
 - **Local.** `main.js` calls `startLocalServer()` in `server-host.js`. It creates the data folder if needed, keeps a generated 32-byte key in `secret.key` (mode 0600), listens on 127.0.0.1 on a free port, and loads that URL. The server's sandbox is `docker` when `docker info` answers, otherwise `process`. The `process` sandbox runs code on this computer with no filesystem or network isolation, the same as `npm run server` in development.
 - **Team server.** The address must be `https://`. `http://` is allowed only for `localhost`, `127.0.0.1` and `[::1]`. Addresses with a path, query, fragment or username/password are refused. The app keeps up to 20 saved servers.
@@ -107,7 +107,8 @@ To test with a clean profile, start the app with `--user-data-dir=<folder>`. The
 The web app runs in a sandboxed renderer and talks to the desktop shell only through `window.kilnDesktop`.
 
 - `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, `nodeIntegrationInWorker: false`, `webviewTag: false`, `webSecurity: true`. The page has no `require` or `process`.
-- The preload (`preload.cjs`) exposes `isDesktop`, `platform`, `version()`, `openServerPicker()` and `onDeepLink(fn)`. It does not expose `ipcRenderer` or a generic channel. IPC handlers accept calls only from the expected window and frame.
+- The preload (`preload.cjs`) exposes `isDesktop`, `platform`, `version()`, `openServerPicker()`, `onDeepLink(fn)`, and `localSecret()` (local mode only, see below). It does not expose `ipcRenderer` or a generic channel. IPC handlers accept calls only from the expected window and frame.
+- Local sign-in (This computer): the app opens as the one local account with no sign-in screen. The main process gives the app window a new random secret for each request (`kiln:local:secret`). The server keeps only its SHA-256 hash, in memory, and `POST /api/auth/local` trades the secret for a session once, compared in constant time. A wrong or used secret is refused. The secret is never written to disk, logged, or put in the address bar. The route is off on a team server, and it refuses with 409 when the local database has two or more accounts, which then keep the normal sign-in screen.
 - Navigation stays on the app's origin. Other `http(s)` and `mailto:` links open in the system browser. Everything else is denied.
 - Pop-ups (`window.open`) never create an Electron window. Every `http(s)` pop-up opens in the system browser, including a same-origin one such as a preview in a new tab.
 - Sign-in with GitHub or Google runs in the app window, because the server's state cookie is stored in that window's session. The app window may load the provider's pages only after it has been sent to the provider's authorize URL whose `redirect_uri` is the app's own callback. Only that provider's host is allowed (`github.com` or `accounts.google.com`), only over https without credentials, and only for 10 minutes or until the flow returns to the app. Any other provider page still opens in the system browser. The provider's pages run with the same preload as the app, but the preload's IPC handlers accept calls only from the app origin, so they do nothing for the provider page.
@@ -131,6 +132,6 @@ The scheme is declared at build time (`build.protocols`: the `MimeType` entry of
 | Linux unpacked build (`--dir`) | builds, `KILN_SMOKE_OK` under xvfb |
 | Linux AppImage | builds, `KILN_SMOKE_OK` under xvfb (run with `APPIMAGE_EXTRACT_AND_RUN=1`) |
 | Linux deb | builds, the installed payload `/opt/Kiln/kiln` gives `KILN_SMOKE_OK` |
-| e2e (`test/e2e.test.js`) | signs up, creates a project, checks the page bridge and window.open |
+| e2e (`test/e2e.test.js`) | opens as the local account, creates a project, checks the page bridge and window.open |
 | macOS arm64 `.app` | builds on Linux without signing; layout checked. DMG, zip, signing and notarization need macOS |
 | Windows NSIS | the build reaches the installer step on Linux and stops there (no wine). Needs Windows or wine |

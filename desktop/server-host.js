@@ -1,5 +1,5 @@
 // Runs the Kiln server inside the desktop app (local mode). Plain Node, no electron import, so node:test runs it.
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import net from 'node:net';
@@ -114,7 +114,8 @@ function listen(server, port) {
 // Starts the Kiln server on 127.0.0.1. Resolves { url, port, sandbox, close }.
 // port: the port to try first (the one used last time); when it is busy, a random free port is used instead.
 // serverDir: folder holding the server's app.js (packaged builds pass process.resourcesPath/server).
-export async function startLocalServer({ dataRoot, distDir, log, sandbox, serverDir, extHost, port: preferred } = {}) {
+// folderLocal: lets the app open real folders on this computer (off unless the app is in local mode).
+export async function startLocalServer({ dataRoot, distDir, log, sandbox, serverDir, extHost, port: preferred, folderLocal = false } = {}) {
   if (!dataRoot || !distDir) throw new Error('startLocalServer needs dataRoot and distDir.');
   if (sandbox !== undefined && sandbox !== 'docker' && sandbox !== 'process') {
     throw new Error(`sandbox must be 'docker' or 'process', got '${sandbox}'.`);
@@ -146,8 +147,11 @@ export async function startLocalServer({ dataRoot, distDir, log, sandbox, server
       log,
       ...oauthKeys, // overrides GITHUB_/GOOGLE_CLIENT_* env only for a provider saved in the app
       oauthHandoff: true, // sign-in finishes in the system browser and is claimed by the app (server/modules/auth/oauth.js)
+      localSignIn: true, // the app window trades issueLocalSecret() for its session (server/modules/auth/index.js)
       githubRepoOAuth: false,
       extHost, // { engineDir, dataDir, projectsDir }: runs VS Code extensions (server/modules/exthost)
+      aiKeys: process.env.KILN_AI_KEYS !== 'off', // KILN_AI_KEYS=off: keep no AI keys; config.js rejects other values
+      folderLocal: folderLocal === true, // real folders (server/modules/folder); only this local server ever gets it
     });
     try {
       await listen(app.server, port);
@@ -171,6 +175,12 @@ export async function startLocalServer({ dataRoot, distDir, log, sandbox, server
       setOAuth: async (provider, clientId, clientSecret) => {
         const keys = await saveOAuthKeys(root, provider, clientId, clientSecret);
         config[provider] = keys[provider];
+      },
+      // A new random one-time secret for the app window. Only its hash goes to the server, and it is never written to disk or logged.
+      issueLocalSecret: () => {
+        const secret = randomBytes(32).toString('base64url');
+        app.ctx.services.auth.setLocalClaim(createHash('sha256').update(secret).digest('hex'));
+        return secret;
       },
     };
   }

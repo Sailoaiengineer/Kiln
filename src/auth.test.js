@@ -1,6 +1,6 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { verifyEmail, resendVerification, forgotPassword, resetPassword } from './auth.js';
+import { verifyEmail, resendVerification, forgotPassword, resetPassword, claimLocalSession, ensureLocalSession, isLocalOnly } from './auth.js';
 import { ApiError } from './api.js';
 
 const realFetch = globalThis.fetch;
@@ -81,4 +81,49 @@ test('resetPassword keeps the server error for a bad link and for a weak passwor
   await assert.rejects(resetPassword(TOKEN, 'new-long-password'), (e) => e.status === 400 && e.message === 'This link is invalid or has expired');
   stub(400, { error: 'Password must be at least 10 characters' });
   await assert.rejects(resetPassword(TOKEN, 'short'), (e) => e.status === 400 && /at least 10/.test(e.message));
+});
+
+test('claimLocalSession trades the desktop secret for a session, and sends nothing without the desktop bridge', async () => {
+  const realWindow = globalThis.window;
+  try {
+    const secret = 'S'.repeat(43);
+    globalThis.window = { kilnDesktop: { localSecret: async () => secret } };
+    const calls = stub(200, { token: TOKEN, user: { id: 'u1', local: true } });
+    assert.equal((await claimLocalSession()).id, 'u1');
+    assert.equal(calls[0].url, '/api/auth/local');
+    assert.deepEqual(calls[0].body, { secret });
+    assert.equal(isLocalOnly(), true);
+
+    stub(401, { error: 'Sign-in secret is wrong or was already used' });
+    assert.equal(await claimLocalSession(), null, 'a refused secret gives no user and no error');
+
+    globalThis.window = {};
+    const none = stub(200, {});
+    assert.equal(await claimLocalSession(), null);
+    assert.equal(none.length, 0, 'a team server page in a browser sends no secret');
+  } finally {
+    globalThis.window = realWindow;
+  }
+});
+
+test('ensureLocalSession keeps a live session, and trades the secret again when the server refuses the stored token', async () => {
+  const realWindow = globalThis.window;
+  try {
+    globalThis.window = { kilnDesktop: { localSecret: async () => 'S'.repeat(43) } };
+    const calls = stub(200, { user: { local: true } }, 'live-token');
+    assert.equal(await ensureLocalSession(), null);
+    assert.deepEqual(calls.map((c) => c.url), ['/api/auth/me']);
+    assert.equal(isLocalOnly(), true);
+
+    const seen = [];
+    globalThis.fetch = async (url) => {
+      seen.push(url);
+      if (url === '/api/auth/me') return new Response('{"error":"Sign in required"}', { status: 401, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify({ token: TOKEN, user: { id: 'u2', local: true } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    assert.equal((await ensureLocalSession()).id, 'u2');
+    assert.deepEqual(seen, ['/api/auth/me', '/api/auth/local']);
+  } finally {
+    globalThis.window = realWindow;
+  }
 });

@@ -73,6 +73,7 @@ Put these in `.env` next to `docker-compose.yml`. `chmod 600 .env`, and never co
 | `KILN_MAX_MEMBERS` | no | Members per project (default 50). |
 | `KILN_OLLAMA_URL` | no | Base URL of a local Ollama server, e.g. `http://192.168.1.20:11434`. Unset turns Ollama off. Only the server reads it, so no member or request can make Kiln fetch another address. Inside Docker, `localhost` is the container itself: use the host's LAN address. |
 | `KILN_OLLAMA_MODELS` | no | Comma list of Ollama model names to offer, e.g. `llama3.2,qwen2.5`. Empty asks `<KILN_OLLAMA_URL>/api/tags`, at most once a minute. Ollama usage costs nothing, so the monthly USD cap never stops it; the 20 requests a minute per user limit still applies. |
+| `KILN_AI_KEYS` | no | `on` (default) or `off`. With `off` the server refuses to save a provider API key and does not use any saved one. Ollama is not affected. Any other value stops the server at boot. |
 | `KILN_RATE_IP_PER_MIN`, `KILN_RATE_USER_PER_MIN`, `KILN_RATE_WRITES_PER_MIN` | no | Request limits (600, 600 and 240 per minute by default). |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | no | Turn on OAuth sign-in. Step by step: [SIGN-IN-SETUP.md](SIGN-IN-SETUP.md). |
 | `KILN_MAIL_TRANSPORT` | no | `resend` (the default in production) or `console`. `console` (the default elsewhere) writes each mail, links included, to the log and sends nothing. Production with `console` logs a warning at startup. |
@@ -189,6 +190,8 @@ Kiln ships no down-migrations. To roll back, restore the backup taken before the
 
 The entry file is the file the user runs (Run button). Each language's image is in `server/modules/run/languages.js`.
 
+An unnamed file (`Untitled-N`) runs as the language picked for it, or the one guessed from its text. Kiln runs a copy named `main` with that language's extension (Java: the public class name), so the project file is not renamed. The terminal's `run` cannot tell an unnamed file's language, so it asks for a name.
+
 | Language | Image | Entry file |
 |---|---|---|
 | Python | `python:3.12-slim` | `.py`, run with `python3 -u` |
@@ -240,7 +243,10 @@ Per run (defaults in `server/modules/run/index.js` and `languages.js`):
 - Output: 1 MB per run (the run is stopped after that).
 - Files written: 50 MB per file. Processes: 64. Open files: 1024.
 - Network: none. Root filesystem: read-only. `/tmp` is a 64 MB non-executable tmpfs. Linux capabilities: none.
-- Workspace: up to 500 files and 5 MB of source per run.
+- Workspace: up to 2000 files and 5 MB of source per run.
+- Files the program writes are kept in the project afterwards (up to 100 files, 100 MB in all). Binary files and text over 1 MB are
+  kept only when the project is a folder opened on This computer.
+- The desktop app on This computer has no 10 s limit (Stop ends a program), and takes up to 100 MB of source per run.
 
 Per user and project:
 

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   defaults, normalize, diff, finalTransform, mayDelete, presets, heldKeys, throttleWait,
-  copyName, selectionCentre, groundOffset, normalizeSnap, snapOn, effectiveSnap, SNAP_DEFAULTS, viewOffset, frameDistance,
+  copyName, freeName, selectionCentre, groundOffset, normalizeSnap, snapOn, effectiveSnap, SNAP_DEFAULTS, viewOffset, frameDistance,
 } from './modeler-model.js';
 
 test('defaults: plane lies flat, glb is named Model, material starts at Standard', () => {
@@ -84,6 +84,13 @@ test('throttleWait: waits out the rest of the 50 ms window, never negative', () 
   assert.equal(throttleWait(100, 120, 50), 30);
   assert.equal(throttleWait(100, 100, 50), 50);
   assert.equal(throttleWait(100, 90, 50), 60);
+});
+
+test('freeName: the base name first, then the first number not taken', () => {
+  assert.equal(freeName('Sphere', new Set()), 'Sphere');
+  assert.equal(freeName('Sphere', new Set(['Sphere'])), 'Sphere 2');
+  assert.equal(freeName('Sphere', new Set(['Sphere', 'Sphere 2', 'Cube']) ), 'Sphere 3');
+  assert.equal(freeName('Sphere', new Set(['Sphere 2'])), 'Sphere');
 });
 
 test('copyName: first free number after the base, replacing an existing number', () => {

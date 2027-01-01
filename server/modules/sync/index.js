@@ -364,6 +364,8 @@ export default {
     ctx.services.sync = {
       getDoc,
       loadedDocs: () => [...rooms.keys()],
+      // Stores a loaded doc now instead of after the save delay. False when the write failed.
+      saveNow: (name) => { const room = rooms.get(name); return !room || persist(room); },
       async previewFiles(projectId) {
         const files = projectFiles(await getDoc(`project:${projectId}`));
         return { keys: () => files.keys(), get: path => {

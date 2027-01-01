@@ -11,8 +11,16 @@ import { api, get, post, patch, put, del, getToken, setToken } from './api.js';
 import * as rt from './realtime.js';
 import * as auth from './auth.js';
 import { openDoc, setLocalUser } from './sync/provider.js';
-import { filesMap, listTree, createFile, renameFile, deleteFile, observeFiles, checkPath } from './sync/files.js';
+import { filesMap, listTree, createFile, renameFile, deleteFile, observeFiles } from './sync/files.js';
 import { mountRunPanel } from './run/run-panel.js';
+import { createExtensionHost } from './extensions/host.js';
+import { mountExtensionsView } from './extensions/panel.js';
+import './extensions/extensions.css';
+import { guessLanguage } from './run/guess-language.js';
+import { createChatStore } from './chat/store.js';
+import { mountChatView, attachChat, paintChatBadge } from './chat/chat-view.js';
+import { chatMode } from './chat/notify.js';
+import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, nameToSave, websitePage, runnableLanguage, notRunnableText, pickOrder } from './run/unsaved.js';
 import { mountPreview } from './run/preview.js';
 import './shell/shell.css';
 import './shell/dialogs.css';
@@ -29,12 +37,22 @@ import { renderScmPage } from './scm/scm-page.js';
 import { searchFiles, previewOf, replaceInText, changeSpan } from './search-model.js';
 import './search-view.css';
 import { openImportDialog } from './scm/import-dialog.js';
+import { canonText, folderSaveToast, folderStatusToasts, sha256Hex } from './folder/folder-messages.js';
+import { hideFile, showFile } from './folder/file-viewer.js';
+import { isSvg, showSvg, hideSvg } from './folder/svg-view.js';
 import { mountHistory } from './history/panel.js';
+import { mountReview } from './review/review-view.js';
+import { mountGit } from './git/git-view.js';
+import { mountApiTester } from './apitester/apitester-view.js';
+import './apitester/apitester.css';
+import './git/git.css';
+import { createDebugger } from './debug/debug-view.js';
+import { isNotebook, showNotebook, closeNotebook, closeAllNotebooks, setNotebookHost } from './notebook/notebook-view.js';
 import { desktopSignIn, startDesktopSignIn, cancelDesktopSignIn, showSignInSetup } from './account/oauth-desktop.js';
 import { initEmail, emailActions, emailSubmit, emailStatusHtml, handleEmailLink, noteAccount, loadAccount, noticeHtml, clearNotice } from './account/email.js';
 import { takeEmailLink } from './account/email-model.js';
-import { initPalette, openPalette, registerPaletteCommands } from './shell/palette.js';
-import { hostError, startEditor } from './vscode/start.js';
+import { initPalette, closeQuick, openPalette, quickPick, registerPaletteCommands } from './shell/palette.js';
+import { startEditor } from './vscode/start.js';
 import { getTheme, setTheme, THEMES } from './theme.js';
 import { PERSONAL_MSG, projectLabel, sortProjects, pickStartProject } from './solo.js';
 
@@ -82,13 +100,14 @@ let P = null; // { id, proj: handle of project doc, scene: handle|null, chat, of
 
 // ---------- Rail & routes ----------
 // Plain VS Code activity bar. Projects and the shared AI only appear once the person has a real project.
-const RAIL_BASE = [['code', 'files', 'Explorer'], ['search', 'search', 'Search'], ['scm', 'git-branch', 'Source Control'], ['ext', 'blocks', 'Extensions']];
+const RAIL_BASE = [['code', 'files', 'Explorer'], ['search', 'search', 'Search'], ['scm', 'git-branch', 'Source Control'], ['debug', 'debug-alt', 'Run and Debug'], ['extensions', 'blocks', 'Extensions'], ['modeler', 'box', '3D Modeler'], ['chat', 'message-square', 'Chat']];
 const RAIL_PROJECT = [['hub', 'layout-grid', 'Projects']];
-const railHtml = () => railItems().map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 24)}<span class="tip">${t}</span></a>`).join('') + extViews.map((v) => `<a href="#ext" data-r="ext" data-view="${esc(v.id)}" data-where="${v.where}" aria-label="${esc(v.title)}">${v.icon.codicon ? `<i class="ic codicon codicon-${esc(v.icon.codicon)}" style="font-size:24px" aria-hidden="true"></i>` : `<span class="vs-ico" style="--ico:${esc(cssUrl(v.icon.url))}"></span>`}<span class="tip">${esc(v.title)}</span></a>`).join('');
-let extViews = [], extView = null; // side views that installed extensions add, and the one on screen (null: the store)
+// Side views that installed VS Code extensions add (desktop app, This computer) follow the fixed items.
+const railHtml = () => railItems().map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 24)}<span class="tip">${t}</span>${r === 'chat' ? '<span class="rail-badge" id="chat-badge" hidden></span>' : r === 'scm' ? `<span class="rail-badge" id="scm-badge" ${S.reviewCount ? '' : 'hidden'}>${S.reviewCount || ''}</span>` : ''}</a>`).join('') + vsViews.map((v) => `<a href="#extensions" data-r="extensions" data-view="${esc(v.id)}" data-where="${v.where}" aria-label="${esc(v.title)}">${v.icon.codicon ? `<i class="ic codicon codicon-${esc(v.icon.codicon)}" style="font-size:24px" aria-hidden="true"></i>` : `<span class="vs-ico" style="--ico:${esc(cssUrl(v.icon.url))}"></span>`}<span class="tip">${esc(v.title)}</span></a>`).join('');
+let vsViews = [], vsView = null; // side views that installed VS Code extensions add, and the one on screen (null: the store)
 const railItems = () => (D.projects.some((p) => !p.personal) ? [...RAIL_BASE, ...RAIL_PROJECT] : RAIL_BASE);
-const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'ext', 'prefs', 'members']);
-const NEEDS_PROJECT = new Set(['code', 'search', 'scm', 'ext', 'members']);
+const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'debug', 'extensions', 'modeler', 'chat', 'prefs', 'members']);
+const NEEDS_PROJECT = new Set(['code', 'search', 'scm', 'debug', 'extensions', 'modeler', 'chat', 'members']);
 
 // VS Code-style shell. Slots (stable ids other modules rely on):
 // #titlebar (.tb-left #tb-menu, .tb-center #tb-command, .tb-right #online)
@@ -145,7 +164,9 @@ function sidebarViewsHtml() {
     </div>
     <div class="sb-view" id="view-search" hidden></div>
     <div class="sb-view" id="view-scm" hidden data-own-events></div>
-    <div class="sb-view" id="view-ext" hidden data-own-events></div>
+    <div class="sb-view" id="view-debug" hidden data-own-events></div>
+    <div class="sb-view" id="view-chat" hidden></div>
+    <div class="sb-view" id="view-ext" hidden></div>
   `;
 }
 
@@ -168,6 +189,7 @@ function workspaceHtml() {
         <div class="bg3d-stage" id="bg3d"></div>
         <div class="crumbs" id="crumbs"></div>
         <div class="monaco-host" id="monaco">${emptyHtml()}</div>
+        <div class="file-viewer" id="viewer" hidden></div>
       </div>
     </div>
     <div class="divider" id="divider" role="separator" aria-orientation="vertical" aria-label="Resize side pane" tabindex="0"></div>
@@ -179,7 +201,7 @@ const fileIcon = (n) => {
   const l = languageForPath(n);
   return icon(l.icon, 16, `fi ${l.color}`);
 };
-const tree = () => (P ? listTree(P.proj.doc) : []);
+const tree = () => (P ? listTree(P.proj.doc, isUntitled, [...P.others.keys()]) : []); // Untitled files show under Open Editors only; pictures and other files of a linked folder are listed too
 // Collapsible explorer sections (Open Editors, project files).
 const expOpen = { editors: true, tree: true };
 // Other members' open files by path, from the project's awareness states.
@@ -213,7 +235,7 @@ function renderTree() {
       rows.push(`<button class="row ${open ? 'open' : ''}" style="padding-left:${8 + depth * 8}px" data-act="dir" data-path="${esc(n.path)}" role="treeitem" aria-expanded="${open}">${guides(depth)}${icon(open ? 'chevron-down' : 'chevron-right', 16, 'chev')}${icon(open ? 'folder-open' : 'folder', 16, 'fi dir')}<span class="nm">${esc(n.name)}</span></button>`);
       if (open) walk(n.children, depth + 1);
     } else {
-      rows.push(`<div class="row-wrap"><button class="row ${S.active === n.path ? 'sel' : ''}" style="padding-left:${24 + depth * 8}px" data-act="file" data-path="${esc(n.path)}" role="treeitem">${guides(depth)}${fileIcon(n.name)}<span class="nm">${esc(n.name)}</span>${presenceDots(viewers.get(n.path))}</button>${canEdit() ? `<button class="icon-btn row-menu" data-act="file-menu" data-path="${esc(n.path)}" aria-label="Actions for ${esc(n.name)}" title="Rename or delete">${icon('ellipsis', 14)}</button>` : ''}</div>`);
+      rows.push(`<div class="row-wrap"><button class="row ${S.active === n.path ? 'sel' : ''}" style="padding-left:${24 + depth * 8}px" data-act="file" data-path="${esc(n.path)}" role="treeitem">${guides(depth)}${fileIcon(n.name)}<span class="nm">${esc(n.name)}</span>${presenceDots(viewers.get(n.path))}</button>${canEdit() && !n.other ? `<button class="icon-btn row-menu" data-act="file-menu" data-path="${esc(n.path)}" aria-label="Actions for ${esc(n.name)}" title="Rename or delete">${icon('ellipsis', 14)}</button>` : ''}</div>`);
     }
   });
   walk(tree(), 0);
@@ -232,7 +254,7 @@ const emptyHtml = () => `<div class="ed-empty" id="ed-empty">
   <dl class="ed-keys">${EMPTY_KEYS.map(([t, k]) => `<div><dt>${esc(t)}</dt><dd>${keyCaps(k)}</dd></div>`).join('')}</dl>
   <div class="ed-links"><button data-act="new-file">New file</button></div>
 </div>`;
-function showEmpty() { const host = $('#monaco'); if (host && !$('#ed-empty')) host.insertAdjacentHTML('afterbegin', emptyHtml()); }
+function showEmpty() { hideOther(); const host = $('#monaco'); if (host && !$('#ed-empty')) host.insertAdjacentHTML('afterbegin', emptyHtml()); }
 
 function renderTabs() {
   const el = $('#tabs'); if (!el) return;
@@ -241,7 +263,7 @@ function renderTabs() {
     return `<div class="tab ${on ? 'on' : ''}" role="tab" aria-selected="${on}" data-path="${esc(p)}" title="${esc(p)}"><button data-act="file" data-path="${esc(p)}">${fileIcon(n)}<span class="tab-name">${esc(n)}</span></button><button class="x" data-act="close-tab" data-path="${esc(p)}" aria-label="Close ${esc(n)}" title="Close">${icon('x', 16)}</button></div>`;
   }).join('') + `<div class="tab-tools">` +
     `<button class="icon-btn" data-act="history-open" title="File history" aria-label="File history">${icon('history', 16)}</button>` +
-    `<button class="icon-btn" data-act="run-file" title="Run File (F5)" aria-label="Run File">${icon('play', 16)}</button>` +
+    `<button class="icon-btn" data-act="run-file" title="Run Without Debugging (Ctrl+F5)" aria-label="Run File">${icon('play', 16)}</button>` +
     `<button class="icon-btn" data-act="preview-open" title="Open Preview" aria-label="Open Preview">${icon('monitor', 16)}</button>` +
     `<button class="icon-btn" data-act="editor-more" title="More Actions..." aria-label="More Actions">${icon('ellipsis', 16)}</button></div>`;
   // Middle-click closes a tab, as in VS Code. mousedown stops the browser's auto-scroll on it.
@@ -283,8 +305,15 @@ function setAmbient3d(on) {
   $('#editor-col')?.classList.remove('bg3d-on');
 }
 function updateStatusBar() {
-  const l = $('#sb-lang'); if (l) l.textContent = S.active ? languageForPath(S.active).name : 'No file';
+  const l = $('#sb-lang');
+  if (l) {
+    const untitled = isUntitled(S.active);
+    l.textContent = !S.active ? 'No file' : untitled ? languageName(untitledLanguage(S.active)) : languageForPath(S.active).name;
+    l.title = untitled ? 'Change the language of this file' : 'Language';
+    l.disabled = !untitled; // only an Untitled file can be given a language
+  }
   const c = $('#sb-cursor'); if (c) c.hidden = !S.active;
+  if (S.leftPane === 'debug') debuggerUi.renderSide(); // its Run and Debug button names the open file
   bg3d?.setHasFile(!!S.active);
   $('#editor-col')?.classList.toggle('has-file', !!S.active);
 }
@@ -301,8 +330,8 @@ async function loadEditor() {
       renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh();
       $('#editor-col')?.classList.toggle('has-file', any); // an extension's page is no project file, but it must take clicks
     },
-    onViews(views) { extViews = views; markRail(); },
-    onViewOpened(id) { extView = extViews.some((v) => v.id === id) ? id : null; if (S.leftPane !== 'ext') showView('ext'); else markRail(); },
+    onViews(views) { vsViews = views; markRail(); },
+    onViewOpened(id) { vsView = vsViews.some((v) => v.id === id) ? id : null; if (S.leftPane !== 'extensions') showView('extensions'); else markRail(); },
     onError: (msg) => toast(msg, 'triangle-alert'),
   });
   vsOn = !!ed.commands;
@@ -312,24 +341,114 @@ async function loadEditor() {
   if (P) ed.attachProject(P.proj.doc, P.proj.awareness, P.id);
   ed.setReadOnly(!canEdit());
   ed.onCursorChange?.((p) => setCursor(p.lineNumber, p.column));
+  ed.onContentChange?.(untitledTyped);
+  ed.onContentChange?.(() => extHost.notify('editor:changed'));
+  ed.onFormatError((msg) => toast(msg, 'triangle-alert'));
+  debuggerUi.editorReady();
   return ed;
 }
+// Notebooks (.ipynb) open as cells (src/notebook) unless Open as Text was chosen for the tab.
+let nbView = null;
+const rawNotebooks = new Set();
+async function showNotebookTab(path) {
+  const owner = P, viewer = $('#viewer'), monaco = $('#monaco');
+  if (!viewer || !monaco) return;
+  monaco.hidden = true;
+  const view = await showNotebook(viewer, path);
+  if (P !== owner || S.active !== path || rawNotebooks.has(path)) { view.dispose(); return; }
+  nbView?.dispose();
+  nbView = view;
+  view.onAsText = () => { rawNotebooks.add(path); openFile(path); toast('The notebook is open as text. Close the tab and open it again to see its cells.', 'info'); };
+}
+// SVG files open as a picture (src/folder/svg-view.js) unless View Source was chosen for the tab; View Picture turns it back.
+const sourceSvgs = new Set();
+function showSvgTab(path) {
+  const viewer = $('#viewer'), monaco = $('#monaco');
+  if (!viewer || !monaco) return;
+  monaco.hidden = true;
+  viewer.replaceChildren();
+  showSvg(viewer, path, P ? (filesMap(P.proj.doc).get(path)?.toString() ?? null) : null, () => { sourceSvgs.add(path); openFile(path); });
+}
+// Pictures and other non-text files of a linked folder (src/folder). They are listed by the server, never in the document.
+const isOther = (path) => !!P?.others.has(path) && !filesMap(P.proj.doc).has(path);
+function showOther(path) {
+  const owner = P;
+  const viewer = $('#viewer'), monaco = $('#monaco');
+  if (!viewer || !monaco) return;
+  monaco.hidden = true;
+  showFile(viewer, owner.id, owner.others.get(path), () => P === owner && S.active === path);
+}
+function hideOther() {
+  reviewView?.closeDiff(); // a review diff in the editor area closes when a file opens
+  nbView?.dispose(); nbView = null; // the notebook's session (kernel, outputs) stays until its tab closes
+  const viewer = $('#viewer'), monaco = $('#monaco');
+  hideSvg();
+  if (viewer) hideFile(viewer);
+  if (monaco) monaco.hidden = false;
+}
+// The folder's pictures and other files, pushed when they change and read when a folder project opens.
+function setFolderFiles(list) {
+  if (!P) return;
+  const prev = P.others.get(S.active), before = P.others;
+  P.others = new Map(list.map((f) => [f.path, f]));
+  const files = filesMap(P.proj.doc); // only a picture that is gone closes; a text tab waits for the document
+  for (const path of [...S.openTabs]) if (before.has(path) && !P.others.has(path) && !files.has(path)) closeTab(path);
+  const now = P.others.get(S.active);
+  if (now && (now.size !== prev?.size || now.mtime !== prev?.mtime)) showOther(S.active); // the picture changed on disk
+  renderTree(); renderTabs();
+}
+async function loadFolderFiles(projectId) {
+  const r = await get(`/api/folder/${projectId}`).catch(() => null);
+  if (r && P?.id === projectId) setFolderFiles(r.files);
+  loadReviewCount(projectId);
+}
+// Review Changes (src/review): the number of files to review, as a badge on Source Control like VS Code's.
+function setReviewCount(n) {
+  S.reviewCount = n;
+  const el = $('#scm-badge'); if (!el) return;
+  el.textContent = n > 99 ? '99+' : String(n);
+  el.hidden = !n;
+}
+async function loadReviewCount(projectId) {
+  const r = await get(`/api/folder/${projectId}/review`).catch(() => null);
+  if (r && P?.id === projectId) setReviewCount(r.files.length);
+}
 async function openFile(path) {
-  if (!P || !filesMap(P.proj.doc).has(path)) { toast('That file no longer exists', 'info'); return; }
+  if (!P || !(filesMap(P.proj.doc).has(path) || isOther(path))) { toast('That file no longer exists', 'info'); return; }
   if (!vsOn) { if (!S.openTabs.includes(path)) S.openTabs.push(path); S.active = path; }
   for (let i = path.indexOf('/'); i > 0; i = path.indexOf('/', i + 1)) S.openDirs.add(path.slice(0, i));
   if (S.model === 'full') setModel('split');
-  if (location.hash !== '#code' && location.hash !== '#modeler') location.hash = 'code';
+  if (!['#code', '#modeler', '#debug'].includes(location.hash)) location.hash = 'code'; // Run and Debug stays open while it shows the paused line
   renderTabs(); renderTree(); updateStatusBar();
   $('#ed-empty')?.remove();
+  if (isOther(path)) { showOther(path); runPanel?.refresh(); return; }
+  hideOther();
+  if (isNotebook(path) && !rawNotebooks.has(path)) { showNotebookTab(path); runPanel?.refresh(); return; }
+  if (isSvg(path) && !sourceSvgs.has(path)) { showSvgTab(path); runPanel?.refresh(); return; }
   const owner = P, editor = await ensureEditor();
   if (P !== owner || (!vsOn && S.active !== path)) return;
   if (!await editor.openInEditor(path)) toast(`${path} could not be opened`, 'triangle-alert');
   runPanel?.refresh();
+  extHost.notify('editor:changed');
+  if (isUntitled(path)) { applyUntitledLanguage(); serverLanguages().then(applyUntitledLanguage, () => {}); }
 }
-function closeTab(p) {
+// Closes a tab, then calls after(). An Untitled file with text asks first, like VS Code: Save, Don't Save or Cancel.
+// Cancel (or Esc) does not call after, so Close All stops there. An empty Untitled file closes with no question.
+function closeTab(p, after) {
+  if (!S.openTabs.includes(p)) return after?.();
+  const text = P && isUntitled(p) ? filesMap(P.proj.doc).get(p) : null;
+  if (!text) { dropTab(p); return after?.(); }
+  if (!canEdit()) { dropTab(p); return after?.(); } // a viewer cannot save or delete it; the text stays in the project
+  if (!text.length) { dropTab(p); deleteFile(P.proj.doc, p); return after?.(); }
+  dialog(`Do you want to save the changes you made to ${p}?`, '<p>Your changes will be lost if you don’t save them.</p>',
+    '<button class="btn primary" id="dlg-save">Save</button><button class="btn" id="dlg-dont">Don’t Save</button><button class="btn ghost" data-act="close">Cancel</button>', false, 'warning');
+  $('#dlg-save').onclick = () => { closeLayer(); saveAs(p, undefined, (to) => closeTab(to, after)); };
+  $('#dlg-dont').onclick = () => { closeLayer(); dropTab(p); deleteFile(P.proj.doc, p); after?.(); };
+}
+function dropTab(p) {
   const i = S.openTabs.indexOf(p);
   if (i < 0) return;
+  closeNotebook(p); rawNotebooks.delete(p); sourceSvgs.delete(p);
   if (vsOn) return ed.closeModel(p); // onTabs updates the rest
   S.openTabs.splice(i, 1);
   ed?.closeModel(p);
@@ -337,11 +456,13 @@ function closeTab(p) {
   renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh();
   if (!S.active) showEmpty();
 }
-function closeAllTabs() {
-  for (const p of [...S.openTabs]) ed?.closeModel(p);
-  if (vsOn) return;
-  S.openTabs = []; S.active = null;
-  renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh(); showEmpty();
+// Close All asks about each Untitled file with text in turn; Cancel on one keeps it and the rest open.
+function closeAllTabs(list = [...S.openTabs]) {
+  const p = list.shift();
+  if (p) return closeTab(p, () => closeAllTabs(list));
+  if (vsOn) return; // VS Code's onTabs redraws the tabs
+  renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh();
+  if (!S.active) showEmpty();
 }
 function cycleEditor(d) {
   const n = S.openTabs.length; if (!n) return;
@@ -350,33 +471,193 @@ function cycleEditor(d) {
 
 // ---------- Untitled files, Save As, Open File / Folder (VS Code behaviour) ----------
 // New File makes "Untitled-N" at once, with no name prompt; Save (Ctrl+S) asks for the name, like VS Code.
-const UNTITLED = /(^|\/)Untitled-\d+$/;
 function newUntitled() {
-  if (!P) return;
-  if (!canEdit()) return toast('Viewers can’t create files', 'info');
+  closeQuick(); // a list still open belongs to the tab before
+  if (!P) return false;
+  if (!canEdit()) { toast('Viewers can’t create files', 'info'); return false; }
   const files = filesMap(P.proj.doc);
   let n = 1; while (files.has(`Untitled-${n}`)) n++;
   createFile(P.proj.doc, `Untitled-${n}`, '');
   openFile(`Untitled-${n}`);
+  return `Untitled-${n}`; // its path; S.active follows later when VS Code's editor is in use
 }
-function saveAs(path = S.active) {
+// File > New Text File: the file opens at once, with the list of languages over it. Esc or Plain Text leaves it as plain text.
+function newTextFile() {
+  const path = newUntitled();
+  if (path) pickUntitledLanguage(path, 'Pick a language, or type to search', true);
+}
+// Asks for a name. An Untitled file is suggested main.<ext> for its language, or index.html for a website, with the
+// name part selected. done(newName) runs after the file is renamed.
+async function saveAs(path = S.active, label = 'File name (include the extension, e.g. main.py)', done) {
   if (!P || !path) return;
+  if (isOther(path)) return toast('Pictures and other files are not edited in Kiln.', 'info');
   const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : '';
-  const hint = UNTITLED.test(path) ? dir : path;
-  promptDialog('Save As', 'File name (include the extension, e.g. main.py)', hint, 'Save', (to) => {
-    if (!to || to === path) return;
-    checkPath(to);
-    if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists');
-    renameFile(P.proj.doc, path, to);
-  });
+  let hint = path, ext = '';
+  if (isUntitled(path)) {
+    await serverLanguages().catch(() => {});
+    if (!P) return;
+    ext = extensionFor(untitledLanguage(path), langData);
+    const suggested = suggestedName(untitledLanguage(path), (n) => filesMap(P.proj.doc).has(dir + n), langData);
+    hint = suggested ? dir + suggested : '';
+  }
+  const selEnd = hint.lastIndexOf('.') > hint.lastIndexOf('/') ? hint.lastIndexOf('.') : hint.length;
+  promptDialog('Save As', label, hint, 'Save', (typed) => {
+    const to = nameToSave(typed, ext);
+    if (to === path) return done?.(path);
+    if (filesMap(P.proj.doc).has(to)) throw new Error('A file or folder with that name already exists');
+    try { renameFile(P.proj.doc, path, to); } catch (e) { throw new Error(/File exists/.test(e.message) ? 'A file or folder with that name already exists' : e.message); }
+    done?.(to);
+  }, selEnd);
 }
 function saveFile() {
   if (!S.active) return;
-  if (UNTITLED.test(S.active)) return saveAs();
+  if (isOther(S.active)) return toast('Pictures and other files are not edited in Kiln.', 'info');
+  if (isUntitled(S.active)) return saveAs();
+  if (P && localStorage.getItem('kiln.folder.' + P.id)) return saveToFolder(P.id);
   toast('Saved. Kiln saves as you type.', 'info');
 }
+// ---------- Untitled tabs: the language a run uses, picked per tab (src/run/unsaved.js) ----------
+// A pick is forgotten when its file is renamed or deleted (see the files observer in connectProject).
+const unsavedLang = new Map();
+let langData = null; // GET /api/run/languages, once loaded
+const serverLanguages = () => (langData ? Promise.resolve(langData) : get('/api/run/languages').then((l) => (langData = l)));
+const guessOf = (path) => guessLanguage((P && filesMap(P.proj.doc).get(path)?.toString()) ?? '');
+const untitledLanguage = (path) => effectiveLanguage(unsavedLang.get(path), guessOf(path));
+const languageName = (id) => (!id ? 'Plain Text' : id === 'html' ? 'HTML' : langData?.find((l) => l.id === id)?.name ?? id);
+// The status bar and the colours show the language the tab runs as: its pick, else a sure guess.
+function applyUntitledLanguage() {
+  updateStatusBar();
+  if (!P || !isUntitled(S.active)) return;
+  ed?.setModelLanguage(S.active, monacoIdFor(extensionFor(untitledLanguage(S.active), langData)));
+}
+let untitledTimer = 0;
+// Typing can change the guessed language, so the status bar and colours follow after a short pause.
+function untitledTyped() {
+  if (!isUntitled(S.active)) return;
+  clearTimeout(untitledTimer);
+  untitledTimer = setTimeout(applyUntitledLanguage, 300);
+}
+// "Which language is this?" list: the languages the server runs. Resolves to the id picked for the tab, or null.
+async function pickUntitledLanguage(path, placeholder = 'Which language is this?', plain = false) {
+  try { await serverLanguages(); } catch (e) { toast(`Languages unavailable: ${e.message}`, 'triangle-alert'); return null; }
+  const id = await new Promise((resolve) => quickPick({
+    placeholder,
+    items: [...(plain ? [{ label: 'Plain Text', desc: '', run: () => resolve(null) }] : []), ...pickOrder([{ id: 'html', name: 'HTML (website)' }, ...langData], guessOf(path)?.id).map((l) => ({ label: l.name, desc: l.available === false ? 'not installed' : '', run: () => resolve(l.id) }))],
+    onClose: () => resolve(null),
+  }));
+  if (id) { unsavedLang.set(path, id); applyUntitledLanguage(); }
+  return id;
+}
+// The project's pages (.html) as [{ path, text }].
+const projectPages = () => [...filesMap(P.proj.doc).keys()].filter((p) => /\.html?$/i.test(p)).map((path) => ({ path, text: filesMap(P.proj.doc).get(path).toString() }));
+// The page Run shows for a website file (an .html, or the page that uses a .css or .js file), else null.
+const websitePageFor = (path) => (P && path ? websitePage(path, /\.(css|js)$/i.test(path) ? projectPages() : []) : null);
+// Every run goes through here (run panel). A website opens its preview. Named files run as they are; an Untitled tab gets its language, or stops.
+async function resolveRun(path) {
+  if (isOther(path)) { toast('Kiln does not run pictures or other files.', 'info'); return null; }
+  const page = websitePageFor(path);
+  if (page) { openPreview(page); return null; }
+  if (!isUntitled(path)) return {};
+  let plan = unsavedRunPlan(unsavedLang.get(path), guessOf(path));
+  if (plan.action === 'ask') {
+    const id = await pickUntitledLanguage(path);
+    if (!id) return null;
+    plan = unsavedRunPlan(id, null);
+  }
+  if (plan.action === 'save') { saveAs(path, 'Name this website so the preview can open it. Use index.html or any free name.', (to) => { if (/\.html?$/i.test(to)) openPreview(to); }); return null; }
+  return { language: plan.language };
+}
+// A project linked to a folder on This computer: write it to the real files now, and say so only when they are written.
+async function saveToFolder(projectId, path = S.active) {
+  if (P?.id !== projectId || !path) return;
+  // The server waits for its copy of this text, so the last keystrokes are on disk before it says ok.
+  const sha = await sha256Hex(canonText(filesMap(P.proj.doc).get(path)?.toString() ?? ''));
+  const r = await post(`/api/folder/${projectId}/save`, { path, sha }).catch((err) => (err.status === 404
+    ? { errors: [{ message: 'This project is no longer linked to a folder.' }] }
+    : { errors: [{ message: err.message }] }));
+  if (r.errors?.length && r.errors[0].message.startsWith('This project is no longer')) localStorage.removeItem('kiln.folder.' + projectId);
+  const m = folderSaveToast(r);
+  toast(m.text, m.icon);
+}
+// Open Folder on This computer (the desktop app in local mode) opens the real folder. Elsewhere it copies files, as before.
+async function openFolder() {
+  if (!window.kilnDesktop?.chooseFolder) return pickFromPc(true);
+  let choice;
+  try { choice = await window.kilnDesktop.chooseFolder(); } catch (err) { return toast(err.message, 'triangle-alert'); }
+  if (choice === null) return pickFromPc(true); // the desktop app on a team server: copy the files, as before
+  if (!choice.path) return; // cancelled
+  const r = await post('/api/folder/open', { path: choice.path }).catch((err) => { toast(err.message, 'triangle-alert'); return null; });
+  if (!r) return;
+  localStorage.setItem('kiln.folder.' + r.projectId, r.path);
+  toast(`Opened ${r.path}`, 'folder-open');
+  openFolderProject(r.projectId);
+}
+// Opens a folder project by id (the same route as #open=<id>, which connects it and loads its files).
+function openFolderProject(projectId) { location.hash = '#open=' + projectId; }
+// ---------- Nothing to run yet: the files to pick from, or a new unnamed file (run panel onNoFile / onNotRunnable) ----------
+// Shows the code view first: a list opened on the start page would be closed when the route draws it.
+const showCode = () => new Promise((done) => {
+  if (isWork()) return done();
+  addEventListener('hashchange', () => done(), { once: true });
+  location.hash = 'code';
+});
+// The files to pick from: New file first, then (Run a File... only) a pick from this computer, then the runnable files.
+// Picking a file opens it and runs it. newIfNone: with no runnable file, make a new unnamed file instead of an empty list.
+async function chooseFileToRun(placeholder, { computer = false, newIfNone = false } = {}) {
+  if (!P || document.querySelector('#qi-input')) return; // the list is already open
+  try { await serverLanguages(); } catch (e) { return toast(`Languages unavailable: ${e.message}`, 'triangle-alert'); }
+  if (!P) return;
+  const files = [...filesMap(P.proj.doc).keys()].filter((p) => runnableLanguage(p, langData) || /\.html?$/i.test(p)).sort();
+  if (newIfNone && !files.length) return newFileReady();
+  const items = [
+    ...(canEdit() ? [{ label: 'New file', desc: 'Untitled file', run: newFileReady }] : []),
+    ...(computer && canEdit() ? [{ label: 'From this computer...', desc: 'Copy a file into this project', run: () => pickFromPc(false, () => ensureRunPanel().run()) }] : []),
+    ...files.map((p) => ({ label: p, desc: /\.html?$/i.test(p) ? 'website' : runnableLanguage(p, langData).available === false ? 'not installed' : '', run: () => { openFile(p); ensureRunPanel().run(); } })),
+  ];
+  quickPick({ placeholder, items });
+}
+// An unnamed tab, ready for typing. Nothing runs yet: there is no code.
+function newFileReady() {
+  if (newUntitled()) toast('New file ready. Type your code, then press Run.', 'info');
+}
+// Run a File...: the runnable files, or a pick from this computer.
+async function runAFile() {
+  if (!P) return;
+  await showCode();
+  if (!canEdit()) return ensureRunPanel().run(); // the run panel says that viewers cannot run code
+  chooseFileToRun('Which file to run?', { computer: true });
+}
+// Desktop: `kiln <folder|file[:line]>` (see desktop/open-path.js). Requests run one after another, so two paths at once both open.
+let openPathQueue = Promise.resolve();
+window.kilnDesktop?.onOpenPath((req) => { openPathQueue = openPathQueue.then(() => openFromCommandLine(req)).catch((err) => toast(err.message, 'triangle-alert')); });
+// Opens the folder as a project, then the file at its line once the project's files have arrived.
+async function openFromCommandLine({ folder, file, line }) {
+  if (!await waitUntil(() => getToken() && $('.shell'), 30000)) return toast('Kiln is not ready yet. Run the command again.', 'triangle-alert');
+  const r = await post('/api/folder/open', { path: folder, ...(file ? { file } : {}) }).catch((err) => { toast(err.message, 'triangle-alert'); return null; });
+  if (!r) return;
+  localStorage.setItem('kiln.folder.' + r.projectId, r.path);
+  openFolderProject(r.projectId);
+  if (!file) return toast(`Opened ${r.path}`, 'folder-open');
+  if (!await waitUntil(() => P?.id === r.projectId, 30000)) return toast(`Opened ${r.path}`, 'folder-open');
+  const proj = P.proj;
+  await proj.whenSynced;
+  if (P?.proj !== proj) return; // another project was opened meanwhile
+  await loadFolderFiles(r.projectId);
+  if (P?.proj !== proj) return;
+  if (!filesMap(proj.doc).has(file) && !isOther(file)) return toast(`${file} is not in this project (over 1 MB, past the file limit, or in node_modules). The folder is open.`, 'info');
+  if (line) await openLocation(file, line, 1);
+  else await openFile(file);
+}
+// Polls test() every 100 ms until it is true or ms have passed. Resolves to the last result.
+async function waitUntil(test, ms) {
+  for (const end = Date.now() + ms; Date.now() < end;) {
+    if (test()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return !!test();
+}
 // Imports a copy of picked files or a whole folder from this PC into the open project (text files only, no .git or node_modules).
-function pickFromPc(folder) {
+function pickFromPc(folder, then) {
   if (!P) return;
   if (!canEdit()) return toast('Viewers can’t add files', 'info');
   const inp = document.createElement('input');
@@ -395,7 +676,7 @@ function pickFromPc(folder) {
       } catch { skipped++; }
     }
     renderTree();
-    if (firstPath) openFile(firstPath);
+    if (firstPath) { openFile(firstPath); then?.(); }
     toast(`Added ${added} file${added === 1 ? '' : 's'}${skipped ? `, skipped ${skipped} (binary, too big or already there)` : ''}`, added ? 'circle-check' : 'info');
   };
   inp.click();
@@ -408,6 +689,7 @@ let historyPanel = null;
 // Command palette and keybinding entries for the two views (src/shell/commands.js).
 registerCommands([
   { id: 'kiln.history.open', title: 'Kiln: Open Timeline / File History', category: 'View', when: () => !!P, run: () => { if (P) ensureHistory().open(S.active); } },
+  { id: 'kiln.modeler.open', title: '3D Modeler: Open', category: 'View', when: () => !!P, run: () => A['model-open']() },
 ]);
 function ensureHistory() {
   historyPanel ??= mountHistory($('#editor-col'), {
@@ -429,23 +711,108 @@ function ensureRunPanel() {
     onDiagnostics: (diags) => ed?.setDiagnostics(diags),
     onPreview: () => openPreview(),
     me: () => ME(),
+    resolveRun: async (path) => {
+      const plan = await resolveRun(path);
+      const text = P && filesMap(P.proj.doc).get(path)?.toString();
+      // The server waits for this exact text, so F5 right after typing never runs an older copy. crypto.subtle is missing on plain http.
+      return plan && text !== undefined && globalThis.crypto?.subtle ? { ...plan, sha: await sha256Hex(canonText(text)) } : plan;
+    },
+    pageFor: websitePageFor,
+    canRun: () => canEdit(),
+    onNoFile: () => chooseFileToRun('Which file to run?', { newIfNone: true }),
+    onNotRunnable: (path) => chooseFileToRun(notRunnableText(path)),
+    onApi: () => { apiTester ??= mountApiTester(runPanel.apiHost, { api: { get, post }, project: () => (P ? { id: P.id, linked: !!localStorage.getItem('kiln.folder.' + P.id), canEdit: canEdit() } : null) }); apiTester.render(); },
   });
   return runPanel;
 }
+let apiTester = null; // the API tab of the panel (src/apitester), made the first time it is shown
 let preview = null;
-function openPreview() {
+// The Debug Console tab holds two consoles: the live preview's and the debugger's (src/debug), each in its own part.
+function debugPart(name) {
+  const host = ensureRunPanel().debugHost;
+  if (!host.querySelector('.dbg-part')) host.innerHTML = '<div class="dbg-part" data-part="preview"></div><div class="dbg-part" data-part="debug"></div>';
+  return host.querySelector(`.dbg-part[data-part="${name}"]`);
+}
+// Run and Debug (src/debug): F5 debugs a Python or JavaScript file of a folder on This computer; anything else runs as before.
+const debuggerUi = createDebugger({
+  rt, toast,
+  project: () => (P ? { id: P.id, canRun: !!localStorage.getItem('kiln.folder.' + P.id) && canEdit() } : null),
+  activePath: () => S.active,
+  openLocation: (path, line) => openLocation(path, line, 1),
+  showConsole: () => { ensureRunPanel().show('debug'); debuggerUi.renderConsole(); },
+  consoleHost: () => (runPanel ? debugPart('debug') : null),
+  stageHost: () => $('.editor-stage'),
+  sideHost: () => $('#view-debug'),
+  editor: () => ed,
+  saveAll: () => Promise.resolve(), // the server writes the folder's pending text to disk before the program starts
+});
+function startDebugging() {
+  const p = P && localStorage.getItem('kiln.folder.' + P.id);
+  if (p && canEdit() && debuggerUi.canDebug(S.active)) return debuggerUi.start(S.active);
+  return A['run-file'](); // another language, or not on This computer: Run, as F5 did before
+}
+function toggleFullScreen() {
+  if (document.fullscreenElement) document.exitFullscreen?.(); else document.documentElement.requestFullscreen?.().catch(() => {});
+}
+// page: a project path to show (a website file, see websitePageFor); reloads it even when it is already shown.
+function openPreview(page = '') {
   if (!P) return;
   S.pane = 'preview';
   const run = ensureRunPanel();
-  if (!preview) preview = mountPreview($('#m-prev'), { projectId: P.id, doc: P.proj.doc, onOpenLocation: openLocation, consoleHost: run.debugHost });
+  if (!preview) preview = mountPreview($('#m-prev'), { projectId: P.id, doc: P.proj.doc, onOpenLocation: openLocation, consoleHost: debugPart('preview') });
   run.show('debug'); // the preview's console lives in the Debug Console tab
   if (S.model === 'off') setModel('split'); else showPane();
   if (location.hash !== '#code') location.hash = 'code';
+  if (page) preview.setPath(page);
 }
 function showPane() {
   $('#m-3d').hidden = S.pane !== '3d';
   $('#m-prev').hidden = S.pane !== 'preview';
   if (S.pane === '3d') ensureModeler().then((m) => { m.pause(false); m.resize(); }); else M?.pause(true);
+}
+// ---------- Extensions (src/extensions): the Extensions side bar view, and the status bar items the extensions show ----------
+let extView = null, extViewEl = null;
+const extHost = createExtensionHost({
+  api: { get, post, patch, del },
+  frameHost: () => $('#ext-frames'),
+  onChange: () => { extView?.render(); renderExtStatus(); },
+  env: {
+    listFiles: () => (P ? [...filesMap(P.proj.doc).keys()].sort() : []),
+    readFile: (path) => (P ? (filesMap(P.proj.doc).get(path)?.toString() ?? null) : null),
+    activePath: () => S.active ?? null,
+    openFile: (path, line) => openLocation(path, line || 1, 1),
+    toast,
+    isAdmin: () => isAdmin(),
+    userName: () => ME().name,
+    // A folder project writes the file to disk, as Ctrl+S does for the active file.
+    afterWrite: (path) => { if (P && localStorage.getItem('kiln.folder.' + P.id)) saveToFolder(P.id, path); },
+  },
+});
+initPalette({ ext: { list: () => extHost.commands(), run: (id) => extHost.runCommand(id) } });
+// Mounts the Extensions view once per shell; starts the extensions that were waiting for it.
+function ensureExtView() {
+  const el = $('#view-ext');
+  if (!el) return null;
+  if (extViewEl !== el) {
+    extViewEl = el;
+    extView = mountExtensionsView(el, {
+      extHost,
+      ui: { dialog, closeLayer, toast },
+      canEdit: () => canEdit(),
+      isAdmin: () => isAdmin(),
+    });
+    extHost.reactivate();
+  }
+  return extView;
+}
+// Status bar items from running extensions. A click opens the extension's panel when it has one.
+function renderExtStatus() {
+  const slot = $('#sb-ext'); if (!slot || vsOn) return; // with VS Code's editor, #sb-ext holds VS Code's own status bar
+  const infos = extHost.list();
+  slot.innerHTML = extHost.statusItems().map((it) => {
+    const info = infos.find((x) => x.id === it.id);
+    return `<button class="sb-item sb-ext-item" data-act="ext-status" data-id="${esc(it.id)}" title="${esc(it.name)}"${info?.hasPanel ? '' : ' disabled'}>${esc(it.text)}</button>`;
+  }).join('');
 }
 // Panel and preview commands (src/shell/commands.js): menu bar, keys and palette read them from there.
 registerCommands([
@@ -453,7 +820,19 @@ registerCommands([
   { id: 'workbench.action.terminal.toggleTerminal', title: 'Terminal: Toggle Terminal', category: 'Terminal', keys: 'Ctrl+`', when: () => !!P, run: () => ensureRunPanel().toggleTerminal() },
   { id: 'workbench.action.terminal.new', title: 'Terminal: Create New Terminal', category: 'Terminal', keys: 'Ctrl+Shift+`', when: () => !!P, run: () => ensureRunPanel().newTerminal() },
   { id: 'workbench.actions.view.problems', title: 'View: Show Problems', category: 'View', keys: 'Ctrl+Shift+M', when: () => !!P, run: () => ensureRunPanel().show('problems') },
-  { id: 'kiln.run', title: 'Run: Start Running', category: 'Run', keys: 'F5', when: () => !!P, run: () => A['run-file']() },
+  { id: 'kiln.run', title: 'Run Without Debugging', category: 'Run', keys: 'Ctrl+F5', when: () => !!P, run: () => A['run-file']() },
+  { id: 'workbench.action.debug.start', title: 'Start Debugging', category: 'Run', keys: 'F5', when: () => !!P && !debuggerUi.active(), run: startDebugging },
+  { id: 'workbench.action.debug.continue', title: 'Continue', category: 'Run', keys: 'F5', when: () => debuggerUi.paused(), run: () => debuggerUi.step('continue') },
+  { id: 'workbench.action.debug.pause', title: 'Pause', category: 'Run', keys: 'F6', when: () => debuggerUi.active() && !debuggerUi.paused(), run: () => debuggerUi.step('pause') },
+  { id: 'workbench.action.debug.stepOver', title: 'Step Over', category: 'Run', keys: 'F10', when: () => debuggerUi.paused(), run: () => debuggerUi.step('next') },
+  { id: 'workbench.action.debug.stepInto', title: 'Step Into', category: 'Run', keys: 'F11', when: () => debuggerUi.paused(), run: () => debuggerUi.step('stepIn') },
+  { id: 'workbench.action.debug.stepOut', title: 'Step Out', category: 'Run', keys: 'Shift+F11', when: () => debuggerUi.paused(), run: () => debuggerUi.step('stepOut') },
+  { id: 'workbench.action.debug.stop', title: 'Stop Debugging', category: 'Run', keys: 'Shift+F5', when: () => debuggerUi.active(), run: () => debuggerUi.stop() },
+  { id: 'workbench.action.debug.restart', title: 'Restart Debugging', category: 'Run', keys: 'Ctrl+Shift+F5', when: () => debuggerUi.active(), run: () => debuggerUi.restart() },
+  { id: 'editor.debug.action.toggleBreakpoint', title: 'Toggle Breakpoint', category: 'Run', keys: 'F9', when: () => !!P && !!S.active && !isNotebook(S.active), run: () => debuggerUi.toggleBreakpoint() },
+  { id: 'workbench.view.debug', title: 'Show Run and Debug', category: 'View', keys: 'Ctrl+Shift+D', when: () => !!P, run: () => showView('debug') },
+  { id: 'workbench.action.toggleFullScreen', title: 'Toggle Full Screen', category: 'View', keys: 'F11', when: () => !debuggerUi.paused(), run: toggleFullScreen },
+  { id: 'kiln.run.pick', title: 'Run a File...', category: 'Run', when: () => !!P, run: runAFile },
   { id: 'kiln.preview.open', title: 'Kiln: Open Preview', category: 'Kiln', when: () => !!P, run: () => openPreview() },
 ]);
 
@@ -493,7 +872,7 @@ function modelerHtml() {
   <div class="mbody">
     <div class="outliner"><div class="sec-title">SCENE</div><div id="outl" role="tree" aria-label="Scene objects"></div></div>
     <div class="viewport" id="viewport" tabindex="0" aria-label="3D viewport">
-      <div class="vp-empty" id="vp-empty">${icon('box', 26)}<div class="title">Empty scene</div><div class="faint">Add a primitive or drag an asset in. Everyone in the project sees changes live.</div></div>
+      <div class="vp-empty" id="vp-empty">${icon('box', 26)}<div class="title">Empty scene</div><div class="faint">Click + above to add a shape, or drop a .glb file here.</div><div class="faint">The scene is kept in Kiln, not in your folder. Export saves a file.</div></div>
       <div class="vp-hint"><span>Drag to orbit</span><span>Right drag to pan</span><span>Scroll to zoom</span></div>
     </div>
     <div class="props-col"><div class="sec-title">PROPERTIES</div><div class="props" id="props"></div></div>
@@ -532,6 +911,7 @@ async function loadModeler() {
     onDragEnd: () => h.pres?.onDragEnd(),
   });
   M.pause(S.model === 'off' || S.pane !== '3d');
+  $('[data-act=add-menu]').disabled = !canEdit(); // viewers read only
   const attach = async () => {
     if (!P) return;
     sceneBind?.destroy(); scenePres?.dispose();
@@ -547,7 +927,7 @@ async function loadModeler() {
     if (P !== owner) return;
     assetClient = createAssetClient({ api, projectId: P.id, tokenFn: getToken });
     M.setAssetLoader(assetClient.loader);
-    sceneBind = bindScene(P.scene.doc, M);
+    sceneBind = bindScene(P.scene.doc, M, { onRemote: () => { renderOutliner(); if (!$('#props').contains(document.activeElement)) renderProps(); } });
     Object.assign(h, sceneBind);
     sceneBind.onStackChange?.(refreshHistory);
     scenePres = bindScenePresence({ awareness: P.scene.awareness, modeler: M, host: $('#viewport'), me: { id: D.me, name: ME().name, color: ME().color }, nameOf: (id) => M.getObject(id)?.name ?? 'an object' });
@@ -614,7 +994,7 @@ function renderAssets() {
 async function addAsset(kind, id) {
   if (!canEdit()) return toast('Viewers can’t edit the scene', 'info');
   const m = await ensureModeler();
-  if (kind === 'glb') { const a = S.libAssets.find((x) => x.id === id); m.add('glb', '#CBD5E1', undefined, id); toast(`${a?.name ?? 'Model'} added to the scene`); return; }
+  if (kind === 'glb') { const a = S.libAssets.find((x) => x.id === id); const o = m.add('glb', '#CBD5E1', undefined, id); if (a) { o.name = a.name.replace(/\.[^.]+$/, ''); m.commit(o); } toast(`${a?.name ?? 'Model'} added to the scene`); return; }
   const a = STARTERS.find((x) => x.id === id); if (!a) return;
   a.parts.forEach(([t, c]) => m.add(t, c));
   if (id === 'lantern') { const t = m.selected ?? ordered().at(-1); if (t) { t.position.y = 1.25; t.rotation.x = Math.PI / 2; m.commit(t); } }
@@ -643,25 +1023,38 @@ function initDivider() {
 function renderLeftPane() {
   const exp = $('#explorer-pane');
   if (!exp) return;
-  const showSearch = S.leftPane === 'search', showScm = S.leftPane === 'scm', showExt = S.leftPane === 'ext';
-  exp.hidden = showSearch || showScm || showExt;
-  $('#view-ext').hidden = !showExt;
-  if (showExt) renderExt();
+  const showSearch = S.leftPane === 'search', showScm = S.leftPane === 'scm', showChat = S.leftPane === 'chat', showExt = S.leftPane === 'extensions', showDebug = S.leftPane === 'debug';
+  exp.hidden = showSearch || showScm || showChat || showExt || showDebug;
+  $('#view-debug').hidden = !showDebug;
+  if (showDebug) debuggerUi.renderSide();
   $('#view-search').hidden = !showSearch;
   $('#view-scm').hidden = !showScm;
+  $('#view-chat').hidden = !showChat;
+  $('#view-ext').hidden = !showExt;
   if (showSearch) renderSearch();
   if (showScm) renderScm(); else disposeScm();
+  if (showChat) renderChat(); else disposeChatView();
+  if (showExt) renderExt();
   markRail();
 }
 
-// The store, or the side view of an installed extension. VS Code draws both.
+// The Extensions view. In the desktop app with This computer it is VS Code's store, or the side view of an installed
+// VS Code extension (VS Code draws both). Everywhere else it is Kiln's own extensions (src/extensions/panel.js).
 async function renderExt() {
   const host = $('#view-ext');
   if (!vsOn && !host.firstChild) host.innerHTML = '<div class="ext-off">Loading extensions...</div>';
-  const editor = await ensureEditor();
-  if (!vsOn) { host.innerHTML = `<div class="panel-head"><span>EXTENSIONS</span></div><div class="ext-off">${esc(hostError)}</div>`; return; }
+  let editor = null;
+  try { editor = await ensureEditor(); } catch { /* the editor shows its own error */ }
+  if (S.leftPane !== 'extensions') return; // another view was picked meanwhile
+  if (!vsOn) {
+    host.removeAttribute('data-own-events');
+    if (host.querySelector('.ext-off')) host.innerHTML = '';
+    ensureExtView(); extView?.render();
+    return;
+  }
+  host.setAttribute('data-own-events', ''); // VS Code handles its own clicks
   if (!host.querySelector('.part')) { host.innerHTML = ''; editor.mountSide(host); }
-  editor.openView(extView ?? undefined);
+  editor.openView(vsView ?? undefined);
 }
 
 // ---------- Hub: the Welcome editor (route #hub) ----------
@@ -798,8 +1191,8 @@ function renderSearch() {
 }
 
 // ---------- Source control (GitHub sync) ----------
-let scmDispose = null;
-function disposeScm() { scmDispose?.(); scmDispose = null; }
+let scmDispose = null, reviewView = null, gitView = null;
+function disposeScm() { scmDispose?.(); scmDispose = null; reviewView?.dispose(); reviewView = null; gitView?.dispose(); gitView = null; }
 function renderScm() {
   const host = $('#view-scm'); if (!host) return;
   if (scmDispose) return;
@@ -807,8 +1200,24 @@ function renderScm() {
     host.innerHTML = `<div class="page"><div class="page-in" style="max-width:640px"><div class="empty card" style="padding:40px;margin-top:40px">${icon('github', 28)}<div class="title">Open a project to sync it with GitHub</div><div class="muted">Or bring a repository in as a new project.</div><button class="btn primary" data-act="gh-import" style="margin-top:12px">${icon('download', 14)} Import from GitHub</button></div></div></div>`;
     return;
   }
-  host.innerHTML = '<div class="scm-host" data-own-events style="height:100%"></div>';
-  scmDispose = renderScmPage(host.firstChild, {
+  const linked = !!localStorage.getItem('kiln.folder.' + P.id);
+  host.innerHTML = `${linked ? '<div class="rv-host" data-own-events></div><div class="gv-host" data-own-events></div>' : ''}<div class="scm-host" data-own-events style="${linked ? 'flex:1;min-height:0' : 'height:100%'}"></div>`;
+  if (linked) {
+    host.style.display = 'flex'; host.style.flexDirection = 'column';
+    reviewView = mountReview(host.querySelector('.rv-host'), {
+      projectId: P.id, api: { get, post }, doc: P.proj.doc, canEdit, toast, onCount: setReviewCount,
+      stage: () => { nbView?.dispose(); nbView = null; return { viewer: $('#viewer'), monaco: $('#monaco') }; }, // the diff takes the editor area
+      openFile: (path) => openFile(path),
+      confirm: (text) => new Promise((done) => {
+        confirmDialog('Reject this file?', text, 'Delete', () => done(true), 'warning');
+        // Cancel, Esc or a click outside empties the layer: that is a No (Delete answers first, before the layer change is seen).
+        const mo = new MutationObserver(() => { if (!$('#layer #dlg-ok')) { mo.disconnect(); done(false); } });
+        mo.observe($('#layer'), { childList: true, subtree: true });
+      }),
+    });
+    gitView = mountGit(host.querySelector('.gv-host'), { projectId: P.id, api: { get, post }, canEdit, toast, icon, confirm: askYes });
+  }
+  scmDispose = renderScmPage(host.querySelector('.scm-host'), {
     projectId: P.id, role: ME().role, api: { get, post, put, del }, toast, openFile: (path) => { location.hash = 'code'; openFile(path); },
     onRealtime: (fn) => rt.on('project.github', fn),
   });
@@ -818,10 +1227,11 @@ const TABS = [['profile', 'user', 'Profile'], ['members', 'users', 'Members'], [
 // Settings editor: a search box, a table of contents on the left and one row per setting.
 function renderSettings() {
   if (isPersonal() && S.settingsTab === 'members') S.settingsTab = 'profile';
+  if (auth.isLocalOnly() && S.settingsTab === 'privacy') S.settingsTab = 'profile';
   $('#v-page').innerHTML = `<div class="page-editor">
     <div class="tab-head">${icon('settings', 14)}<span>Settings</span></div>
     <div class="set-search">${icon('search', 14)}<input class="input" id="set-q" placeholder="Search settings" aria-label="Search settings"></div>
-    <div class="settings"><nav class="set-nav" aria-label="Settings sections">${TABS.filter(([k]) => !isPersonal() || k !== 'members').map(([k, , t]) => `<button class="${S.settingsTab === k ? 'on' : ''}" data-act="set-tab" data-v="${k}"${S.settingsTab === k ? ' aria-current="true"' : ''}>${t}</button>`).join('')}</nav>
+    <div class="settings"><nav class="set-nav" aria-label="Settings sections">${TABS.filter(([k]) => (!isPersonal() || k !== 'members') && (!auth.isLocalOnly() || k !== 'privacy')).map(([k, , t]) => `<button class="${S.settingsTab === k ? 'on' : ''}" data-act="set-tab" data-v="${k}"${S.settingsTab === k ? ' aria-current="true"' : ''}>${t}</button>`).join('')}</nav>
     <div class="set-main"><div class="set-in" id="set-in">${settingsBody()}</div></div></div></div>`;
   $('#set-q').addEventListener('input', applySettingsFilter);
 }
@@ -832,13 +1242,17 @@ function applySettingsFilter() {
   const host = $('#set-in'); if (!host) return;
   host.querySelectorAll('[data-set-row]').forEach((r) => { r.hidden = !!q && !r.textContent.toLowerCase().includes(q); });
   host.querySelectorAll('.set-sec').forEach((s) => { s.hidden = !!q && !s.textContent.toLowerCase().includes(q); });
+  // The search only covers this page, so say so instead of showing a blank page.
+  const none = host.querySelector('.set-none') ?? host.appendChild(Object.assign(document.createElement('p'), { className: 'muted set-none' }));
+  none.hidden = !q || [...host.querySelectorAll('[data-set-row]')].some((r) => !r.hidden);
+  none.textContent = `No settings match “${q}” on this page.`;
 }
 function settingsBody() {
   const t = S.settingsTab, me = ME();
-  if (t === 'profile') return `<div class="set-sec"><h2 class="title">Profile</h2><div class="profile">${av(D.me, 'xl', false)}<div><div class="title">${esc(me.name)}</div><div class="muted">${esc(me.email)}</div><div class="faint">${esc(me.title || '')}${me.role ? ` · ${esc(me.role)} in ${esc(project()?.name ?? '')}` : ''}</div></div></div></div>
+  if (t === 'profile') return `<div class="set-sec"><h2 class="title">Profile</h2><div class="profile">${av(D.me, 'xl', false)}<div><div class="title">${esc(me.name)}</div>${auth.isLocalOnly() ? '' : `<div class="muted">${esc(me.email)}</div>`}<div class="faint">${esc(me.title || '')}${me.role ? ` · ${esc(me.role)} in ${esc(project()?.name ?? '')}` : ''}</div></div></div></div>
     <form class="set-sec" data-form="profile"><h2 class="title">Account details</h2>
       ${setRow('Profile', 'Display Name', 'Shown to teammates in chat, on cursors and in the member list.', `<input class="input" name="name" value="${esc(me.name)}" maxlength="80" required>`)}
-      <div class="set-row" data-set-row><span class="set-meta"><span class="set-name" id="em-label"><b>Profile:</b> Email Address</span><span class="set-desc">Used to sign in and for account messages.</span></span><span class="set-ctl"><input class="input" value="${esc(me.email)}" readonly aria-readonly="true" aria-labelledby="em-label"><span class="email-status" id="email-status">${emailStatusHtml()}</span></span></div>
+      ${auth.isLocalOnly() ? '' : `<div class="set-row" data-set-row><span class="set-meta"><span class="set-name" id="em-label"><b>Profile:</b> Email Address</span><span class="set-desc">Used to sign in and for account messages.</span></span><span class="set-ctl"><input class="input" value="${esc(me.email)}" readonly aria-readonly="true" aria-labelledby="em-label"><span class="email-status" id="email-status">${emailStatusHtml()}</span></span></div>`}
       ${setRow('Profile', 'Title', 'Your role or job, shown under your name.', `<input class="input" name="title" value="${esc(me.title || '')}" maxlength="80">`)}
       ${setRow('Profile', 'Colour', 'Your colour for cursors and avatars.', `<input type="color" name="color" value="${esc(me.color)}" aria-label="Your colour for cursors and avatars">`)}
       <div class="save-bar"><button class="btn primary lg" type="submit">Save changes</button></div></form>`;
@@ -940,13 +1354,23 @@ function dialog(title, body, foot = '', wide = false, ic = 'info') {
   ($('#layer .dialog input:not([readonly]), #layer .dialog textarea') || $('#layer .dialog .dlg-f .btn.primary') || $('#layer .dialog button'))?.focus();
 }
 // Confirm dialog: "Delete" / "Cancel" style. The OK button is primary, so Enter runs it.
+// confirmDialog as a promise: true for the OK button, false for Cancel, Esc or a click outside (the layer empties).
+function askYes(title, text, okLabel) {
+  return new Promise((done) => {
+    confirmDialog(title, text, okLabel, () => done(true), 'warning');
+    const mo = new MutationObserver(() => { if (!$('#layer #dlg-ok')) { mo.disconnect(); done(false); } });
+    mo.observe($('#layer'), { childList: true, subtree: true });
+  });
+}
 function confirmDialog(title, text, okLabel, onOk, ic = 'info') {
   dialog(title, `<p>${esc(text)}</p>`, `<button class="btn primary" id="dlg-ok">${esc(okLabel)}</button><button class="btn ghost" data-act="close">Cancel</button>`, false, ic);
   $('#dlg-ok').onclick = () => { closeLayer(); onOk(); };
 }
 // One-field dialog; onOk(value) may throw to show an inline error.
-function promptDialog(title, label, value, okLabel, onOk) {
+// selectEnd: the text up to this index is selected, so the user can type over the name and keep the extension.
+function promptDialog(title, label, value, okLabel, onOk, selectEnd) {
   dialog(title, `<label class="field"><span>${esc(label)}</span><input class="input mono" id="pd" value="${esc(value)}" aria-label="${esc(label)}"></label><div class="caption" id="pd-err" role="alert" style="color:#F85149"></div>`, `<button class="btn primary" id="pd-ok">${esc(okLabel)}</button><button class="btn ghost" data-act="close">Cancel</button>`);
+  if (selectEnd != null) $('#pd').setSelectionRange(0, selectEnd);
   const go = async () => { try { await onOk($('#pd').value.trim()); closeLayer(); } catch (e) { $('#pd-err').textContent = e.message; } };
   $('#pd-ok').onclick = go;
   $('#pd').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
@@ -989,6 +1413,26 @@ function shareDialog() {
   });
 }
 
+// ---------- Chat in the side bar (src/chat/chat-view.js) ----------
+let chatView = null, chatHost = null, chatKey = '';
+function renderChat() {
+  const host = $('#view-chat'); if (!host || !P) return;
+  const mode = chatMode({ localOnly: auth.isLocalOnly(), personal: isPersonal() });
+  const alone = Object.values(U).filter((u) => u.role).length < 2; // bootstrap sets a role only for this project's members
+  const key = [P.id, mode, canEdit(), alone].join('|');
+  if (chatView && chatHost === host && chatKey === key) return;
+  chatView?.dispose();
+  chatHost = host; chatKey = key;
+  chatView = mountChatView(host, P.chat, { mode, users: U, meId: D.me, canEdit: canEdit(), alone });
+}
+function disposeChatView() { chatView?.dispose(); chatView = null; chatHost = null; chatKey = ''; }
+// A new direct message while the Chat view is not open: one entry in the notification centre and one toast. No sound.
+function notifyChat(message) {
+  const text = `New message from ${userOf(message.userId).name}`;
+  S.notifs.unshift({ type: 'chat', icon: 'message-square', text, time: nowTime(), read: false });
+  renderNotifs(); toast(text, 'message-square');
+}
+
 // ---------- Projects: connect, switch, bootstrap ----------
 // Bumped by every connectProject. A bootstrap that returns after a newer switch started is dropped, so it cannot set the old project's roles.
 let connectGen = 0;
@@ -1003,14 +1447,16 @@ async function loadBootstrap(projectId) {
 }
 function disconnectProject() {
   ++connectGen;
-  disposeScm(); historyPanel?.close(); for (const id of ['view-search', 'view-scm']) { const v = $('#' + id); if (v) v.innerHTML = ''; }
+  disposeScm(); disposeChatView(); historyPanel?.close(); for (const id of ['view-search', 'view-scm']) { const v = $('#' + id); if (v) v.innerHTML = ''; }
   if (!P) return;
   for (const off of P.offs) off();
+  P.chat?.dispose();
   rt.send({ t: 'presence.leave', projectId: P.id });
   sceneBind?.destroy(); scenePres?.dispose(); sceneBind = scenePres = null;
   preview?.dispose(); preview = null;
   P.proj.release(); P.scene?.release();
-  P = null;
+  closeAllNotebooks(); rawNotebooks.clear(); sourceSvgs.clear(); debuggerUi.setProject(null);
+  P = null; unsavedLang.clear(); extHost.teardown();
 }
 async function connectProject(id) {
   if (P?.id === id) return;
@@ -1018,19 +1464,28 @@ async function connectProject(id) {
   const gen = connectGen;
   S.project = id; localStorage.setItem('kiln.project', id);
   S.openTabs = []; S.active = null; S.openDirs = new Set(['src']);
+  setReviewCount(0);
   S.members = []; S.invites = []; S.lastInvite = null; // per-project settings; the old project's invite link must not show here
   if (!await loadBootstrap(id)) return; // a newer switch started while this one was loading
   const proj = openDoc('project:' + id);
-  P = { id, proj, scene: null, offs: [] };
+  P = { id, proj, scene: null, chat: createChatStore({ api: { get, post, patch, del }, rt, meId: D.me }), offs: [], others: new Map() };
+  setNotebookHost({ rt, toast, projectId: id, doc: proj.doc, canEdit, canRun: () => !!localStorage.getItem('kiln.folder.' + id) });
+  debuggerUi.setProject(id);
+  P.offs.push(attachChat(P.chat, { meId: D.me, sideShowingChat: () => S.leftPane === 'chat' && isWork() && !S.sideHidden, onNotice: notifyChat }));
+  if (chatMode({ localOnly: auth.isLocalOnly(), personal: isPersonal() }) === 'team') P.chat.loadProject(id).catch((e) => toast(e.message, 'triangle-alert'));
   P.offs.push(observeFiles(proj.doc, moves => {
     if (P?.proj !== proj) return;
     const next = moves.get(S.active);
     if (vsOn) for (const old of moves.keys()) ed.closeModel(old); // its tab would write the old name back
     S.openTabs = S.openTabs.map(path => moves.get(path) ?? path);
+    for (const [from, to] of moves) if (isUntitled(from)) ed?.moveModel(from, to); // saved under a name: keep its model
+    for (const [from, to] of moves) debuggerUi.moveFile(from, to); // breakpoints go with a renamed file
     if (next) openFile(next);
     const files = filesMap(proj.doc);
-    for (const path of [...S.openTabs]) if (!files.has(path)) closeTab(path);
+    for (const path of [...unsavedLang.keys()]) if (!files.has(path)) unsavedLang.delete(path); // renamed or deleted
+    for (const path of [...S.openTabs]) if (!files.has(path) && !P.others.has(path)) closeTab(path);
     renderTree(); renderTabs();
+    extHost.notify('files:changed');
   }));
   const onAware = () => syncViewers();
   proj.awareness.on('change', onAware); P.offs.push(() => proj.awareness.off('change', onAware));
@@ -1041,7 +1496,11 @@ async function connectProject(id) {
   if (M) M.reattach();
   if (await proj.whenSynced === false) return;
   if (gen !== connectGen) return;
-  renderTree();
+  if (localStorage.getItem('kiln.folder.' + id)) loadFolderFiles(id);
+  // Unnamed files stay in the project, so they reopen as tabs: their text is never out of sight.
+  for (const path of filesMap(proj.doc).keys()) if (isUntitled(path) && !S.openTabs.includes(path)) S.openTabs.push(path);
+  renderTree(); renderTabs();
+  extHost.load(id);
   openFirstFile();
 }
 function openFirstFile() {
@@ -1051,7 +1510,7 @@ function openFirstFile() {
   if (first) openFile(first);
 }
 // ---------- Router ----------
-const isWork = () => ['code', 'search', 'scm', 'ext'].includes(S.route);
+const isWork = () => ['code', 'search', 'scm', 'debug', 'extensions', 'modeler', 'chat'].includes(S.route);
 function route() {
   const link = takeEmailLink(location, history); // strips the token from the URL at once
   if (link && handleEmailLink(link)) return;
@@ -1066,7 +1525,7 @@ function route() {
   if (location.hash.slice(1) !== r && !(r === 'prefs' && location.hash === '#members')) history.replaceState(null, '', '#' + r);
   S.route = r;
   const app = $('#app');
-  if (r === 'signin') { disconnectProject(); bg3d?.dispose(); bg3d = null; runPanel?.dispose(); runPanel = null; historyPanel?.dispose(); historyPanel = null; M?.dispose(); M = mP = assetClient = null; app.innerHTML = signinHtml(); initSigninArt(); loadProviders(); return; }
+  if (r === 'signin') { disconnectProject(); bg3d?.dispose(); bg3d = null; runPanel?.dispose(); runPanel = null; apiTester = null; historyPanel?.dispose(); historyPanel = null; M?.dispose(); M = mP = assetClient = null; app.innerHTML = signinHtml(); initSigninArt(); loadProviders(); return; }
   if (!$('.shell')) { signinBg3d?.dispose(); signinBg3d = null; app.innerHTML = shellHtml(); ensureBg3d(); initDivider(); initShell(); renderNotifs(); renderOnline(); }
   closeLayer();
   const work = isWork();
@@ -1075,13 +1534,15 @@ function route() {
   applySideVisibility();
   markRail();
   if (work) {
-    if (r === 'search' || r === 'scm' || r === 'ext') S.leftPane = r;
+    if (['search', 'scm', 'debug', 'extensions', 'chat'].includes(r)) S.leftPane = r;
     else if (r === 'code') S.leftPane = 'explorer';
     ensureBg3d();
     ensureEditor().then(() => { if (S.active) ed.openInEditor(S.active); }).catch((e) => toast(`The editor could not start: ${e.message}`, 'triangle-alert'));
     ensureRunPanel();
+    ensureExtView();
     renderTree(); renderTabs(); renderLeftPane();
   } else M?.pause(true);
+  if (r === 'modeler') { S.pane = '3d'; setModel('full'); } else if (S.model === 'full') setModel('off'); // the modeler opens full, and leaving it gives the editor back
   if (r === 'code' && S.model !== 'off' && S.pane === '3d') M?.pause(false);
   if (r === 'prefs') loadSettingsData();
   ({ hub: renderHub, prefs: renderSettings }[r])?.();
@@ -1089,18 +1550,19 @@ function route() {
 function markRail() {
   const items = $('#rail-items'); if (items) { const h = railHtml(); if (items.dataset.h !== h) { items.innerHTML = h; items.dataset.h = h; } }
   let k = S.route === 'prefs' ? (S.settingsTab === 'profile' ? 'profile' : 'prefs') : S.route;
-  if (isWork()) k = ['search', 'scm', 'ext'].includes(S.leftPane) ? S.leftPane : 'code';
-  $$('.rail a').forEach((a) => { const on = a.dataset.r === k && (k !== 'ext' || (a.dataset.view ?? null) === extView); a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  if (isWork()) k = S.route === 'modeler' ? 'modeler' : ['search', 'scm', 'debug', 'extensions', 'chat'].includes(S.leftPane) ? S.leftPane : 'code';
+  $$('.rail a').forEach((a) => { const on = a.dataset.r === k && (k !== 'extensions' || (a.dataset.view ?? null) === vsView); a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  paintChatBadge(P?.chat);
 }
 // Side bar (primary) visibility: hidden by Ctrl+B or by clicking the active activity bar icon; always hidden where there is no side bar.
 function applySideVisibility() {
-  const show = isWork() && !S.sideHidden;
+  const show = isWork() && S.route !== 'modeler' && !S.sideHidden; // the 3D modeler takes the whole width
   $('#sidebar').hidden = !show; $('#sash-side').hidden = !show;
   markRail();
 }
 // The side bar belongs to the project views; the Welcome and Settings pages have none, so say so instead of doing nothing.
 function toggleSideBar() {
-  if (!isWork()) return toast('The side bar opens in Explorer, Search and Source Control.', 'info');
+  if (!isWork()) return toast('The side bar opens in Explorer, Search, Source Control and Chat.', 'info');
   S.sideHidden = !S.sideHidden; applySideVisibility();
 }
 // Shows one activity view: code | search | scm.
@@ -1178,24 +1640,30 @@ const A = {
   collapse: () => { closeLayer(); S.openDirs.clear(); renderTree(); },
   'exp-sec': (b) => { expOpen[b.dataset.v] = !expOpen[b.dataset.v]; renderTree(); },
   'explorer-more': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="new-file">${icon('file-plus', 15)} New File</button><button role="menuitem" data-act="collapse">${icon('copy-minus', 15)} Collapse Folders in Explorer</button></div>`, 'right'),
-  'editor-more': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="close-all">${icon('x', 15)} Close All Editors</button></div>`, 'right'),
+  'editor-more': (b) => popover(b, `<div class="menu" role="menu">${isSvg(S.active) && sourceSvgs.has(S.active) ? `<button role="menuitem" data-act="svg-picture">${icon('eye', 15)} View Picture</button>` : ''}<button role="menuitem" data-act="close-all">${icon('x', 15)} Close All Editors</button></div>`, 'right'),
+  'svg-picture': () => { closeLayer(); if (S.active) { sourceSvgs.delete(S.active); openFile(S.active); } },
   'close-all': () => { closeLayer(); closeAllTabs(); },
-  'new-file': () => newUntitled(),
+  'new-file': () => newTextFile(),
   'file-menu': (b) => popover(b, `<div class="menu" role="menu"><button role="menuitem" data-act="file-history" data-path="${esc(b.dataset.path)}">${icon('history', 15)} File history</button><button role="menuitem" data-act="file-rename" data-path="${esc(b.dataset.path)}">${icon('pencil', 15)} Rename</button><button role="menuitem" data-act="file-delete" data-path="${esc(b.dataset.path)}">${icon('trash-2', 15)} Delete</button></div>`),
-  'file-rename': (b) => { const from = b.dataset.path; closeLayer(); promptDialog('Rename file', 'New path', from, 'Rename', (to) => { if (to === from) return; checkPath(to); if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists'); renameFile(P.proj.doc, from, to); }); },
+  'file-rename': (b) => { const from = b.dataset.path; closeLayer(); promptDialog('Rename file', 'New path', from, 'Rename', (to) => { to = nameToSave(to, ''); if (to === from) return; if (filesMap(P.proj.doc).has(to)) throw new Error('That file already exists'); renameFile(P.proj.doc, from, to); }); },
   'history-open': () => { if (P) ensureHistory().open(S.active); },
   'file-history': (b) => { closeLayer(); if (P) ensureHistory().open(b.dataset.path); },
   'file-delete': (b) => { const p = b.dataset.path; closeLayer(); confirmDialog(`Are you sure you want to delete '${p.split('/').pop()}'?`, 'This action is irreversible!', 'Delete', () => { deleteFile(P.proj.doc, p); toast(`${p} deleted`); }, 'warning'); },
   file: (b) => openFile(b.dataset.path),
   goto: async (b) => { await openFile(b.dataset.path); ed?.reveal(+b.dataset.line, +b.dataset.col || 1); },
   'close-tab': (b) => closeTab(b.dataset.path),
-  'run-file': () => { if (UNTITLED.test(S.active ?? '')) { toast('Name the file first (for example main.py), then run it.', 'info'); return saveAs(); } ensureRunPanel().run(); },
+  'run-file': async () => { if (!P) return; await showCode(); ensureRunPanel().run(); },
+  'ext-status': (b) => { S.sideHidden = false; S.leftPane = 'extensions'; if (location.hash.slice(1) !== 'extensions') location.hash = 'extensions'; else route(); ensureExtView()?.openPanel(b.dataset.id); },
+  'set-language': () => { if (P && isUntitled(S.active)) pickUntitledLanguage(S.active); },
   'preview-open': () => openPreview(),
   'add-menu': (b) => popover(b, `<div class="menu" role="menu">${PRIMS.map(([p, ic]) => `<button data-act="prim" data-v="${p}" role="menuitem">${icon(ic, 15)} ${p[0].toUpperCase() + p.slice(1)}</button>`).join('')}</div>`),
   prim: async (b) => { closeLayer(); if (!canEdit()) return toast('Viewers can’t edit the scene', 'info'); (await ensureModeler()).add(b.dataset.v); },
   tmode: (b) => { $$('#tmode button').forEach((x) => x.classList.toggle('on', x === b)); M?.setMode(b.dataset.v === 'select' ? 'translate' : b.dataset.v); },
   snap: (b) => { const on = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', on); b.classList.toggle('on', on); M?.setSnap(on); },
   space: (b) => { b.parentNode.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); M?.setSpace(b.dataset.v); },
+  'model-open': () => { location.hash = 'modeler'; },
+  'model-close': () => { setModel('off'); if (S.route === 'modeler') location.hash = 'code'; },
+  mview: (b) => setModel(b.dataset.v),
   'm-undo': () => { if (!canEdit()) return; sceneBind?.undo(); renderProps(); },
   'm-redo': () => { if (!canEdit()) return; sceneBind?.redo(); renderProps(); },
   osel: (b) => M.select(byId(b.dataset.id)),
@@ -1263,7 +1731,7 @@ const A = {
     if (!token) throw new Error('That isn’t a Kiln invite link');
     location.hash = 'invite=' + token;
   }),
-  'ws-menu': (b) => popover(b, `<div class="menu" role="menu">${sortProjects(D.projects).map((p) => `<button role="menuitem" data-act="open-project" data-id="${esc(p.id)}">${icon(p.personal ? 'user' : p.icon || 'code-xml', 15)} ${esc(projectLabel(p))}${p.id === S.project ? `<span style="margin-left:auto">${icon('check', 14)}</span>` : ''}</button>`).join('')}<hr><button role="menuitem" data-act="new-project">${icon('plus', 15)} New Project...</button><button role="menuitem" data-act="go" data-v="hub">${icon('layout-grid', 15)} All projects</button><button role="menuitem" data-act="sign-out">${icon('log-out', 15)} Sign out</button></div>`),
+  'ws-menu': (b) => popover(b, `<div class="menu" role="menu">${sortProjects(D.projects).map((p) => `<button role="menuitem" data-act="open-project" data-id="${esc(p.id)}">${icon(p.personal ? 'user' : p.icon || 'code-xml', 15)} ${esc(projectLabel(p))}${p.id === S.project ? `<span style="margin-left:auto">${icon('check', 14)}</span>` : ''}</button>`).join('')}<hr><button role="menuitem" data-act="new-project">${icon('plus', 15)} New Project...</button><button role="menuitem" data-act="go" data-v="hub">${icon('layout-grid', 15)} All projects</button>${auth.isLocalOnly() ? '' : `<button role="menuitem" data-act="sign-out">${icon('log-out', 15)} Sign out</button>`}</div>`),
   go: (b) => { closeLayer(); location.hash = b.dataset.v; },
   toast: (b) => toast(b.dataset.msg, 'info'),
   close: () => closeLayer(),
@@ -1286,9 +1754,10 @@ function signOutLocal() {
 
 // Explorer and editor commands for the shared registry (menus, keys, palette). VS Code ids and default keys.
 registerCommands([
-  { id: 'workbench.action.files.newFile', title: 'New Untitled File', category: 'File', keys: 'Ctrl+Alt+N', when: () => !!P, run: newUntitled },
+  { id: 'workbench.action.files.newFile', title: 'New Text File', category: 'File', keys: 'Ctrl+Alt+N', when: () => !!P, run: newTextFile },
+  { id: 'kiln.writeAndRun', title: 'Write and Run Code', category: 'File', when: () => !!P, run: newUntitled },
   { id: 'workbench.action.files.openFile', title: 'Open File...', category: 'File', when: () => !!P, run: () => pickFromPc(false) },
-  { id: 'workbench.action.files.openFolder', title: 'Open Folder...', category: 'File', when: () => !!P, run: () => pickFromPc(true) },
+  { id: 'workbench.action.files.openFolder', title: 'Open Folder...', category: 'File', when: () => !!P || !!window.kilnDesktop, run: openFolder },
   { id: 'workbench.action.files.save', title: 'Save', category: 'File', keys: 'Ctrl+S', when: () => !!P, run: saveFile },
   { id: 'workbench.action.files.saveAs', title: 'Save As...', category: 'File', keys: 'Ctrl+Shift+S', when: () => !!P && !!S.active, run: () => saveAs() },
   { id: 'workbench.action.closeActiveEditor', title: 'Close Editor', category: 'View', keys: 'Ctrl+W', when: () => !!S.active, run: () => closeTab(S.active) },
@@ -1302,13 +1771,13 @@ document.addEventListener('click', (e) => {
   // The icon of the view you are in toggles the side bar, as in VS Code.
   if (railLink && isWork() && railLink.classList.contains('on')) { e.preventDefault(); toggleSideBar(); return; }
   if (railLink) S.sideHidden = false;
-  if (railLink?.dataset.r === 'ext') {
+  if (railLink?.dataset.r === 'extensions' && vsOn) {
     if (railLink.dataset.where === 'aux') { e.preventDefault(); ed.openView(railLink.dataset.view, 'aux'); return; }
-    extView = railLink.dataset.view ?? null;
+    vsView = railLink.dataset.view ?? null;
   }
   if (railLink && isWork()) {
     const r = railLink.dataset.r;
-    if (r === 'ext' && S.leftPane === 'ext') { e.preventDefault(); applySideVisibility(); renderExt(); return; }
+    if (r === 'extensions' && S.leftPane === 'extensions' && vsOn) { e.preventDefault(); applySideVisibility(); renderExt(); return; }
     if (r === 'code' && S.leftPane !== 'explorer') { e.preventDefault(); S.leftPane = 'explorer'; S.route = 'code'; history.replaceState(null, '', '#code'); renderLeftPane(); return; }
   }
   const b = e.target.closest('[data-own-events]') ? null : e.target.closest('[data-act]');
@@ -1320,8 +1789,9 @@ document.addEventListener('click', (e) => {
 });
 // Capture phase: Monaco handles Ctrl+Enter itself (insert line below) and stops propagation.
 document.addEventListener('keydown', (e) => {
-  // Chat (.ch-cmp) and AI (.composer) composers send on Enter, so Ctrl+Enter stays theirs.
-  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && isWork() && P && !e.target.closest?.('.composer, .ch-cmp')) { e.preventDefault(); e.stopPropagation(); ensureRunPanel().run(); }
+  // Chat (.ch-cmp) and AI (.composer) composers send on Enter, and a notebook (.nb) runs its cell, so Ctrl+Enter stays theirs. Off the code view it runs
+  // only when no field has focus, so typing elsewhere is not hijacked.
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && P && !e.target.closest?.('.composer, .ch-cmp, .nb') && (isWork() || !e.target.closest?.('input, textarea, select, [contenteditable]'))) { e.preventDefault(); e.stopPropagation(); A['run-file'](); }
 }, true);
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('#layer')?.innerHTML) { closeLayer(); return; }
@@ -1413,6 +1883,12 @@ document.addEventListener('drop', (e) => { const v = e.dataTransfer.getData('tex
 // ---------- Realtime pushes ----------
 rt.on('presence.update', (m) => { if (m.projectId !== S.project) return; S.online = m.online; for (const u of Object.values(U)) u.online = m.online.includes(u.id); renderOnline(); });
 rt.on('notification', (n) => { S.notifs.unshift(n); renderNotifs(); toast(n.text, n.icon || 'bell'); });
+rt.on('folder.review', (m) => {
+  if (m.projectId !== P?.id) return;
+  if (m.added) toast(`${m.added === 1 ? 'A file' : `${m.added} files`} changed outside Kiln. Review in Source Control to accept or reject.`, 'git-compare');
+  if (reviewView) reviewView.refresh(); else loadReviewCount(m.projectId);
+});
+rt.on('folder.status', (m) => { if (m.projectId !== P?.id) return; if (m.files) setFolderFiles(m.files); for (const t of folderStatusToasts(m)) toast(t.text, t.icon); });
 rt.on('project.member', async (m) => {
   if (m.projectId !== S.project) return;
   if (m.userId === D.me && !m.role) { if (S.leaving !== m.projectId) toast('You were removed from this project', 'triangle-alert'); return afterProjectGone(); }
@@ -1433,7 +1909,7 @@ registerCommands([
   { id: 'notifications.toggleList', title: 'Toggle Notifications', category: 'Notifications', run: () => toggleNotifs() },
   { id: 'notifications.toggleDoNotDisturbMode', title: 'Toggle Do Not Disturb Mode', category: 'Notifications', run: () => A['notif-dnd']() },
   { id: 'notifications.clearAll', title: 'Clear All Notifications', category: 'Notifications', run: () => A['notif-clear']() },
-  { id: 'kiln.signOut', title: 'Sign Out', category: 'Kiln', run: () => A['sign-out']() },
+  { id: 'kiln.signOut', title: 'Sign Out', category: 'Kiln', when: () => !auth.isLocalOnly(), run: () => A['sign-out']() },
   { id: 'kiln.github.import', title: 'Import from GitHub...', category: 'Kiln', run: () => A['gh-import']() },
 ]);
 setTheme(getTheme());
@@ -1451,6 +1927,7 @@ async function ensurePersonal() {
 async function boot() {
   const frag = auth.consumeAuthFragment?.();
   if (frag?.error) toast(frag.error === 'email_in_use' ? 'An account with this email already exists. Sign in with your password.' : `Sign-in failed (${frag.error})`, 'triangle-alert');
+  await auth.ensureLocalSession(); // desktop app on This computer: opens as its one local account, no sign-in
   if (!getToken()) return route();
   try {
     rt.connect();
@@ -1461,6 +1938,7 @@ async function boot() {
       try { const r = await post(`/api/invites/${encodeURIComponent(invite)}/accept`); target = r.projectId ?? target; toast('You joined the project'); }
       catch (e) { toast(`Invite: ${e.message}`, 'triangle-alert'); }
     }
+    await auth.me(); // sets local mode before the shell is built
     await loadBootstrap(null);
     const personal = await ensurePersonal(); // every user has one, so the switcher always lists it
     target = pickStartProject(D.projects, target) ?? personal;
@@ -1468,7 +1946,7 @@ async function boot() {
     if (target) await connectProject(target);
     renderNotifs(); renderOnline();
     // Welcome opens at start while "Show welcome page on startup" is on (the default, as in VS Code); otherwise straight to the editor.
-    if (location.hash === '#signin' || !location.hash) location.hash = target && !showOnStartup() ? 'code' : 'hub';
+    if (location.hash === '#signin' || !location.hash) location.hash = target && (auth.isLocalOnly() || !showOnStartup()) ? 'code' : 'hub';
     route();
     openFirstFile(); // connectProject skipped it while the start page was still showing
     loadAccount(); // fills the verification banner once the shell exists
@@ -1497,8 +1975,10 @@ function registerShellCommands() {
     { id: 'workbench.view.explorer', title: 'Show Explorer', category: 'View', keys: 'Ctrl+Shift+E', when: () => !!P, run: () => showView('code') },
     { id: 'workbench.view.search', title: 'Show Search', category: 'View', keys: 'Ctrl+Shift+F', when: () => !!P, run: () => showView('search') },
     { id: 'workbench.view.scm', title: 'Show Source Control', category: 'View', keys: 'Ctrl+Shift+G', when: () => !!P, run: () => showView('scm') },
-    { id: 'workbench.view.extensions', title: 'Show Extensions', category: 'View', keys: 'Ctrl+Shift+X', when: () => !!P, run: () => { extView = null; showView('ext'); renderExt(); } },
-    { id: 'kiln.signOut', title: 'Sign Out', category: 'File', run: () => A['sign-out']() },
+    { id: 'kiln.apiTester.open', title: 'Open API Tester', category: 'View', when: () => !!P, run: () => ensureRunPanel().show('api') },
+    { id: 'workbench.view.chat', title: 'Chat: Open Chat', category: 'View', keys: 'Ctrl+Alt+I', when: () => !!P, run: () => showView('chat') },
+    { id: 'workbench.view.extensions', title: 'Show Extensions', category: 'View', keys: 'Ctrl+Shift+X', when: () => !!P, run: () => { vsView = null; showView('extensions'); } },
+    { id: 'kiln.signOut', title: 'Sign Out', category: 'File', when: () => !auth.isLocalOnly(), run: () => A['sign-out']() },
     { id: 'kiln.help.shortcuts', title: 'Keyboard Shortcuts', category: 'Help', run: showShortcuts },
     { id: 'kiln.help.about', title: 'About Kiln', category: 'Help', run: showAbout },
   ]);

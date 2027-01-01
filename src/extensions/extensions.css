@@ -1,0 +1,41 @@
+/* Extensions side bar view (panel.js), styled like VS Code's Extensions view, with the app's tokens. */
+#view-ext { flex: 1; display: flex; flex-direction: column; min-height: 0; font-size: 12px; color: var(--text); }
+#view-ext[hidden] { display: none; }
+#view-ext .ext-view { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+#view-ext .ext-view[hidden] { display: none; }
+#view-ext .ext-search-row { padding: 0 8px 8px; }
+#view-ext .ext-search { height: 26px; font-size: 12px; background: var(--bg-input); border-color: transparent; width: 100%; }
+#view-ext .ext-search:focus { border-color: var(--accent); box-shadow: none; }
+#view-ext .ext-list { flex: 1; overflow: auto; min-height: 0; display: flex; flex-direction: column; padding-bottom: 8px; }
+#view-ext .ext-sec { display: flex; flex-direction: column; }
+#view-ext .ext-sec-h { display: flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px 0 2px; color: var(--text); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0; text-align: left; }
+#view-ext .ext-sec-h:hover { background: var(--bg-elev); }
+#view-ext .ext-sec-h .badge { height: 16px; padding: 0 6px; font-size: 10px; margin-left: 4px; }
+#view-ext .ext-item { display: flex; gap: 10px; padding: 8px 10px 10px 12px; }
+#view-ext .ext-item:hover { background: var(--bg-elev); }
+#view-ext .ext-ico { width: 42px; height: 42px; flex: none; display: grid; place-items: center; border-radius: var(--r-sm); background: var(--bg-elev); color: var(--accent-h); }
+#view-ext .ext-item.is-on .ext-ico { background: var(--bg-sel); }
+#view-ext .ext-body { flex: 1; min-width: 0; display: grid; gap: 2px; align-content: start; }
+#view-ext .ext-line1 { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+#view-ext .ext-name { font-weight: 700; color: var(--text); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#view-ext .ext-ver { font-size: 11px; color: var(--text-3); white-space: nowrap; }
+#view-ext .ext-desc { color: var(--text-2); font-size: 12px; line-height: 16px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+#view-ext .ext-pub { color: var(--text-3); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#view-ext .ext-acts { display: flex; align-items: center; gap: 4px; margin-top: 4px; flex-wrap: wrap; }
+#view-ext .ext-acts .btn { height: 22px; padding: 0 8px; font-size: 11px; }
+#view-ext .ext-acts .btn:disabled { opacity: .5; cursor: not-allowed; }
+#view-ext .ext-note { font-size: 11px; line-height: 15px; color: var(--text-3); }
+#view-ext .ext-err { color: var(--danger); }
+#view-ext .ext-empty { padding: 6px 12px 8px 42px; font-size: 11px; color: var(--text-3); text-align: left; }
+#view-ext .ext-panel-view { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+#view-ext .ext-panel-title { font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: 4px; }
+#view-ext .ext-frames { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+#view-ext .ext-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: transparent; }
+#view-ext .ext-frame[hidden] { display: none; }
+#view-ext .ext-frame:not([hidden]) { display: block; }
+.sb-ext-items { display: inline-flex; align-items: center; gap: 2px; }
+.sb-ext-item { font-family: var(--mono); }
+.dialog .ext-code { max-height: 220px; overflow: auto; margin: 8px 0 0; padding: 8px; background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--r-sm); font: 11px/1.45 var(--mono); color: var(--text-2); white-space: pre; }
+.dialog .ext-perms { margin: 4px 0 8px 18px; padding: 0; display: grid; gap: 2px; }
+.dialog .caption { font-size: 12px; color: var(--text-3); margin: 0 0 4px; }
+#view-ext .ext-back-ic { transform: rotate(180deg); }

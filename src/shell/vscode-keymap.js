@@ -50,14 +50,25 @@ export const VSCODE_KEYMAP = [
   { id: 'workbench.view.search', keys: 'Ctrl+Shift+F', label: 'View: Show Search' },
   { id: 'workbench.view.scm', keys: 'Ctrl+Shift+G', label: 'View: Show Source Control' },
   { id: 'workbench.view.extensions', keys: 'Ctrl+Shift+X', label: 'View: Show Extensions' },
+  { id: 'workbench.view.chat', keys: 'Ctrl+Alt+I', label: 'Chat: Open Chat' },
   { id: 'workbench.view.debug', keys: 'Ctrl+Shift+D', label: 'View: Show Run and Debug' },
   { id: 'workbench.action.output.toggleOutput', keys: 'Ctrl+Shift+U', label: 'View: Toggle Output' },
   { id: 'workbench.actions.view.problems', keys: 'Ctrl+Shift+M', label: 'View: Show Problems' },
   // Terminal
   { id: 'workbench.action.terminal.toggleTerminal', keys: 'Ctrl+`', label: 'Terminal: Toggle Terminal' },
   { id: 'workbench.action.terminal.new', keys: 'Ctrl+Shift+`', label: 'Terminal: Create New Terminal' },
-  // Run: Kiln's Run has no VS Code id; F5 is VS Code's Start Debugging key
-  { id: 'kiln.run', vscodeId: 'workbench.action.debug.start', keys: 'F5', label: 'Debug: Start Debugging' },
+  { id: 'workbench.action.toggleFullScreen', keys: 'F11', label: 'View: Toggle Full Screen' },
+  // Run and Debug. Kiln's Run is VS Code's Run Without Debugging; F5 debugs a Python or JavaScript file, and runs others.
+  { id: 'kiln.run', vscodeId: 'workbench.action.debug.run', keys: 'Ctrl+F5', label: 'Debug: Run Without Debugging' },
+  { id: 'workbench.action.debug.start', keys: 'F5', label: 'Debug: Start Debugging' },
+  { id: 'workbench.action.debug.continue', keys: 'F5', label: 'Debug: Continue' },
+  { id: 'workbench.action.debug.pause', keys: 'F6', label: 'Debug: Pause' },
+  { id: 'workbench.action.debug.stepOver', keys: 'F10', label: 'Debug: Step Over' },
+  { id: 'workbench.action.debug.stepInto', keys: 'F11', label: 'Debug: Step Into' },
+  { id: 'workbench.action.debug.stepOut', keys: 'Shift+F11', label: 'Debug: Step Out' },
+  { id: 'workbench.action.debug.stop', keys: 'Shift+F5', label: 'Debug: Stop' },
+  { id: 'workbench.action.debug.restart', keys: 'Ctrl+Shift+F5', label: 'Debug: Restart' },
+  { id: 'editor.debug.action.toggleBreakpoint', keys: 'F9', label: 'Debug: Toggle Breakpoint' },
 ];
 
 // Kiln keys that differ from VS Code on purpose or for now. The test reports these and accepts them.

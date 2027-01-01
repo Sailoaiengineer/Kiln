@@ -2,21 +2,30 @@
 // A run belongs to the socket that started it: output and exit go only there, and closing that socket kills it.
 // Every run is announced to project:<id> (run.started / run.finished) so teammates see who is running what.
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HttpError, str } from '../../lib/http.js';
 import { requireRole, newId } from '../../lib/access.js';
-import { LANGUAGES, detectLanguage, planRun, availability } from './languages.js';
+import { LANGUAGES, detectLanguage, planRun, availability, stageUnnamed } from './languages.js';
 import { parseDiagnostics } from './diagnostics.js';
 import { createSandbox, blockedAncestor, missingImages } from './sandbox.js';
 import { initPreview } from './preview.js';
 import { initFormat } from './format.js';
 import { initTerminal } from './terminal.js';
+import { keepRunFiles } from './keep.js';
 
 const MAX_RUNS_PER_USER = 2;
+const ENTRY_WAIT_MS = 3000;
 const MAX_RUNS_PER_PROJECT = 6;
 const PARSE_CAP = 1024 * 1024; // chars of output kept for diagnostics; the live stream is not capped here
 const LIMITS = { outputBytes: 1024 * 1024, pids: 64, fileMb: 50 };
+// On This computer (config.localSignIn) the program is the user's own: it may run for as long as they like (Stop ends it) and
+// wait for typed input, and a whole opened folder may go with it. A shared server keeps the short limits. Compiles keep theirs.
+const DAY_MS = 24 * 60 * 60 * 1000;
+export const runLimits = (local, steps) => (local
+  ? { limits: { ...LIMITS, totalBytes: 100 * 1024 * 1024 }, steps: steps.map((s) => (s.label === 'run' ? { ...s, timeoutMs: DAY_MS } : s)) }
+  : { limits: LIMITS, steps });
 export const SHELL_IDLE_MS = 15 * 60 * 1000; // a docker terminal with no keystrokes for this long is closed (container removed)
 const SHELL_MEM_MB = 512;
 const SHELL_SYNC_MS = 300;
@@ -36,14 +45,39 @@ function parseArgs(v) {
 }
 
 // listener: { output(runId, stream, data), exit(runId, result) }. Returns { runId, language, handle }.
-async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, args, listener }) {
+// `asLanguage` (optional) runs an unnamed file as that language from a staged copy; the output and diagnostics name `entry`.
+// `entrySha` (optional): SHA-256 of the entry's text (LF line ends) as the person sees it. Their last keystrokes may still be on the way.
+async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, args, asLanguage, entrySha, listener }) {
   requireRole(ctx.db, projectId, user.id, 'Editor');
-  const files = await ctx.services.sync.getProjectFiles(projectId);
+  let files = await ctx.services.sync.getProjectFiles(projectId);
+  const current = () => entrySha === undefined || (files.has(entry) && createHash('sha256').update(files.get(entry).replace(/\r\n/g, '\n')).digest('hex') === entrySha);
+  for (const end = Date.now() + ENTRY_WAIT_MS; !current();) {
+    if (Date.now() > end) throw new HttpError(409, 'Your last changes have not arrived yet, so nothing was run. Press Run again.');
+    await new Promise((r) => setTimeout(r, 25));
+    files = await ctx.services.sync.getProjectFiles(projectId);
+  }
   if (!files.has(entry)) throw new HttpError(400, `No such file: ${entry}`);
-  const language = detectLanguage(entry, files);
+  let language = detectLanguage(entry, files);
+  let staged = null;
+  if (asLanguage !== undefined) {
+    if (!LANGUAGES.some((l) => l.id === asLanguage)) throw new HttpError(400, `Unknown language: ${asLanguage}`);
+    language = asLanguage;
+    staged = stageUnnamed(language, entry, files);
+  }
   if (!language) throw new HttpError(400, `${entry} is not a file in a language Kiln can run`);
+  // The name the program sees (staged) and the name the user sees (entry) differ only for an unnamed file.
+  const runFiles = staged?.files ?? files;
+  const runEntry = staged?.entry ?? entry;
+  // Only where the toolchain prints an error location is the staged name changed (`"main.py", line 3`, `main.c:3:5`, `main.cs(3,5)`).
+  // Every other word, including the program's own prints, is passed on as written.
+  // shortcut: a program that prints text shaped like one of those locations is renamed too; a name split across two output chunks is not (diagnostics are parsed from the raw text).
+  const stagedAt = staged && new RegExp(`(?<![\\w.-])${runEntry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?="?(?:,? line \\d| on line \\d|: line \\d| line \\d|:\\d|\\(\\d))`, 'g');
+  const shown = (text) => (stagedAt ? text.replace(stagedAt, entry) : text);
   const toolchain = (await languages(ctx, sandbox)).find((l) => l.id === language);
   if (!toolchain?.available) throw new HttpError(400, `${toolchain?.name ?? language} is not installed on this computer (or not on PATH). Install it, restart Kiln, and run again.`);
+  // A linked folder's binary files, read-only copies for the program. Read before the limit checks below, which
+  // run synchronously up to runs.set, so concurrent starts still cannot both pass.
+  const folderBinaries = await ctx.services.folder.binariesFor(projectId, new Set(files.keys()));
   if ([...runs.values()].filter((r) => r.userId === user.id).length >= MAX_RUNS_PER_USER) {
     throw new HttpError(429, `You already have ${MAX_RUNS_PER_USER} runs going. Wait for one to finish or stop it.`);
   }
@@ -56,12 +90,18 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
   let kept = '';
   const onOutput = (stream, data) => {
     if (kept.length < PARSE_CAP) kept += data.slice(0, PARSE_CAP - kept.length);
-    listener.output(runId, stream, data);
+    listener.output(runId, stream, shown(data));
   };
   let handle;
   try {
-    const plan = planRun(language, entry, files, args);
-    handle = sandbox.run({ files, steps: plan.steps, limits: LIMITS, image: plan.image, env: { ...hostEnv(ctx), ...plan.env }, onOutput });
+    const plan = planRun(language, runEntry, runFiles, args);
+    handle = sandbox.run({
+      files: runFiles, ...runLimits(ctx.config.localSignIn, plan.steps), image: plan.image, env: { ...hostEnv(ctx), ...plan.env }, onOutput,
+      extraFiles: folderBinaries.files,
+      onInputWait: () => listener.waiting?.(runId),
+      // What the run step leaves behind is kept (see keep.js). Called with the work folder before it is deleted.
+      onRunStep: (workdir, before) => keepRunFiles({ ctx, workdir, before, projectId, userId: user.id, startFiles: files, startBinaries: folderBinaries.shas, stagedName: staged ? runEntry : null }),
+    });
   } catch (e) {
     throw new HttpError(400, e.message); // planRun and the sandbox reject bad input with plain errors
   }
@@ -70,7 +110,8 @@ async function startRun(ctx, runs, sandbox, { user, client, projectId, entry, ar
 
   const finish = (result) => {
     runs.delete(runId);
-    listener.exit(runId, { ...result, diagnostics: parseDiagnostics(language, kept, handle.workdir) });
+    const diagnostics = parseDiagnostics(language, kept, handle.workdir).map((d) => ({ ...d, file: d.file === runEntry ? entry : d.file }));
+    listener.exit(runId, { ...result, diagnostics });
     ctx.hub.publish(`project:${projectId}`, { t: 'run.finished', projectId, userId: user.id, runId, entry, code: result.code ?? null, signal: result.signal ?? null, timedOut: !!result.timedOut });
   };
   handle.done.then(finish, (e) => {
@@ -174,16 +215,23 @@ export default {
         case 'run.start': {
           const projectId = str(msg.projectId, 'projectId', { max: 100 });
           const entry = str(msg.entry, 'entry', { max: 500 });
+          const asLanguage = str(msg.language, 'language', { max: 50, optional: true });
+          const entrySha = str(msg.sha, 'sha', { max: 64, optional: true });
           const listener = {
             output: (runId, stream, data) => client.send({ t: 'run.output', runId, stream, data }),
+            waiting: (runId) => client.send({ t: 'run.waiting', runId }), // the program reads its input now
             exit: (runId, result) => client.send({ t: 'run.exit', runId, ...result }),
           };
-          const { runId, language } = await startRun(ctx, runs, sandbox, { user, client, projectId, entry, args: parseArgs(msg.args), listener });
+          const { runId, language } = await startRun(ctx, runs, sandbox, { user, client, projectId, entry, args: parseArgs(msg.args), asLanguage, entrySha, listener });
           return { runId, language };
         }
         case 'run.stdin': {
           const data = str(msg.data, 'data', { max: 65536 });
           ownRun(runs, msg.runId, user.id).handle.write(data);
+          return {};
+        }
+        case 'run.stdin.end': {
+          ownRun(runs, msg.runId, user.id).handle.closeStdin();
           return {};
         }
         case 'run.kill': {

@@ -31,7 +31,7 @@ export function wsClient(port, token) {
   ws.on('message', (d) => {
     const m = JSON.parse(d.toString());
     const i = waiters.findIndex((w) => w.pred(m));
-    if (i >= 0) waiters.splice(i, 1)[0].resolve(m); else queue.push(m);
+    if (i >= 0) { const [w] = waiters.splice(i, 1); clearTimeout(w.timer); w.resolve(m); } else queue.push(m); // a timer left running would hold the test process open
   });
   const next = (pred, ms = 3000) => {
     const p = typeof pred === 'string' ? (m) => m.t === pred : pred;
@@ -40,7 +40,7 @@ export function wsClient(port, token) {
     return new Promise((resolve, reject) => {
       const w = { pred: p, resolve };
       waiters.push(w);
-      setTimeout(() => { const j = waiters.indexOf(w); if (j >= 0) { waiters.splice(j, 1); reject(new Error('timeout waiting for ' + (typeof pred === 'string' ? pred : 'predicate'))); } }, ms);
+      w.timer = setTimeout(() => { const j = waiters.indexOf(w); if (j >= 0) { waiters.splice(j, 1); reject(new Error('timeout waiting for ' + (typeof pred === 'string' ? pred : 'predicate'))); } }, ms);
     });
   };
   let seq = 0;
