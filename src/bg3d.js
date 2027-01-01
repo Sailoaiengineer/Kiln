@@ -180,6 +180,7 @@ function createStage(host, { interactive = true, showGrid = true, fov = 38 } = {
   const tick = (now) => {
     if (paused) return;
     raf = requestAnimationFrame(tick);
+    if (!host.clientWidth) { lastT = now; return; } // hidden (full-width 3D modeler, signed out): no GPU work
     const dt = Math.min(0.05, (now - lastT) / 1000);
     lastT = now;
     if (!dragging) {

@@ -5,7 +5,7 @@ import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   defaults, normalize, diff, finalTransform, mayDelete, presets, heldKeys, throttleWait, copyName, freeName, selectionCentre, groundOffset,
-  normalizeSnap, snapOn, effectiveSnap, SNAP_DEFAULTS, viewOffset, frameDistance, TRANSFORM, MATERIAL,
+  normalizeSnap, snapOn, effectiveSnap, SNAP_DEFAULTS, viewOffset, frameDistance, TRANSFORM, MATERIAL, disposeTree,
 } from './modeler-model.js';
 import { KEYMAP, actionFor, isMacPlatform } from './modeler-keys.js';
 
@@ -53,7 +53,10 @@ export function createModeler(host, {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x1F1F1F); // --bg-app
   const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  const room = new RoomEnvironment();
+  const envRT = pmrem.fromScene(room, 0.04);
+  scene.environment = envRT.texture;
+  disposeTree(room); // only needed to bake the environment
 
   // One of these is the active camera; orbit and gizmo follow it (see useCamera).
   const persp = new THREE.PerspectiveCamera(FOV, 1, 0.1, 200);
@@ -195,12 +198,6 @@ export function createModeler(host, {
   function dropModel(m) {
     if (m.userData.model) { m.remove(m.userData.model); disposeTree(m.userData.model); m.userData.model = null; }
     m.material.visible = true;
-  }
-  function disposeTree(o) {
-    o.traverse((c) => {
-      c.geometry?.dispose();
-      if (c.material) [c.material].flat().forEach((mt) => mt.dispose());
-    });
   }
 
   function build(s) {
@@ -686,7 +683,7 @@ export function createModeler(host, {
   }
 
   return {
-    dispose() { clearTimeout(liveTimer); renderer.setAnimationLoop(null); ro.disconnect(); orbit.dispose(); gizmo.dispose(); disposeTree(scene); disposeTree(axScene); renderer.dispose(); },
+    dispose() { clearTimeout(liveTimer); renderer.setAnimationLoop(null); ro.disconnect(); orbit.dispose(); gizmo.dispose(); disposeTree(scene); disposeTree(axScene); envRT.dispose(); pmrem.dispose(); renderer.dispose(); renderer.domElement.remove(); },
     add, select, remove, exportGlb, thumbnail, serialize: getObjects, restore, commit,
     addObject, updateObject, removeObject, getObject, getObjects, setRemoteSelections, setLockedBy, projectToScreen, setAssetLoader, addFrameListener,
     getSelection, selectMany, duplicate, dropToGround, refreshEditable,

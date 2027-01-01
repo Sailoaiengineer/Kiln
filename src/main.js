@@ -820,7 +820,7 @@ function openPreview(page = '') {
 function showPane() {
   $('#m-3d').hidden = S.pane !== '3d';
   $('#m-prev').hidden = S.pane !== 'preview';
-  if (S.pane === '3d') ensureModeler().then((m) => { m.pause(false); m.resize(); }); else M?.pause(true);
+  if (S.pane === '3d') ensureModeler().then((m) => { m.pause(false); m.resize(); }, () => {}); else M?.pause(true);
 }
 // ---------- Extensions (src/extensions): the Extensions side bar view, and the status bar items the extensions show ----------
 let extView = null, extViewEl = null;
@@ -944,7 +944,14 @@ function refreshHistory() {
   $('#m-undo').disabled = !canEdit() || !sceneBind.canUndo();
   $('#m-redo').disabled = !canEdit() || !sceneBind.canRedo();
 }
-function ensureModeler() { return (mP ??= loadModeler()); }
+// A failed start (no WebGL, a chunk that did not load) is shown and may be retried; it is not kept as a rejected promise forever.
+function ensureModeler() {
+  return (mP ??= loadModeler().catch((err) => {
+    mP = null; M?.dispose?.(); M = null;
+    toast(`The 3D modeler could not start: ${err?.message ?? err}`, 'triangle-alert');
+    throw err;
+  }));
+}
 async function loadModeler() {
   const [{ createModeler }, { bindScene }, { bindScenePresence }, { createAssetClient }] = await Promise.all([
     import('./modeler.js'), import('./scene/scene-sync.js'), import('./scene/scene-presence.js'), import('./scene/assets.js')]);
