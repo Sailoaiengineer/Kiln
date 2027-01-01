@@ -42,6 +42,7 @@ import terminalService from '@codingame/monaco-vscode-terminal-service-override'
 import scmService from '@codingame/monaco-vscode-scm-service-override';
 import markersService from '@codingame/monaco-vscode-markers-service-override';
 import snippetsService from '@codingame/monaco-vscode-snippets-service-override';
+import { CommandsRegistry } from '@codingame/monaco-vscode-api/vscode/vs/platform/commands/common/commands';
 import EditorWorker from '@codingame/monaco-vscode-editor-api/esm/vs/editor/editor.worker?worker';
 import TextMateWorker from '@codingame/monaco-vscode-textmate-service-override/worker?worker';
 import { toMonacoMarkers } from '../run/diagnostics.js';
@@ -50,7 +51,8 @@ import { languageForPath } from '../languages/registry.js';
 export { monaco };
 export const langOf = (p) => languageForPath(p).id;
 const STORE_ID = 'workbench.view.extensions';
-let host, hooks, svc, root, cursorSub = null, cursorFn = null;
+let host, hooks, svc, root, cursorSub = null, cursorFn = null, contentSub = null;
+const contentFns = [];
 
 const uriOf = (path) => root.with({ path: root.path + '/' + path });
 const pathOf = (uri) => (uri?.scheme === root.scheme && uri.path.toLowerCase().startsWith(root.path.toLowerCase() + '/') ? uri.path.slice(root.path.length + 1) : null);
@@ -105,7 +107,11 @@ export async function start(h, k) {
   const urls = await getService(IURLService);
   window.kilnDesktop.onExtensionLink((url) => urls.open(monaco.Uri.parse(url)));
   editors.onDidEditorsChange(syncTabs);
-  editors.onDidActiveEditorChange(() => { syncTabs(); watchCursor(); });
+  editors.onDidActiveEditorChange(() => { syncTabs(); watchCursor(); watchContent(); paintDebug(); });
+  monaco.editor.onDidCreateModel((m) => { const id = wantLang.get(pathOf(m.uri)); if (id) monaco.editor.setModelLanguage(m, id); });
+  // File > New Text File and Ctrl+N in VS Code's own editor make a project file (Untitled-N) with Kiln's language list, not an untitled: editor
+  // that is outside the project and that Kiln's Save cannot reach.
+  CommandsRegistry.registerCommand('workbench.action.files.newUntitledFile', () => hooks.onNewFile?.());
   views.onDidChangeViewContainers(() => hooks.onViews(sideViews()));
   extensions.onDidChangeExtensions(() => { listCommands(); hooks.onViews(sideViews()); });
   extensions.whenInstalledExtensionsRegistered().then(() => { listCommands(); hooks.onViews(sideViews()); });
@@ -185,13 +191,23 @@ export async function openInEditor(path) {
   await svc.layout.whenRestored;
   const uri = uriOf(path);
   for (let i = 0; i < 40 && !await svc.files.exists(uri); i++) await new Promise((r) => setTimeout(r, 100)); // a new file reaches the disk a moment later
-  return !!await svc.editors.openEditor({ resource: uri, options: { pinned: true } });
+  // A list of Kiln's own that is open (New Text File's languages) keeps the keyboard while the file opens.
+  const preserveFocus = !!document.activeElement?.closest?.('#layer');
+  return !!await svc.editors.openEditor({ resource: uri, options: { pinned: true, preserveFocus } });
 }
-// Same as ../editor.js: colours an open file as another language (New Text File's language list).
+// Same as ../editor.js: colours an open file as another language (New Text File's language list). The pick usually comes
+// before the new file reaches the disk and has a model, so it is kept and applied when the model appears.
+const wantLang = new Map();
 export function setModelLanguage(path, id) {
+  wantLang.set(path, id);
   for (const m of monaco.editor.getModels()) if (pathOf(m.uri) === path) monaco.editor.setModelLanguage(m, id);
 }
+// Save As on an Untitled file: main.js closes the old tab, so only the kept language pick moves.
+export function moveModel(from) { wantLang.delete(from); }
+// VS Code reports its own formatter errors.
+export function onFormatError() {}
 export function closeModel(path) {
+  wantLang.delete(path);
   const uri = uriOf(path).toString();
   for (const g of svc.groups.groups) for (const e of [...g.editors]) if (e.resource?.toString() === uri) g.closeEditor(e);
 }
@@ -212,3 +228,48 @@ function watchCursor() {
   cursorSub = ed && cursorFn ? ed.onDidChangeCursorPosition((e) => cursorFn(e.position)) : null;
 }
 export function onCursorChange(fn) { cursorFn = fn; watchCursor(); }
+function watchContent() {
+  contentSub?.dispose();
+  const ed = svc?.code.getActiveCodeEditor();
+  contentSub = ed && contentFns.length ? ed.onDidChangeModelContent(() => contentFns.forEach((f) => f())) : null;
+}
+export function onContentChange(fn) { contentFns.push(fn); watchContent(); }
+
+// ---------- Debugger (src/debug): breakpoints in the gutter and the paused line, as ../editor.js draws them ----------
+// hooks: { lines(path) -> number[], toggle(path, line), moved(path, lines), paused() -> { path, line } | null }
+let dbg = null;
+const dbgEditors = new WeakMap(); // VS Code code editor -> { bp, at } decoration collections
+const activeCode = () => svc?.code.getActiveCodeEditor() ?? null;
+function dbgFor(ed) {
+  let d = dbgEditors.get(ed);
+  if (d) return d;
+  d = { bp: ed.createDecorationsCollection(), at: ed.createDecorationsCollection() };
+  dbgEditors.set(ed, d);
+  ed.onMouseDown((e) => {
+    const p = pathOf(ed.getModel()?.uri);
+    if (e.target.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && p && dbg && e.target.position) dbg.toggle(p, e.target.position.lineNumber);
+  });
+  ed.onDidChangeModelContent(() => { // breakpoints move with their lines
+    const p = pathOf(ed.getModel()?.uri);
+    if (dbg && p && d.bp.length) dbg.moved(p, d.bp.getRanges().map((r) => r.startLineNumber));
+  });
+  return d;
+}
+export function setDebugHooks(h) { dbg = h; paintDebug(); }
+export function paintDebug() {
+  const ed = activeCode(), model = ed?.getModel(), path = pathOf(model?.uri);
+  if (!ed || !model || (!dbg && !dbgEditors.has(ed))) return;
+  const d = dbgFor(ed);
+  if (!dbg || !path) { d.bp.clear(); d.at.clear(); return; }
+  const n = model.getLineCount(), stick = monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges;
+  d.bp.set(dbg.lines(path).filter((l) => l <= n).map((l) => ({
+    range: new monaco.Range(l, 1, l, 1), options: { glyphMarginClassName: 'kiln-bp', glyphMarginHoverMessage: { value: 'Breakpoint' }, stickiness: stick },
+  })));
+  const at = dbg.paused();
+  d.at.set(at && at.path === path && at.line <= n ? [{ range: new monaco.Range(at.line, 1, at.line, 1), options: { isWholeLine: true, className: 'kiln-dbg-line', glyphMarginClassName: 'kiln-dbg-at', stickiness: stick } }] : []);
+}
+// The caret's line in the open project file (F9), or null.
+export function cursorLine() {
+  const ed = activeCode();
+  return (pathOf(ed?.getModel()?.uri) && ed.getPosition()?.lineNumber) || null;
+}

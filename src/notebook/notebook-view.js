@@ -4,6 +4,7 @@
 // A session lives while the notebook's tab is open, so its kernel and outputs survive switching tabs; the view is drawn
 // only while the tab is showing.
 import './notebook.css';
+import { loadMonaco as loadEditorMonaco } from '../vscode/start.js';
 import { icon } from '../icons.js';
 import { filesMap } from '../sync/files.js';
 import { changeSpan } from '../search-model.js';
@@ -16,8 +17,8 @@ const MAX_BYTES = 1_000_000; // Kiln saves files up to 1 MB (server/modules/fold
 const WRITE_MS = 300;
 export const isNotebook = (path) => /\.ipynb$/i.test(path ?? '');
 
-let monacoP = null;
-const loadMonaco = () => (monacoP ??= Promise.all([import('../editor.js'), import('monaco-editor')]).then(([, m]) => m));
+// The Monaco that the editor in use runs on (VS Code's in the desktop app with This computer), never a second copy in the page.
+const loadMonaco = () => loadEditorMonaco().then(({ m }) => m);
 
 const sessions = new Map(); // path -> session
 let env = null; // { rt, toast, projectId, doc, canEdit, canRun } from the host
