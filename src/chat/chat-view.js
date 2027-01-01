@@ -107,6 +107,7 @@ export function mountChatView(host, store, { mode = 'team', users = {}, meId, ca
   root.addEventListener('click', onClick);
 
   return {
+    show, // show(channelId): opens that conversation, as a click on it in the list does (Welcome's Message button)
     dispose() {
       offStore();
       root.removeEventListener('click', onClick);

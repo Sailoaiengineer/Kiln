@@ -67,7 +67,7 @@ export function createDebugger(host) {
     } finally { S.starting = false; renderAll(); }
     return true;
   }
-  function stop() { if (S.session) host.rt.request({ t: 'debug.stop', sessionId: S.session.id }).catch(() => {}); }
+  function stop() { if (S.session) host.rt.request({ t: 'debug.stop', sessionId: S.session.id }).catch((e) => host.toast(`Could not stop the program: ${e.message}`, 'triangle-alert')); }
   async function restart() {
     const path = S.session?.path ?? S.last;
     if (S.session) {
@@ -94,6 +94,14 @@ export function createDebugger(host) {
     await selectFrame(S.frame, true);
   });
   host.rt.on('debug.continued', (m) => { if (!mine(m)) return; S.paused = null; S.scopes = []; S.kids.clear(); paintEditor(); renderAll(); });
+  // The server stops a session when its socket closes (server/modules/debug), and its debug.ended went to that socket:
+  // without this the toolbar stayed up and F5 said "being debugged already" until a reload.
+  host.rt.on('rt.close', () => {
+    if (!S.session) return;
+    print('stderr', 'Disconnected from Kiln, so the program was stopped.\n');
+    S.session = null; S.paused = null; S.scopes = []; S.kids.clear();
+    paintEditor(); renderAll();
+  });
   host.rt.on('debug.ended', (m) => {
     if (!mine(m)) return;
     print(m.message ? 'stderr' : 'console', endedLine(m) + '\n');

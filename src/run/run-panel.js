@@ -121,7 +121,8 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
   let unsavedRun = false; // the run in progress is of an Untitled file: offer saving when it ends well
   // Focus moves to the output only for a program that waits for input (see output-focus.js).
   let lastEndedLine = true, lastOutputAt = 0, typedInEditor = false, promptTimer = 0;
-  document.addEventListener('keydown', (e) => { if (isTyping(e) && e.target.closest?.('.monaco-editor')) typedInEditor = true; }, true);
+  const onDocKey = (e) => { if (isTyping(e) && e.target.closest?.('.monaco-editor')) typedInEditor = true; };
+  document.addEventListener('keydown', onDocKey, true); // removed in dispose: the panel is made again after each sign-in
   let unsavedJs = false; // ...and it is JavaScript: a page-only name (document, window) hints at a website
   let pageHint = false; // the output named document or window as missing
   let busy = false; // a run is being set up: the host may be asking which language or file to use
@@ -641,6 +642,7 @@ export function mountRunPanel(host, { getProjectId, getActivePath, onOpenLocatio
     toggleTerminal() { if (!panel.hidden && view === 'terminal') toggle(false); else show('terminal'); },
     dispose() {
       offs.forEach((off) => off());
+      document.removeEventListener('keydown', onDocKey, true);
       mainRo.disconnect();
       if (runId) request({ t: 'run.kill', runId }).catch(() => {});
       if (termId) request({ t: 'term.close', termId }).catch(() => {});

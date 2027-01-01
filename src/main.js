@@ -332,6 +332,7 @@ async function loadEditor() {
       vsTabs = paths;
       const moved = active !== vsActive; vsActive = active;
       if (kilnView && moved) hideOther(); // another file opened in VS Code: it comes to the front
+      else if (moved) reviewView?.closeDiff(); // a Review Changes diff covers #monaco too; VS Code's new file must not stay hidden behind it
       S.openTabs = paths; S.active = kilnView ?? active;
       if (any || kilnView) $('#ed-empty')?.remove(); else showEmpty();
       renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh();
@@ -1493,6 +1494,7 @@ function disconnectProject() {
   rt.send({ t: 'presence.leave', projectId: P.id });
   sceneBind?.destroy(); scenePres?.dispose(); sceneBind = scenePres = null;
   preview?.dispose(); preview = null;
+  if (S.pane === 'preview' && S.model !== 'off' && $('#ws')) setModel('off'); // the preview belonged to that project: no blank pane in the next one
   P.proj.release(); P.scene?.release();
   closeAllNotebooks(); rawNotebooks.clear(); sourceSvgs.clear(); debuggerUi.setProject(null);
   P = null; unsavedLang.clear(); extHost.teardown();
@@ -1744,7 +1746,7 @@ const A = {
   'm-more': (b) => popover(b, `<div class="menu" role="menu"><button data-act="m-dup" role="menuitem">${icon('copy-plus', 15)} Duplicate<kbd style="margin-left:auto">Ctrl D</kbd></button><button data-act="m-ground" role="menuitem">${icon('arrow-down-to-line', 15)} Drop to ground</button>${[['front', 'Front view', '1'], ['right', 'Right view', '3'], ['top', 'Top view', '7'], ['persp', 'Perspective view', '']].map(([v, l, k]) => `<button data-act="m-view" data-v="${v}" role="menuitem">${icon('video', 15)} ${l}${k ? `<kbd style="margin-left:auto">${k}</kbd>` : ''}</button>`).join('')}<button data-act="m-view" data-v="ortho" role="menuitem">${icon('box', 15)} Toggle orthographic<kbd style="margin-left:auto">5</kbd></button><button data-act="m-view" data-v="frame" role="menuitem">${icon('maximize-2', 15)} Frame selection<kbd style="margin-left:auto">F</kbd></button><button data-act="m-keys" role="menuitem">${icon('keyboard', 15)} Keyboard shortcuts</button></div>`),
   'm-view': async (b) => { closeLayer(); const m = await ensureModeler(); const v = b.dataset.v; if (v === 'ortho') m.toggleOrtho(); else if (v === 'frame') m.frameSelection(); else if (v === 'reset') m.resetCamera(); else m.setView(v); },
   'm-keys': (b) => popover($('[data-act=m-more]') ?? b, `<div class="menu" role="dialog" aria-label="Keyboard shortcuts" style="min-width:260px;padding:8px 4px">${(M?.keymap ?? []).map((k) => `<div style="display:flex;gap:12px;padding:4px 10px;font-size:12px"><span class="muted">${esc(k.label)}</span><kbd style="margin-left:auto">${esc(k.key)}</kbd></div>`).join('')}<button data-act="close" style="margin-top:4px">Close</button></div>`, 'right'),
-  copy: async (b) => { try { await navigator.clipboard.writeText(b.dataset.code); toast('Copied'); } catch { toast('Copy is blocked here, select the text instead', 'info'); } },
+  copy: async (b) => { if (b.dataset.code == null) return; /* chat's Copy code button (src/chat/messages.js) copies itself; without this the clipboard got "undefined" */ try { await navigator.clipboard.writeText(b.dataset.code); toast('Copied'); } catch { toast('Copy is blocked here, select the text instead', 'info'); } },
   'open-project': async (b) => { closeLayer(); try { await connectProject(b.dataset.id); location.hash = 'code'; route(); } catch (e) { toast(e.message, 'triangle-alert'); } },
   'gh-import': () => openImportDialog({ api: { get, post, put, del }, toast, onCreated: async (id) => { await connectProject(id); location.hash = 'code'; route(); } }),
   'new-project': () => promptDialog('New project', 'Name', '', 'Create', async (name) => {
@@ -1774,6 +1776,17 @@ const A = {
   go: (b) => { closeLayer(); location.hash = b.dataset.v; },
   toast: (b) => toast(b.dataset.msg, 'info'),
   close: () => closeLayer(),
+  // Welcome > Teammates > Message: opens (or starts) the direct message with that person in the Chat view.
+  'dm-go': async (b) => {
+    if (!P) return;
+    const owner = P;
+    showView('chat');
+    try {
+      const ch = await owner.chat.openDm(b.dataset.id);
+      if (P !== owner) return;
+      renderChat(); chatView?.show?.(ch.id);
+    } catch (e) { toast(e.message, 'triangle-alert'); }
+  },
   scrim: (b, e) => { if (e.target === b) closeLayer(); },
 };
 // Deleting or leaving the open project falls back to the personal workspace, never to a dead state.
@@ -1828,9 +1841,10 @@ document.addEventListener('click', (e) => {
 });
 // Capture phase: Monaco handles Ctrl+Enter itself (insert line below) and stops propagation.
 document.addEventListener('keydown', (e) => {
-  // Chat (.ch-cmp) and AI (.composer) composers send on Enter, and a notebook (.nb) runs its cell, so Ctrl+Enter stays theirs. Off the code view it runs
-  // only when no field has focus, so typing elsewhere is not hijacked.
-  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && P && !e.target.closest?.('.composer, .ch-cmp, .nb') && (isWork() || !e.target.closest?.('input, textarea, select, [contenteditable]'))) { e.preventDefault(); e.stopPropagation(); A['run-file'](); }
+  // Chat (.ch-cmp) and AI (.composer) composers send on Enter, and a notebook (.nb) runs its cell, so Ctrl+Enter stays theirs; so do the
+  // API tester (.ap: Send) and Source Control (.scm-host: Commit), whose own handlers this capture listener would otherwise pre-empt.
+  // Off the code view it runs only when no field has focus, so typing elsewhere is not hijacked.
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && P && !e.target.closest?.('.composer, .ch-cmp, .nb, .ap, .scm-host, .quick-input') && (isWork() || !e.target.closest?.('input, textarea, select, [contenteditable]'))) { e.preventDefault(); e.stopPropagation(); A['run-file'](); }
 }, true);
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('#layer')?.innerHTML) { closeLayer(); return; }
