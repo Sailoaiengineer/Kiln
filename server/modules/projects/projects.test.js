@@ -181,6 +181,11 @@ test('invites: admin-only roles, token stored hashed, accept rules, maxUses, exp
     assert.equal((await t.api('POST', `/api/invites/${token}/accept`, {})).status, 401, 'accept needs sign-in');
 
     const newcomer = makeUser(db, 'New Person');
+    assert.equal((await t.api('POST', `/api/invites/${token}/accept`, {}, newcomer.token)).status, 403, 'a link for one email refuses other accounts');
+    db.prepare('UPDATE users SET email = ? WHERE id = ?').run('Casey@Studio.io', newcomer.user.id);
+    assert.equal((await t.api('POST', `/api/invites/${token}/accept`, {}, newcomer.token)).status, 403, 'an unverified address is refused');
+    db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(newcomer.user.id);
+    assert.equal(db.prepare('SELECT uses FROM invites WHERE token_hash = ?').get(sha256(token)).uses, 0, 'refusals use no slot');
     assert.deepEqual((await t.api('POST', `/api/invites/${token}/accept`, {}, newcomer.token)).data, { projectId: f.pid, role: 'Editor' });
     assert.equal(f.roleOf(newcomer.user.id), 'Editor');
     assert.equal((await t.api('POST', `/api/invites/${token}/accept`, {}, newcomer.token)).status, 200, 'accepting twice is harmless');
@@ -191,6 +196,12 @@ test('invites: admin-only roles, token stored hashed, accept rules, maxUses, exp
     const adminInvite = await f.call('Owner', 'POST', f.url('/invites'), { role: 'Admin' });
     assert.equal((await t.api('POST', `/api/invites/${adminInvite.data.token}/accept`, {}, f.tok('Viewer'))).data.role, 'Admin', 'a Viewer is upgraded');
     assert.equal(f.roleOf(f.id('Viewer')), 'Admin');
+    const oneUpgrade = await f.call('Admin', 'POST', f.url('/invites'), { role: 'Editor', maxUses: 1 });
+    const v1 = makeUser(db, 'Vee One'), v2 = makeUser(db, 'Vee Two');
+    for (const v of [v1, v2]) db.prepare('INSERT INTO members (project_id, user_id, role, added_at) VALUES (?,?,?,?)').run(f.pid, v.user.id, 'Viewer', Date.now());
+    assert.equal((await t.api('POST', `/api/invites/${oneUpgrade.data.token}/accept`, {}, v1.token)).data.role, 'Editor');
+    assert.equal((await t.api('POST', `/api/invites/${oneUpgrade.data.token}/accept`, {}, v2.token)).status, 410, 'an upgrade uses the slot, so a one-use link raises one member');
+    assert.equal(f.roleOf(v2.user.id), 'Viewer');
 
     const once = await f.call('Admin', 'POST', f.url('/invites'), { maxUses: 1 });
     assert.equal((await t.api('POST', `/api/invites/${once.data.token}/accept`, {}, makeUser(db, 'First').token)).status, 200);
