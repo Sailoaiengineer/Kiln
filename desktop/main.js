@@ -119,8 +119,14 @@ function main() {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) openFromSettings();
   });
+  // Run once the local server has closed, just before Kiln exits (the updater starts its installer here, so the
+  // installer never replaces files the server or the extension engine still holds).
+  const afterQuit = [];
   // Waits for a server start in flight, closes the local server and the last settings write, then really quits.
-  app.on('before-quit', (event) => {
+  // will-quit, not before-quit: it comes only after every window has closed. A window can refuse to close (VS Code
+  // asks before losing unsaved changes, see will-prevent-unload in openApp), which cancels the quit; closing the
+  // server in before-quit left that window open on a dead server.
+  app.on('will-quit', (event) => {
     if (quitting) return;
     quitting = true;
     event.preventDefault();
@@ -129,6 +135,7 @@ function main() {
       .then(() => localServer?.close())
       .catch((err) => log('local server did not close cleanly:', err.message))
       .then(() => saving)
+      .then(() => Promise.all(afterQuit.splice(0).map((fn) => Promise.resolve().then(fn).catch((err) => log('after-quit step failed:', err.message)))))
       .finally(() => {
         localServer = null;
         localStarting = null;
@@ -334,6 +341,22 @@ function main() {
     if (maximized) win.maximize();
     showWhenReady(win);
     win.on('page-title-updated', (event) => event.preventDefault());
+    // VS Code's web lifecycle vetoes unload (beforeunload) while changes are not saved. Electron then cancels the close or
+    // quit without a word, so the X button and File > Quit seemed to do nothing. Ask, as a browser would.
+    win.webContents.on('will-prevent-unload', (event) => {
+      const choice = dialog.showMessageBoxSync(win, {
+        type: 'warning',
+        title: 'Kiln',
+        message: 'Some changes are not saved.',
+        detail: 'Close anyway and lose them, or stay and save them first?',
+        buttons: ['Close anyway', 'Stay'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+      });
+      log('diag: unsaved changes on close, the person chose', choice === 0 ? 'close anyway' : 'stay');
+      if (choice === 0) event.preventDefault(); // preventDefault here means: ignore the page's veto and unload
+    });
     win.on('closed', () => {
       if (appWin !== win) return;
       appWin = null;
@@ -468,6 +491,7 @@ function main() {
     }
     const updater = createUpdater({
       app, dialog, shell, log, quit,
+      afterQuit: (fn) => afterQuit.push(fn),
       getWindow: () => appWin ?? pickerWin,
       getSettings: () => settings,
       // Only saved once the person has chosen a server, like the window bounds; until then it lives in memory.

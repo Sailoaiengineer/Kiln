@@ -157,7 +157,9 @@ export async function startLocalServer({ dataRoot, distDir, log, sandbox, server
       await listen(app.server, port);
     } catch (e) {
       await app.close();
-      if (e.code === 'EADDRINUSE' && attempt < 2) continue;
+      // EACCES: Windows refuses ports inside its excluded ranges (Hyper-V, WSL and Docker reserve new ones at each
+      // start), so the port saved last time can be refused after a restart. Only the saved port is retried this way.
+      if (attempt < 2 && (e.code === 'EADDRINUSE' || (e.code === 'EACCES' && preferred))) continue;
       throw e;
     }
     let closing;

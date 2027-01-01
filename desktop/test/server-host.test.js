@@ -133,6 +133,31 @@ test('the preferred port is reused when free, and a busy one falls back to anoth
   }
 }));
 
+// Windows refuses ports inside its excluded ranges with EACCES, and those ranges move at each restart.
+test('a saved port the system refuses (EACCES) falls back to another port', () => withTemp(async (root) => {
+  const refused = 1; // listen() is faked for this port only, so the test also runs as root
+  const realListen = net.Server.prototype.listen;
+  net.Server.prototype.listen = function (port, ...rest) {
+    if (port === refused) {
+      const err = Object.assign(new Error(`listen EACCES: permission denied 127.0.0.1:${port}`), { code: 'EACCES' });
+      process.nextTick(() => this.emit('error', err));
+      return this;
+    }
+    return realListen.call(this, port, ...rest);
+  };
+  try {
+    const server = await startLocalServer({ dataRoot: join(root, 'kiln'), distDir: await fakeDist(root), sandbox: 'process', port: refused, log: () => {} });
+    try {
+      assert.notEqual(server.port, refused);
+      assert.equal((await fetch(`${server.url}/api/health`)).status, 200);
+    } finally {
+      await server.close();
+    }
+  } finally {
+    net.Server.prototype.listen = realListen;
+  }
+}));
+
 test('close stops the server and can be called twice', () => withTemp(async (root) => {
   const server = await startLocalServer({ dataRoot: join(root, 'kiln'), distDir: await fakeDist(root), sandbox: 'process', log: () => {} });
   assert.equal((await fetch(`${server.url}/api/health`)).status, 200);
