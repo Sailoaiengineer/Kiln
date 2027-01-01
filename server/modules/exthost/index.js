@@ -65,11 +65,14 @@ async function folderFor(projectsDir, { id, name }) {
 export default {
   name: 'exthost',
   init(ctx) {
-    const state = { engine: null, mirrors: new Map(), closed: false };
+    const state = { engine: null, running: null, mirrors: new Map(), closed: false };
     hosts.set(ctx, state);
+    // The engine's address while it runs (null otherwise), so the desktop app can let Kiln's page load icons from it.
+    ctx.services.exthost = { authority: () => state.running?.authority ?? null };
     const open = () => { if (state.closed) throw new HttpError(503, 'Kiln is closing.'); };
     const engine = () => (state.engine ??= startEngine(ctx.config.extHost, ctx.log).then((e) => {
-      e.exited.then(() => { state.engine = null; });
+      state.running = e;
+      e.exited.then(() => { state.engine = null; if (state.running === e) state.running = null; });
       return e;
     }, (err) => { state.engine = null; throw err; }));
     const mirror = (project) => {

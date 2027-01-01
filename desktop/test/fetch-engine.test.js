@@ -1,20 +1,22 @@
-// Self-test for fetch-engine.mjs. Uses the tarball already downloaded to the spike folder; nothing is downloaded.
+// Self-test for scripts/fetch-engine.mjs. Nothing is downloaded from the internet: a local HTTP server serves the files.
+// The checksum and argument tests always run. The unpack tests need the real engine tarball
+// (vscodium-reh-win32-x64-1.121.03429.tar.gz, about 70 MB) already on disk: set KILN_ENGINE_TARBALL to its path.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { createReadStream, existsSync, readdirSync, statSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { createReadStream, existsSync, mkdtempSync, readdirSync, statSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-const SCRIPT = 'C:\\Users\\Sailesh\\AppData\\Local\\Temp\\kiln-agents\\packaging\\fetch-engine.mjs';
-const SPIKE = 'C:\\Users\\Sailesh\\AppData\\Local\\Temp\\kiln-spike';
-const TARBALL = join(SPIKE, 'vscodium-reh-win32-x64-1.121.03429.tar.gz');
-const WORK = 'C:\\Users\\Sailesh\\AppData\\Local\\Temp\\kiln-agents\\packaging\\selftest';
+const SCRIPT = fileURLToPath(new URL('../scripts/fetch-engine.mjs', import.meta.url));
+const TARBALL = process.env.KILN_ENGINE_TARBALL;
+const needsTarball = TARBALL && existsSync(TARBALL) ? false : 'set KILN_ENGINE_TARBALL to the downloaded engine tarball';
+const WORK = mkdtempSync(join(tmpdir(), 'kiln-fetch-engine-test-'));
 
-rmSync(WORK, { recursive: true, force: true });
-mkdirSync(WORK, { recursive: true });
 const BOGUS = join(WORK, 'bogus.tar.gz');
 writeFileSync(BOGUS, 'not the engine');
 
@@ -38,9 +40,9 @@ const attempt = async (args) => {
   }
 };
 
-test.after(() => server.close());
+test.after(() => { server.close(); rmSync(WORK, { recursive: true, force: true }); });
 
-test('downloads over HTTP, checks sha256, unpacks, then does nothing on a second run', { timeout: 900_000 }, async () => {
+test('downloads over HTTP, checks sha256, unpacks, then does nothing on a second run', { timeout: 900_000, skip: needsTarball }, async () => {
   const target = join(WORK, 'a', 'engine');
   const first = await attempt(['--from', `${base}/engine.tar.gz`, '--target', target]);
   assert.equal(first.code, 0, first.stderr);
@@ -55,7 +57,7 @@ test('downloads over HTTP, checks sha256, unpacks, then does nothing on a second
   assert.deepEqual(readdirSync(join(WORK, 'a')).sort(), ['engine']);
 });
 
-test('a file path works the same as a URL', { timeout: 900_000 }, async () => {
+test('a file path works the same as a URL', { timeout: 900_000, skip: needsTarball }, async () => {
   const target = join(WORK, 'b', 'engine');
   const r = await attempt(['--from', TARBALL, '--target', target]);
   assert.equal(r.code, 0, r.stderr);

@@ -266,7 +266,7 @@ function main() {
     appOrigin = origin;
     appBase = url;
     appLoaded = false;
-    hardenSession(session.defaultSession, { appOrigin: origin });
+    hardenSession(session.defaultSession, { appOrigin: origin, engineOrigin: () => localServer?.engineOrigin?.() ?? null });
 
     // Until the user has chosen, the saved bounds are just defaults; use the built-in 1440x900.
     const saved = settings.window?.x == null ? { width: 1440, height: 900 } : settings.window;

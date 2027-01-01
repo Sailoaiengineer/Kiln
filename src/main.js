@@ -5,6 +5,7 @@ import './theme.js';
 import { icon } from './icons.js';
 import { getCommand, keyLabel, listCommands, registerCommand, registerCommands, runCommand } from './shell/commands.js';
 import { brandMark, brandWatermark } from './brand.js';
+import { cssUrl } from './vscode/icon-url.js';
 import { languageForPath } from './languages/registry.js';
 import { api, get, post, patch, put, del, getToken, setToken } from './api.js';
 import * as rt from './realtime.js';
@@ -83,7 +84,7 @@ let P = null; // { id, proj: handle of project doc, scene: handle|null, chat, of
 // Plain VS Code activity bar. Projects and the shared AI only appear once the person has a real project.
 const RAIL_BASE = [['code', 'files', 'Explorer'], ['search', 'search', 'Search'], ['scm', 'git-branch', 'Source Control'], ['ext', 'blocks', 'Extensions']];
 const RAIL_PROJECT = [['hub', 'layout-grid', 'Projects']];
-const railHtml = () => railItems().map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 24)}<span class="tip">${t}</span></a>`).join('') + extViews.map((v) => `<a href="#ext" data-r="ext" data-view="${esc(v.id)}" data-where="${v.where}" aria-label="${esc(v.title)}">${v.icon.codicon ? `<i class="ic codicon codicon-${esc(v.icon.codicon)}" style="font-size:24px" aria-hidden="true"></i>` : `<span class="vs-ico" style="--ico:url('${esc(encodeURI(decodeURI(v.icon.url)).replace(/'/g, '%27'))}')"></span>`}<span class="tip">${esc(v.title)}</span></a>`).join('');
+const railHtml = () => railItems().map(([r, ic, t]) => `<a href="#${r}" data-r="${r}" aria-label="${t}">${icon(ic, 24)}<span class="tip">${t}</span></a>`).join('') + extViews.map((v) => `<a href="#ext" data-r="ext" data-view="${esc(v.id)}" data-where="${v.where}" aria-label="${esc(v.title)}">${v.icon.codicon ? `<i class="ic codicon codicon-${esc(v.icon.codicon)}" style="font-size:24px" aria-hidden="true"></i>` : `<span class="vs-ico" style="--ico:${esc(cssUrl(v.icon.url))}"></span>`}<span class="tip">${esc(v.title)}</span></a>`).join('');
 let extViews = [], extView = null; // side views that installed extensions add, and the one on screen (null: the store)
 const railItems = () => (D.projects.some((p) => !p.personal) ? [...RAIL_BASE, ...RAIL_PROJECT] : RAIL_BASE);
 const ROUTES = new Set(['signin', 'hub', 'code', 'search', 'scm', 'ext', 'prefs', 'members']);

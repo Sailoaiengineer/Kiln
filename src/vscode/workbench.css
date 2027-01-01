@@ -11,6 +11,8 @@
 #sb-ext { flex: 1; min-width: 0; height: 100%; position: relative; }
 #sb-ext [id="status.host"], #sb-ext [id="status.problems"], #sb-ext [id="status.notifications"] { display: none; } /* Kiln shows these itself */
 .rail .vs-ico { width: 24px; height: 24px; background: currentColor; -webkit-mask: var(--ico) center / contain no-repeat; mask: var(--ico) center / contain no-repeat; }
+/* VS Code's logo in the empty editor would sit behind the Kiln flame; its shortcut list stays. !important beats VS Code's longer selectors for each theme. */
+.monaco-workbench .editor-group-watermark .letterpress { display: none !important; }
 
 /* Kiln's own rules for plain tags and short class names reach into VS Code's parts. :where() keeps these weaker than VS Code's rules. */
 :where(.monaco-workbench) * { min-width: auto; }

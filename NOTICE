@@ -4,3 +4,64 @@ Icons: Codicons by Microsoft, licensed under CC BY 4.0 (https://github.com/micro
 File-type icon colours: the colours follow the Seti icon style that VS Code uses. They are original to Kiln; no Seti artwork is included.
 Lucide icons (a few 3D and tool glyphs), licensed under ISC (https://lucide.dev).
 Kiln is not affiliated with or endorsed by Microsoft.
+
+
+Desktop editor and extensions
+
+The desktop app's VS Code editor and its extension support use the open-source
+software below. Kiln does not include Microsoft's "Visual Studio Code" product,
+which has its own, non-MIT licence. It uses the MIT-licensed source code from
+the microsoft/vscode repository ("Code - OSS"), packaged by CodinGame and by
+VSCodium.
+
+- Code - OSS (microsoft/vscode) 1.121.0. MIT.
+    Copyright (c) 2015 - present Microsoft Corporation
+
+- @codingame/monaco-vscode-* packages 33.0.9 (https://github.com/CodinGame/monaco-vscode-api),
+  built from VS Code 1.121.0. MIT. They contain code from microsoft/vscode,
+  covered by Microsoft's copyright above.
+    Copyright (c) 2022 CodinGame
+
+  Their dependencies keep their own licences: marked (MIT),
+  @vscode/iconv-lite-umd (MIT), DOMPurify (MPL-2.0 or Apache-2.0) and
+  jschardet (LGPL-2.1 or later).
+
+- VSCodium extension server ("reh") 1.121.03429 for Windows x64
+  (https://github.com/VSCodium/vscodium), built from VS Code 1.121.0. MIT.
+  Only the Windows installer includes it, in resources\engine.
+    Copyright (c) 2018-present The VSCodium contributors
+    Copyright (c) 2018-present Peter Squicciarini
+    Copyright (c) 2015-present Microsoft Corporation
+
+- Node.js, included in the VSCodium extension server. MIT for Node.js itself.
+    Copyright Node.js contributors. All rights reserved.
+    Copyright Joyent, Inc. and other Node contributors. All rights reserved.
+  Node.js and VS Code build in many third-party libraries under their own
+  licences (among them Apache-2.0, BSD, ISC, zlib and the Unicode licence).
+  Their full notices are in the licence and third-party notice files that come
+  with the extension server; the installer copies that folder unchanged into
+  resources\engine.
+
+Extensions installed from Open VSX (https://open-vsx.org) are not part of Kiln
+and do not ship with it. Each one is downloaded by the user and keeps its own
+licence and terms; some, such as Claude Code, are proprietary.
+
+MIT licence text for the MIT-licensed software above:
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.

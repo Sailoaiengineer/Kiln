@@ -1,6 +1,6 @@
 # Handoff: extension store in Kiln (2026-12-31)
 
-Branch `extensions`, on this laptop only. Nothing is pushed, no installer is built, and the installed Kiln in `C:\Program Files\Kiln` is unchanged. Not ready to use yet.
+Branch `extensions`, pushed to GitHub (saileshrajaram1-cmyk/Kiln-1, moved from Sailoaiengineer/Kiln on 2027-01-01), not merged into `main`. No installer is built yet, and the installed Kiln in `C:\Program Files\Kiln` is unchanged. Not ready to use yet.
 
 ## What was asked for
 
@@ -24,28 +24,38 @@ Branch `extensions`, on this laptop only. Nothing is pushed, no installer is bui
 - Claude Code installed, started and showed its sign-in screen (in the same test page, not in Kiln itself). It was deleted afterwards. Nobody has signed in or sent it a message.
 - In the real Kiln app, with a throwaway profile and a tiny extension written for the test: the new editor starts, the extension runs, its icon appears in the left bar, its status bar text shows, and a file it wrote appeared in Kiln's Explorer.
 
+## Cloud session, 2027-01-01
+
+Done in a cloud session on Linux from the pushed `extensions` branch. It could not run the Windows app, so nothing below has been seen on screen yet.
+
+- **Icons in the left bar (old step 2).** `railHtml` in `src/main.js` ran `encodeURI(decodeURI(url))`, which turned `%2F` into `%252F`, so the engine got a broken path. It now uses `cssUrl()` from the new `src/vscode/icon-url.js`, which encodes nothing again. `iconOf` in `src/vscode/workbench.js` uses `toString()`, so both kinds of address arrive encoded once. For the CORS header: `server/modules/exthost/index.js` now offers `ctx.services.exthost.authority()`, `desktop/server-host.js` returns `engineOrigin()`, and `hardenSession` in `desktop/security.js` adds `Access-Control-Allow-Origin: <Kiln's page origin>` (never `*`) only to answers from the engine's exact `http://127.0.0.1:<port>`, through `session.webRequest.onHeadersReceived({ urls: ['http://127.0.0.1/*'] })`. The header logic is the pure function `engineCorsHeaders`, with tests. If icons still do not draw, first check that this filter matches the engine's port in Electron.
+- **VS Code logo (old step 3).** `src/vscode/workbench.css` hides `.monaco-workbench .editor-group-watermark .letterpress`. VS Code's shortcut list in the empty editor stays.
+- **Engine packaging (old step 5).** `desktop/scripts/fetch-engine.mjs` (moved), `npm run fetch-engine` in `desktop`, and `dist:win` now runs it first, because electron-builder only warns when the folder is missing. The engine entry is in `build.win.extraResources` (it is a Windows-only build), which electron-builder adds to the top-level list. `desktop/engine/` is in `.gitignore`. The packaged path matches `desktop/main.js` (`resources\engine`). Its test is `desktop/test/fetch-engine.test.js`; the unpack tests run only with `KILN_ENGINE_TARBALL` set.
+- **Docs and NOTICE (old step 7).** README (corrections and an Extensions section), HANDOFF.md (Extensions section) and NOTICE (Code - OSS 1.121.0, `@codingame/monaco-vscode-*` 33.0.9, VSCodium extension server 1.121.03429, Node.js, all MIT; the `@codingame` dependencies' own licences are named) are updated. `docs/extensions-shortlist.md` lists AI and language extensions checked against VS Code 1.121.0. `docs/extensions-wip/` is gone: the test driver and test extension moved to `desktop/test-e2e/`, the drafts were folded in.
+- **Restart command.** `desktop/scripts/restart-kiln.ps1`, run with `cd desktop; npm run restart:kiln`. It stops only processes whose exe is inside the installed Kiln folder, so a dev copy is left alone. Options after `--`: `-NoStart`, `-Path <folder>`, `-All`, `-TimeoutSeconds <n>`. It has never been parsed or run by PowerShell.
+- **Not checked:** NOTICE copyright lines for VSCodium and CodinGame, the engine's own licence files and Node.js version, whether the `!**/test/**` filter drops anything the engine needs, and the Open VSX versions in the shortlist.
+
 ## Test results
+
+Linux, 2027-01-01, after the changes above.
 
 | Suite | Result |
 | --- | --- |
-| App | 258 pass |
-| Desktop | 255 pass, 2 skipped, 1 fails as before (Playwright is not installed) |
-| Folder sync and engine | 18 pass, including the real engine |
-| Whole server suite | 542 pass, 21 fail, the same 21 as before this work. Last run before the latest sync and engine fixes: run it again |
+| App (`npm test`) | 262 pass, 0 fail (258 before, 4 new) |
+| Desktop (`npm test` in `desktop`) | 265 pass, 0 fail, 3 skipped: the real-app test (no screen here) and two engine unpack tests (no tarball) |
+| Folder sync and engine (`server/modules/exthost`) | 16 pass, 2 skipped: the real-engine test (no engine here) and one rename test that only runs on Windows |
+| Whole server suite | 591 pass, 0 fail, 4 skipped. On Windows on 2026-12-31 it was 542 pass and 21 fail. The same suite on Linux before these changes was also 591 pass, 0 fail, so those 21 only fail on Windows. |
 
-## To do, in order
+## To do on the laptop, in order
 
-1. **Kiln quits during the store step of the test.** It exits with code 0 a few seconds after Ctrl+Shift+X, in two runs. Cause unknown. The test opens a visible window, so someone may simply have closed it. Run it again and leave the window alone.
-2. Extension icons in the left bar do not draw. The engine's address needs an `Access-Control-Allow-Origin` header for Kiln's page (add it in the desktop session), and `railHtml` in `src/main.js` encodes the address twice.
-3. Hide VS Code's logo in the empty editor (`.letterpress`). It sits behind the Kiln flame.
-4. Finish the real-app test: open a file, type, Install button, extension panels, sign-in links, saved logins after a restart, project switch, rename of an open file, sign out and in. These are written but have not been seen working.
-5. Package the engine. `docs/extensions-wip/fetch-engine.mjs` downloads it and checks its checksum; move it to `desktop/scripts/`. Add to `extraResources` in `desktop/package.json`:
-   `{ "from": "engine", "to": "engine", "filter": ["**/*", "!**/*.test.js", "!**/test/**"] }`
-   Add `desktop/engine/` to `.gitignore`. Without this an installed Kiln says "The extension engine is missing".
-6. Ask the user before testing Claude Code (175 MB) and Codex (460 MB) inside Kiln. Codex is the bigger risk: it uses VS Code features that are normally off. Kiln now passes on the engine's permission for them, untested.
-7. Update README, HANDOFF and NOTICE. Drafts are in `docs/extensions-wip/`; the NOTICE text still has to be written (VSCodium, VS Code, Node.js and the `@codingame` packages are MIT). Then delete that folder.
-8. Build with `npm run dist:win` in `desktop`. Windows may block a build tool while Developer Mode is off. The installer will probably be unsigned, so expect a SmartScreen warning. It may default to a different folder from `C:\Program Files\Kiln` and leave two copies.
-9. Push the `extensions` branch.
+1. Point the laptop at the moved repo: `git remote set-url origin https://github.com/saileshrajaram1-cmyk/Kiln-1.git`, then `git pull` on `extensions` (or apply the patch file, if it was not pushed).
+2. `npm ci` in the repo, then `cd desktop; npm ci; npm run fetch-engine`.
+3. `cd ..; npm run build`, then `cd desktop; npm test` and `cd ..\server; npm test`. Compare with the table above. The 21 Windows server failures from before should still be the only ones.
+4. Real-app test, from the repo folder: `node desktop\test-e2e\drive.mjs $env:TEMP\kiln-e2e ext` (it uses `desktop\engine` unless `KILN_ENGINE_DIR` is set). Leave the window alone. Check whether Kiln still quits a few seconds after Ctrl+Shift+X (old step 1, cause unknown and not looked at here), that extension icons draw in the left bar, that the VS Code logo is gone behind the flame, and then the rest of the old step 4 list: open a file, type, Install button, extension panels, sign-in links, saved logins after a restart, project switch, rename of an open file, sign out and in.
+5. Test Claude Code and Codex inside Kiln (the user agreed; delete both afterwards). Codex uses VS Code features that are normally off, and Kiln passes on the engine's permission for them, untested.
+6. Try the restart command once: `cd desktop; npm run restart:kiln`.
+7. Build: `cd desktop; npm run dist:win`. If Windows blocks a build tool because Developer Mode is off, stop there. The installer is unsigned (SmartScreen warning is expected) and may install to a different folder from `C:\Program Files\Kiln`, leaving two copies; the user said that is OK.
+8. Commit anything the tests changed and push `extensions`. Do not merge into `main`.
 
 ## Known limits
 
@@ -58,13 +68,13 @@ Branch `extensions`, on this laptop only. Nothing is pushed, no installer is bui
 
 ## Running it for development
 
-The engine and test files are in `%TEMP%\kiln-spike`, `%TEMP%\kiln-e2e` and `%TEMP%\kiln-agents`. Windows may clear them. The engine can be fetched again with the script above.
+The engine and test files are in `%TEMP%\kiln-spike`, `%TEMP%\kiln-e2e` and `%TEMP%\kiln-agents`. Windows may clear them. The engine can be fetched again with `npm run fetch-engine` in `desktop` (into `desktop\engine`).
 
 ```powershell
 cd C:\Users\Sailesh\Kiln-release
 npm run build
-$env:KILN_ENGINE_DIR = "$env:TEMP\kiln-spike\reh"
+$env:KILN_ENGINE_DIR = "$PWD\desktop\engine"   # optional: this is the default
 npm run desktop
 ```
 
-This uses the real Kiln profile and creates `Kiln Projects` in the home folder. For a throwaway profile, use the test driver `docs/extensions-wip/drive.mjs`. It expects its test extension in `%TEMP%\kiln-e2e\fixture`; a copy is in `docs/extensions-wip/test-extension`.
+This uses the real Kiln profile and creates `Kiln Projects` in the home folder. For a throwaway profile, use the test driver `desktop/test-e2e/drive.mjs`. It uses `<work folder>\fixture` as its test extension if that exists, and otherwise copies in `desktop/test-e2e/test-extension`.

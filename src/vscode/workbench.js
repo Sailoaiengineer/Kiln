@@ -132,7 +132,8 @@ function syncTabs() {
 }
 
 // ---------- Views: the store and whatever installed extensions add ----------
-const iconOf = (ic) => (ic?.id ? { codicon: ic.id } : ic ? { url: ic.scheme === 'vscode-remote' ? remoteUrl(ic) : ic.toString(true) } : { codicon: 'extensions' });
+// Both kinds of address come out encoded exactly once; main.js puts them in CSS with cssUrl() and encodes nothing again.
+const iconOf = (ic) => (ic?.id ? { codicon: ic.id } : ic ? { url: ic.scheme === 'vscode-remote' ? remoteUrl(ic) : ic.toString() } : { codicon: 'extensions' });
 const remoteUrl = (uri) => `http://${host.authority}/${host.quality}-${host.commit}/vscode-remote-resource?path=${encodeURIComponent(uri.path)}&tkn=${host.token}`;
 function sideViews() {
   return [[ViewContainerLocation.Sidebar, 'side'], [ViewContainerLocation.AuxiliaryBar, 'aux']].flatMap(([loc, where]) => svc.views.getViewContainersByLocation(loc)

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
   windowWebPreferences, isAllowedNavigation, externalUrlAction, permissionDecision,
-  hardenWebContents, hardenSession, appOriginOf,
+  hardenWebContents, hardenSession, appOriginOf, engineCorsHeaders,
 } from '../security.js';
 
 const APP = 'https://kiln.example.com';
@@ -447,6 +447,56 @@ describe('hardenSession', () => {
 
   test('invalid appOrigin fails closed at setup', () => {
     assert.throws(() => hardenSession(fakeSession(), { appOrigin: 'javascript:1' }), TypeError);
+  });
+});
+
+describe('engineCorsHeaders', () => {
+  const LOCAL = 'http://127.0.0.1:5000', ENGINE = 'http://127.0.0.1:6123';
+  const ICON = `${ENGINE}/stable-abc/vscode-remote-resource?path=%2Fx%2Ficon.svg&tkn=ff`;
+  const opts = { appOrigin: LOCAL, engineOrigin: ENGINE };
+
+  test("the engine's answers name Kiln's page origin, never *", () => {
+    const h = engineCorsHeaders(ICON, { 'Content-Type': ['image/svg+xml'] }, opts);
+    assert.deepEqual(h, { 'Content-Type': ['image/svg+xml'], 'Access-Control-Allow-Origin': [LOCAL] });
+  });
+
+  test('an Access-Control-Allow-Origin the engine sent itself, in any case, is replaced', () => {
+    const h = engineCorsHeaders(ICON, { 'access-control-allow-origin': ['*'], 'ACCESS-CONTROL-ALLOW-ORIGIN': ['x'] }, opts);
+    assert.deepEqual(h, { 'Access-Control-Allow-Origin': [LOCAL] });
+  });
+
+  test('other ports, hosts and Kiln\'s own server are left alone', () => {
+    assert.equal(engineCorsHeaders(`${LOCAL}/api/me`, {}, opts), null);
+    assert.equal(engineCorsHeaders('http://127.0.0.1:6124/x', {}, opts), null);
+    assert.equal(engineCorsHeaders('http://localhost:6123/x', {}, opts), null);
+    assert.equal(engineCorsHeaders('https://127.0.0.1:6123/x', {}, opts), null);
+    assert.equal(engineCorsHeaders('http://u:p@127.0.0.1:6123/x', {}, opts), null);
+    assert.equal(engineCorsHeaders('not a url', {}, opts), null);
+  });
+
+  test('nothing changes while the engine is not running, or with a bad app origin', () => {
+    assert.equal(engineCorsHeaders(ICON, {}, { appOrigin: LOCAL, engineOrigin: null }), null);
+    assert.equal(engineCorsHeaders(ICON, {}, { appOrigin: 'file:///x', engineOrigin: ENGINE }), null);
+    assert.equal(engineCorsHeaders(ICON, {}, { appOrigin: ENGINE, engineOrigin: ENGINE }), null);
+    assert.equal(engineCorsHeaders(ICON, {}, { appOrigin: LOCAL, engineOrigin: 'http://10.0.0.2:6123' }), null);
+  });
+
+  test('hardenSession adds it on 127.0.0.1 answers, asks for the engine origin each time, and always calls back', () => {
+    const session = fakeSession();
+    let engine = null;
+    session.webRequest = { onHeadersReceived(filter, fn) { session.headersFilter = filter; session.headers = fn; } };
+    hardenSession(session, { appOrigin: LOCAL, engineOrigin: () => engine });
+    assert.deepEqual(session.headersFilter, { urls: ['http://127.0.0.1/*'] });
+    const answer = (url) => { let got; session.headers({ url, responseHeaders: {} }, (v) => { got = v; }); return got; };
+    assert.deepEqual(answer(ICON), {}); // engine not started yet
+    engine = ENGINE;
+    assert.deepEqual(answer(ICON), { responseHeaders: { 'Access-Control-Allow-Origin': [LOCAL] } });
+    assert.deepEqual(answer(`${LOCAL}/`), {});
+    const s2 = fakeSession();
+    s2.webRequest = { onHeadersReceived(_f, fn) { s2.headers = fn; } };
+    hardenSession(s2, { appOrigin: LOCAL, engineOrigin: () => { throw new Error('boom'); } });
+    let got; s2.headers({ url: ICON }, (v) => { got = v; });
+    assert.deepEqual(got, {});
   });
 });
 

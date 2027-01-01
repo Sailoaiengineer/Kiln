@@ -13,10 +13,12 @@
     "start": "electron .",
     "test": "node --test \"test/**/*.test.js\"",
     "icon": "node scripts/render-icon.mjs",
+    "fetch-engine": "node scripts/fetch-engine.mjs",
+    "restart:kiln": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/restart-kiln.ps1",
     "build:web": "npm --prefix .. run build",
     "dist": "npm run build:web && electron-builder",
     "dist:mac": "npm run build:web && electron-builder --mac",
-    "dist:win": "npm run build:web && electron-builder --win",
+    "dist:win": "npm run fetch-engine && npm run build:web && electron-builder --win",
     "dist:linux": "npm run build:web && electron-builder --linux"
   },
   "build": {
@@ -132,7 +134,18 @@
           ]
         }
       ],
-      "icon": "build/icon.ico"
+      "icon": "build/icon.ico",
+      "extraResources": [
+        {
+          "from": "engine",
+          "to": "engine",
+          "filter": [
+            "**/*",
+            "!**/*.test.js",
+            "!**/test/**"
+          ]
+        }
+      ]
     },
     "nsis": {
       "oneClick": false,

@@ -1,9 +1,23 @@
-import { spawn, execFileSync } from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path';
-const W = process.argv[2], repo = 'C:/Users/Sailesh/Kiln-release', withExt = process.argv.includes('ext');
+// Real-app test driver (Windows): starts the desktop app with a throwaway profile and drives it over the DevTools protocol.
+// Not a unit test and not run by `npm test`. Usage, from the repo root, after `npm run build`:
+//   $env:KILN_ENGINE_DIR = "<unpacked engine>"   (or run `npm run fetch-engine` in desktop/ first)
+//   node desktop/test-e2e/drive.mjs <work folder> [ext]
+// <work folder> gets a run-<time> folder with the profile, the project folders and screenshots.
+// "ext" also installs the test extension: <work folder>/fixture if it exists (a ready extensions folder),
+// otherwise desktop/test-e2e/test-extension, copied in as kiln-test.hello-0.0.1.
+import { spawn, execFileSync } from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
+const W = process.argv[2], withExt = process.argv.includes('ext');
+if (!W || W === 'ext') { console.error('usage: node desktop/test-e2e/drive.mjs <work folder> [ext]'); process.exit(2); }
+const repo = fileURLToPath(new URL('../..', import.meta.url)).replace(/[\\/]$/, '');
+const engineDir = process.env.KILN_ENGINE_DIR ?? path.join(repo, 'desktop', 'engine');
 const run = path.join(W, 'run-' + Date.now()), ud = path.join(run, 'ud'); fs.mkdirSync(path.join(run, 'home'), { recursive: true }); fs.mkdirSync(ud);
 fs.writeFileSync(path.join(ud, 'settings.json'), JSON.stringify({ mode: 'local', servers: [], activeServer: null }));
-if (withExt) fs.cpSync(path.join(W, 'fixture'), path.join(ud, 'extensions/extensions'), { recursive: true });
-const env = { ...process.env, KILN_ENGINE_DIR: process.env.KILN_ENGINE_DIR, KILN_PROJECTS_DIR: path.join(run, 'home', 'Kiln Projects') }; delete env.ELECTRON_RUN_AS_NODE;
+if (withExt) {
+  const fixture = path.join(W, 'fixture');
+  if (fs.existsSync(fixture)) fs.cpSync(fixture, path.join(ud, 'extensions/extensions'), { recursive: true });
+  else fs.cpSync(fileURLToPath(new URL('./test-extension', import.meta.url)), path.join(ud, 'extensions/extensions/kiln-test.hello-0.0.1'), { recursive: true });
+}
+const env = { ...process.env, KILN_ENGINE_DIR: engineDir, KILN_PROJECTS_DIR: path.join(run, 'home', 'Kiln Projects') }; delete env.ELECTRON_RUN_AS_NODE;
 const port = 9333 + Math.floor(Math.random() * 500);
 const app = spawn(repo + '/desktop/node_modules/electron/dist/electron.exe', [`--remote-debugging-port=${port}`, `--user-data-dir=${ud}`, repo + '/desktop'], { env });
 let out = ''; app.stdout.on('data', (d) => out += d); app.stderr.on('data', (d) => out += d);

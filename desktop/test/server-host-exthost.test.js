@@ -38,8 +38,11 @@ test('the desktop settings reach the server: the engine starts from engineDir, a
   const { root, server, extHost } = await setup(await fakeEngine(scratch));
   try {
     const { token, id } = await signedInProject(server);
+    assert.equal(server.engineOrigin(), null, 'no engine origin before the engine starts');
     const r = await api(server, 'POST', `/api/projects/${id}/exthost`, {}, token);
     assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(server.engineOrigin(), `http://${r.data.authority}`, 'the desktop app learns the engine origin (for its CORS header)');
+    assert.match(server.engineOrigin(), /^http:\/\/127\.0\.0\.1:\d+$/);
     assert.ok(r.data.folder.startsWith(extHost.projectsDir + (process.platform === 'win32' ? '\\' : '/')), `folder ${r.data.folder}`);
     assert.ok(existsSync(r.data.folder));
     assert.equal(r.data.commit, 'c0ffee');
@@ -64,6 +67,7 @@ test('with no engine installed the server still starts, and the extensions route
     const r = await api(server, 'POST', `/api/projects/${id}/exthost`, {}, token);
     assert.equal(r.status, 503, JSON.stringify(r.data));
     assert.match(JSON.stringify(r.data), /extension engine is missing/);
+    assert.equal(server.engineOrigin(), null);
     assert.equal(existsSync(join(extHost.dataDir, 'token')), false, 'no token is written without an engine');
   } finally {
     await server.close();

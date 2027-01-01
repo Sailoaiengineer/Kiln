@@ -21,8 +21,11 @@ test('files (what goes into the app) names no tests, data, databases or screensh
   assert.deepEqual((build.files ?? []).filter((p) => bad.test(p)), []);
 });
 
+// Top-level extraResources plus the per-platform ones, which electron-builder adds to them.
+const allExtraResources = [...build.extraResources, ...['mac', 'win', 'linux'].flatMap((os) => build[os]?.extraResources ?? [])];
+
 test('every extraResources filter excludes *.test.js and test/ folders', () => {
-  for (const r of build.extraResources) {
+  for (const r of allExtraResources) {
     assert.ok(excludes(r.filter, TEST_FILE), `${r.from} does not exclude *.test.js`);
     assert.ok(excludes(r.filter, TEST_DIR), `${r.from} does not exclude test/**`);
   }
@@ -34,4 +37,13 @@ test('the server resource also excludes data/, databases and screenshots', () =>
   assert.ok(excludes(server.filter, DATA_DIR), 'server does not exclude data/**');
   assert.ok(excludes(server.filter, DB_FILE), 'server does not exclude *.db');
   assert.ok(excludes(server.filter, SCREENSHOTS), 'server does not exclude screenshots');
+});
+
+test('the Windows build ships the extension engine in resources/engine, where main.js looks for it', () => {
+  const engine = (build.win?.extraResources ?? []).find((r) => r.from === 'engine');
+  assert.ok(engine, 'no win.extraResources entry for engine');
+  assert.equal(engine.to, 'engine');
+  assert.ok(engine.filter.includes('**/*'), 'the engine filter must include the whole folder');
+  const main = readFileSync(fileURLToPath(new URL('../main.js', import.meta.url)), 'utf8');
+  assert.match(main, /join\(process\.resourcesPath, 'engine'\)/);
 });

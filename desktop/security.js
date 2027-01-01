@@ -127,8 +127,31 @@ export function hardenWebContents(contents, { appOrigin, shell, log = () => {} }
   contents.on('will-attach-webview', (event) => event.preventDefault());
 }
 
-export function hardenSession(session, { appOrigin }) {
+// The extension engine (server/modules/exthost) is another 127.0.0.1 port, so Kiln's page may not load its icons
+// (CSS masks are fetched with CORS) until its answers name the page's origin. Returns the headers to use, or null to
+// leave the answer alone: only answers from the engine's own origin change, and only Kiln's page origin is allowed, never *.
+export function engineCorsHeaders(url, responseHeaders, { appOrigin, engineOrigin } = {}) {
+  const app = appOriginOf(appOrigin), engine = appOriginOf(engineOrigin);
+  const target = parseUrl(url);
+  if (!app || !engine || app === engine || !target || hasCredentials(target) || target.origin !== engine) return null;
+  if (target.hostname !== '127.0.0.1') return null; // the engine only ever listens there
+  const headers = {};
+  for (const [k, v] of Object.entries(responseHeaders ?? {})) if (k.toLowerCase() !== 'access-control-allow-origin') headers[k] = v;
+  headers['Access-Control-Allow-Origin'] = [app];
+  return headers;
+}
+
+// engineOrigin: () => the engine's origin while it runs, else null. Asked on every answer, because the engine starts
+// on first use and gets a new port when it restarts.
+export function hardenSession(session, { appOrigin, engineOrigin = () => null }) {
   const app = requireAppOrigin(appOrigin, 'hardenSession');
+
+  // One listener per session: each call replaces the last one, so a new app origin takes effect at once.
+  session.webRequest?.onHeadersReceived({ urls: ['http://127.0.0.1/*'] }, (details, callback) => {
+    let headers = null;
+    try { headers = engineCorsHeaders(details?.url, details?.responseHeaders, { appOrigin: app, engineOrigin: engineOrigin() }); } catch { /* leave the answer alone */ }
+    callback(headers ? { responseHeaders: headers } : {});
+  });
 
   session.setPermissionRequestHandler((_webContents, permission, callback, details) => {
     callback(permissionDecision(permission, { requestingOrigin: details?.requestingUrl, appOrigin: app }));

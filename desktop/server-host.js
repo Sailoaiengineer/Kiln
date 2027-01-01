@@ -160,6 +160,8 @@ export async function startLocalServer({ dataRoot, distDir, log, sandbox, server
     const { config } = app.ctx;
     return {
       url, port, sandbox: chosenSandbox, close: () => (closing ??= app.close()),
+      // The extension engine's origin (http://127.0.0.1:<port>) while it runs, else null. It starts on first use and may restart on another port.
+      engineOrigin: () => { const a = app.ctx.services.exthost?.authority(); return a ? `http://${a}` : null; },
       // What the setup screen shows. Never the secrets.
       oauthStatus: () => Object.fromEntries(PROVIDERS.map((p) => [p, {
         configured: Boolean(config[p]?.clientId && config[p]?.clientSecret),
