@@ -2,6 +2,7 @@
 // editor area with Accept and Reject for each block and for the whole file. The server keeps "before" (folder/review.js);
 // Reject edits the project document like typing does, so Kiln writes it to disk and the person's own edits elsewhere stay.
 import './review.css';
+import { loadMonaco as loadEditorMonaco } from '../vscode/start.js';
 import { icon } from '../icons.js';
 import { languageForPath } from '../languages/registry.js';
 import { filesMap, createFile, deleteFile } from '../sync/files.js';
@@ -11,8 +12,8 @@ import { isUntitled } from '../run/unsaved.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const FONT = "Menlo, Monaco, Consolas, 'Droid Sans Mono', 'Courier New', monospace";
-let monacoP = null;
-const loadMonaco = () => (monacoP ??= Promise.all([import('../editor.js'), import('monaco-editor')]).then(([, m]) => m));
+// The Monaco that the editor in use runs on (VS Code's in the desktop app with This computer), never a second copy in the page.
+const loadMonaco = () => loadEditorMonaco().then(({ m }) => m);
 
 // host: the section's element. api: { get, post }. doc: the project's Y.Doc. stage(): { viewer, monaco } of the editor area.
 // confirm(text) -> Promise<boolean>. onCount(n): the number of files to review (for the activity bar badge).

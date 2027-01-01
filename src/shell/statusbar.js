@@ -12,7 +12,7 @@ export function statusBarHtml() {
   return `<div class="sb-left" id="sb-left">
       <button class="sb-item sb-remote" id="sb-remote" data-act="ws-menu" aria-haspopup="menu" title="Switch project">${brandMark(12)}<span id="sb-remote-name">Kiln</span></button>
       <button class="sb-item" id="sb-branch" title="Source Control">${icon('source-control', 14)}<span>main</span></button>
-      <span class="sb-ext-items" id="sb-ext"></span>
+      <span class="sb-ext-items" id="sb-kiln-ext"></span>
       <button class="sb-item" id="sb-sync" data-act="sync-status" aria-label="Sync status" title="Changes sync live with your team">${icon('sync', 14)}</button>
       <button class="sb-item" id="sb-problems" title="Problems">${icon('error', 14)}<span id="sb-err">0</span>${icon('warning', 14)}<span id="sb-warn">0</span></button>
       <span class="sb-item" id="sb-online">${icon('account', 14)}<span id="sb-online-text">Only you</span></span>

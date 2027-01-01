@@ -289,6 +289,8 @@ function renderCrumbs() {
 }
 
 let vsOn = false; // VS Code's own editor and tabs are in use (src/vscode/workbench.js)
+// With VS Code's editor: the file Kiln draws itself over it (a picture, an SVG or a notebook in #viewer), and VS Code's own active file.
+let kilnView = null, vsActive = null, vsTabs = [];
 let ed = null, edP = null, edHost = null, bg3d = null, signinBg3d = null;
 // Ambient 3D background is opt-in (command kiln.toggleAmbient3D). Off by default, like VS Code: no canvas is made.
 const AMBIENT_KEY = 'kiln.ambient3d';
@@ -325,25 +327,37 @@ function ensureEditor() {
 async function loadEditor() {
   ed = await startEditor(P.id, {
     onTabs(paths, active, any) {
-      S.openTabs = paths; S.active = active;
-      if (any) $('#ed-empty')?.remove(); else showEmpty();
+      // An empty Untitled file whose tab VS Code closed goes, as Kiln's own tabs do (closeTab); the Explorer does not list Untitled files.
+      if (P && canEdit()) for (const p of vsTabs) if (!paths.includes(p) && isUntitled(p) && filesMap(P.proj.doc).get(p)?.length === 0) deleteFile(P.proj.doc, p);
+      vsTabs = paths;
+      const moved = active !== vsActive; vsActive = active;
+      if (kilnView && moved) hideOther(); // another file opened in VS Code: it comes to the front
+      S.openTabs = paths; S.active = kilnView ?? active;
+      if (any || kilnView) $('#ed-empty')?.remove(); else showEmpty();
       renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh();
-      $('#editor-col')?.classList.toggle('has-file', any); // an extension's page is no project file, but it must take clicks
+      $('#editor-col')?.classList.toggle('has-file', any || !!kilnView); // an extension's page is no project file, but it must take clicks
     },
     onViews(views) { vsViews = views; markRail(); },
     onViewOpened(id) { vsView = vsViews.some((v) => v.id === id) ? id : null; if (S.leftPane !== 'extensions') showView('extensions'); else markRail(); },
     onError: (msg) => toast(msg, 'triangle-alert'),
+    onNewFile: () => newTextFile(),
   });
   vsOn = !!ed.commands;
   $('#shell').classList.toggle('vs-on', vsOn);
-  if (vsOn) initPalette({ ext: ed.commands });
+  if (vsOn) {
+    // VS Code's extensions replace Kiln's own: their view, frames and status items would draw into VS Code's side bar and status bar.
+    initPalette({ ext: ed.commands });
+    extHost.teardown(); extView = null; extViewEl = null;
+    $('#view-ext')?.replaceChildren();
+    $('#sb-kiln-ext')?.replaceChildren();
+  }
   ed.mountEditor($('#monaco'));
   if (P) ed.attachProject(P.proj.doc, P.proj.awareness, P.id);
   ed.setReadOnly(!canEdit());
   ed.onCursorChange?.((p) => setCursor(p.lineNumber, p.column));
   ed.onContentChange?.(untitledTyped);
   ed.onContentChange?.(() => extHost.notify('editor:changed'));
-  ed.onFormatError((msg) => toast(msg, 'triangle-alert'));
+  ed.onFormatError?.((msg) => toast(msg, 'triangle-alert'));
   debuggerUi.editorReady();
   return ed;
 }
@@ -379,6 +393,7 @@ function showOther(path) {
   showFile(viewer, owner.id, owner.others.get(path), () => P === owner && S.active === path);
 }
 function hideOther() {
+  kilnView = null;
   reviewView?.closeDiff(); // a review diff in the editor area closes when a file opens
   nbView?.dispose(); nbView = null; // the notebook's session (kernel, outputs) stays until its tab closes
   const viewer = $('#viewer'), monaco = $('#monaco');
@@ -392,7 +407,7 @@ function setFolderFiles(list) {
   const prev = P.others.get(S.active), before = P.others;
   P.others = new Map(list.map((f) => [f.path, f]));
   const files = filesMap(P.proj.doc); // only a picture that is gone closes; a text tab waits for the document
-  for (const path of [...S.openTabs]) if (before.has(path) && !P.others.has(path) && !files.has(path)) closeTab(path);
+  for (const path of new Set([...S.openTabs, kilnView ?? []].flat())) if (before.has(path) && !P.others.has(path) && !files.has(path)) closeTab(path);
   const now = P.others.get(S.active);
   if (now && (now.size !== prev?.size || now.mtime !== prev?.mtime)) showOther(S.active); // the picture changed on disk
   renderTree(); renderTabs();
@@ -415,14 +430,17 @@ async function loadReviewCount(projectId) {
 }
 async function openFile(path) {
   if (!P || !(filesMap(P.proj.doc).has(path) || isOther(path))) { toast('That file no longer exists', 'info'); return; }
-  if (!vsOn) { if (!S.openTabs.includes(path)) S.openTabs.push(path); S.active = path; }
+  // Kiln draws pictures, SVGs and notebooks itself. With VS Code's editor they get no tab, but they are the active file until VS Code opens another.
+  const own = isOther(path) || (isNotebook(path) && !rawNotebooks.has(path)) || (isSvg(path) && !sourceSvgs.has(path));
+  if (!vsOn) { if (!S.openTabs.includes(path)) S.openTabs.push(path); S.active = path; } else S.active = own ? path : vsActive; // onTabs follows once VS Code opens it
   for (let i = path.indexOf('/'); i > 0; i = path.indexOf('/', i + 1)) S.openDirs.add(path.slice(0, i));
   if (S.model === 'full') setModel('split');
   if (!['#code', '#modeler', '#debug'].includes(location.hash)) location.hash = 'code'; // Run and Debug stays open while it shows the paused line
   renderTabs(); renderTree(); updateStatusBar();
   $('#ed-empty')?.remove();
-  if (isOther(path)) { showOther(path); runPanel?.refresh(); return; }
+  if (isOther(path)) { kilnView = vsOn ? path : null; showOther(path); runPanel?.refresh(); return; }
   hideOther();
+  if (vsOn && own) kilnView = path;
   if (isNotebook(path) && !rawNotebooks.has(path)) { showNotebookTab(path); runPanel?.refresh(); return; }
   if (isSvg(path) && !sourceSvgs.has(path)) { showSvgTab(path); runPanel?.refresh(); return; }
   const owner = P, editor = await ensureEditor();
@@ -430,11 +448,17 @@ async function openFile(path) {
   if (!await editor.openInEditor(path)) toast(`${path} could not be opened`, 'triangle-alert');
   runPanel?.refresh();
   extHost.notify('editor:changed');
-  if (isUntitled(path)) { applyUntitledLanguage(); serverLanguages().then(applyUntitledLanguage, () => {}); }
+  if (isUntitled(path)) { applyUntitledLanguage(path); serverLanguages().then(() => applyUntitledLanguage(path), () => {}); }
 }
 // Closes a tab, then calls after(). An Untitled file with text asks first, like VS Code: Save, Don't Save or Cancel.
 // Cancel (or Esc) does not call after, so Close All stops there. An empty Untitled file closes with no question.
 function closeTab(p, after) {
+  if (vsOn && p && p === kilnView) { // a picture, SVG or notebook Kiln draws over VS Code's editor (Ctrl+W): VS Code's file comes back
+    closeNotebook(p); hideOther(); S.active = vsActive;
+    if (!vsTabs.length) showEmpty();
+    renderTabs(); renderTree(); updateStatusBar(); runPanel?.refresh();
+    return after?.();
+  }
   if (!S.openTabs.includes(p)) return after?.();
   const text = P && isUntitled(p) ? filesMap(P.proj.doc).get(p) : null;
   if (!text) { dropTab(p); return after?.(); }
@@ -482,9 +506,11 @@ function newUntitled() {
   return `Untitled-${n}`; // its path; S.active follows later when VS Code's editor is in use
 }
 // File > New Text File: the file opens at once, with the list of languages over it. Esc or Plain Text leaves it as plain text.
-function newTextFile() {
+async function newTextFile() {
   const path = newUntitled();
-  if (path) pickUntitledLanguage(path, 'Pick a language, or type to search', true);
+  if (!path) return;
+  await pickUntitledLanguage(path, 'Pick a language, or type to search', true);
+  if (vsOn && S.active === path) ed.reveal(1, 1); // VS Code opened it behind the list without the keyboard (workbench.js openInEditor)
 }
 // Asks for a name. An Untitled file is suggested main.<ext> for its language, or index.html for a website, with the
 // name part selected. done(newName) runs after the file is renamed.
@@ -525,10 +551,11 @@ const guessOf = (path) => guessLanguage((P && filesMap(P.proj.doc).get(path)?.to
 const untitledLanguage = (path) => effectiveLanguage(unsavedLang.get(path), guessOf(path));
 const languageName = (id) => (!id ? 'Plain Text' : id === 'html' ? 'HTML' : langData?.find((l) => l.id === id)?.name ?? id);
 // The status bar and the colours show the language the tab runs as: its pick, else a sure guess.
-function applyUntitledLanguage() {
+// path: the file the language is for. With VS Code's editor a new file becomes S.active only once VS Code has opened it.
+function applyUntitledLanguage(path = S.active) {
   updateStatusBar();
-  if (!P || !isUntitled(S.active)) return;
-  ed?.setModelLanguage(S.active, monacoIdFor(extensionFor(untitledLanguage(S.active), langData)));
+  if (!P || !isUntitled(path)) return;
+  ed?.setModelLanguage(path, monacoIdFor(extensionFor(untitledLanguage(path), langData)));
 }
 let untitledTimer = 0;
 // Typing can change the guessed language, so the status bar and colours follow after a short pause.
@@ -545,7 +572,7 @@ async function pickUntitledLanguage(path, placeholder = 'Which language is this?
     items: [...(plain ? [{ label: 'Plain Text', desc: '', run: () => resolve(null) }] : []), ...pickOrder([{ id: 'html', name: 'HTML (website)' }, ...langData], guessOf(path)?.id).map((l) => ({ label: l.name, desc: l.available === false ? 'not installed' : '', run: () => resolve(l.id) }))],
     onClose: () => resolve(null),
   }));
-  if (id) { unsavedLang.set(path, id); applyUntitledLanguage(); }
+  if (id) { unsavedLang.set(path, id); applyUntitledLanguage(path); }
   return id;
 }
 // The project's pages (.html) as [{ path, text }].
@@ -612,7 +639,7 @@ async function chooseFileToRun(placeholder, { computer = false, newIfNone = fals
   const items = [
     ...(canEdit() ? [{ label: 'New file', desc: 'Untitled file', run: newFileReady }] : []),
     ...(computer && canEdit() ? [{ label: 'From this computer...', desc: 'Copy a file into this project', run: () => pickFromPc(false, () => ensureRunPanel().run()) }] : []),
-    ...files.map((p) => ({ label: p, desc: /\.html?$/i.test(p) ? 'website' : runnableLanguage(p, langData).available === false ? 'not installed' : '', run: () => { openFile(p); ensureRunPanel().run(); } })),
+    ...files.map((p) => ({ label: p, desc: /\.html?$/i.test(p) ? 'website' : runnableLanguage(p, langData).available === false ? 'not installed' : '', run: async () => { await openFile(p); ensureRunPanel().run(); } })), // with VS Code's editor S.active follows only once the file is open
   ];
   quickPick({ placeholder, items });
 }
@@ -676,8 +703,8 @@ function pickFromPc(folder, then) {
       } catch { skipped++; }
     }
     renderTree();
-    if (firstPath) { openFile(firstPath); then?.(); }
     toast(`Added ${added} file${added === 1 ? '' : 's'}${skipped ? `, skipped ${skipped} (binary, too big or already there)` : ''}`, added ? 'circle-check' : 'info');
+    if (firstPath) { await openFile(firstPath); then?.(); } // then() may run the active file, which VS Code's editor sets only once it is open
   };
   inp.click();
 }
@@ -774,7 +801,7 @@ function showPane() {
 let extView = null, extViewEl = null;
 const extHost = createExtensionHost({
   api: { get, post, patch, del },
-  frameHost: () => $('#ext-frames'),
+  frameHost: () => (vsOn ? null : $('#ext-frames')),
   onChange: () => { extView?.render(); renderExtStatus(); },
   env: {
     listFiles: () => (P ? [...filesMap(P.proj.doc).keys()].sort() : []),
@@ -792,7 +819,7 @@ initPalette({ ext: { list: () => extHost.commands(), run: (id) => extHost.runCom
 // Mounts the Extensions view once per shell; starts the extensions that were waiting for it.
 function ensureExtView() {
   const el = $('#view-ext');
-  if (!el) return null;
+  if (!el || vsOn) return null; // VS Code's store is in #view-ext then (renderExt)
   if (extViewEl !== el) {
     extViewEl = el;
     extView = mountExtensionsView(el, {
@@ -807,7 +834,7 @@ function ensureExtView() {
 }
 // Status bar items from running extensions. A click opens the extension's panel when it has one.
 function renderExtStatus() {
-  const slot = $('#sb-ext'); if (!slot || vsOn) return; // with VS Code's editor, #sb-ext holds VS Code's own status bar
+  const slot = $('#sb-kiln-ext'); if (!slot || vsOn) return; // with VS Code's editor, Kiln's extensions are off and #sb-ext holds VS Code's own status bar
   const infos = extHost.list();
   slot.innerHTML = extHost.statusItems().map((it) => {
     const info = infos.find((x) => x.id === it.id);

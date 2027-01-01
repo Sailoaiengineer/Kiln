@@ -5,9 +5,11 @@
 #vs-panel { height: 40%; border-top: 1px solid var(--border); position: relative; }
 #vs-aux { width: min(400px, 45%); border-left: 1px solid var(--border); position: relative; }
 #vs-panel[hidden], #vs-aux[hidden] { display: none; }
-.vs-on #tabs .tab, .vs-on #crumbs, .vs-on #sb-right > #sb-cursor, .vs-on #sb-right > #sb-lang { display: none; }
+/* Kiln's language button stays for an Untitled file (it is enabled only then): its pick is the language Run uses, which VS Code's own does not set. */
+.vs-on #tabs .tab, .vs-on #crumbs, .vs-on #sb-right > #sb-cursor, .vs-on #sb-right > #sb-lang:disabled { display: none; }
 .vs-on #tabs { justify-content: flex-end; height: 28px; }
 #view-ext { position: relative; }
+#view-ext.monaco-workbench { font-size: 13px; color: var(--vscode-foreground); } /* src/extensions/extensions.css sizes Kiln's own view by its id */
 #sb-ext { flex: 1; min-width: 0; height: 100%; position: relative; }
 #sb-ext [id="status.host"], #sb-ext [id="status.problems"], #sb-ext [id="status.notifications"] { display: none; } /* Kiln shows these itself */
 .rail .vs-ico { width: 24px; height: 24px; background: currentColor; -webkit-mask: var(--ico) center / contain no-repeat; mask: var(--ico) center / contain no-repeat; }
