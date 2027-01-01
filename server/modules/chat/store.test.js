@@ -409,6 +409,9 @@ test('channel edits: creator or project Admin, slugs unique, DMs read-only', () 
     const renamed = store.updateChannel(dev.id, s.editor.id, { name: 'build', topic: 'CI and builds' });
     assert.deepEqual([renamed.name, renamed.topic], ['build', 'CI and builds']);
     assert.equal(store.updateChannel(g.id, admin.id, { topic: 'Start here' }).topic, 'Start here');
+    // #general is found by name for auto-join and leave rules, so it keeps its name (same name is a no-op).
+    assert.throws(() => store.updateChannel(g.id, admin.id, { name: 'lobby' }), { status: 400 });
+    assert.equal(store.updateChannel(g.id, admin.id, { name: 'general' }).name, 'general');
 
     const dm = store.openDm(s.owner.id, s.editor.id);
     assert.throws(() => store.updateChannel(dm.id, s.owner.id, { name: 'x' }), { status: 400 });

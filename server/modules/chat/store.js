@@ -216,6 +216,8 @@ export function createChatStore(db) {
     if (c.kind === 'dm') throw new HttpError(400, 'DMs cannot be edited');
     if (c.created_by !== userId && rank(roleIn(db, c.project_id, userId)) < rank('Admin')) throw new HttpError(403, 'Only the creator or a project Admin can edit a channel');
     const nextName = name === undefined ? c.name : (c.is_private ? id + '/' : '') + checkName(name);
+    // #general is found by name (auto-join, cannot be left): renaming it would leave new members with no default channel.
+    if (!c.is_private && c.name === GENERAL && nextName !== GENERAL) throw new HttpError(400, `#${GENERAL} cannot be renamed`);
     const nextTopic = topic === undefined ? c.topic : checkText(topic, 'topic', TOPIC_MAX);
     if (nextName !== c.name && db.prepare('SELECT 1 FROM channels WHERE project_id = ? AND name = ?').get(c.project_id, nextName)) throw new HttpError(400, `#${nextName} is not available`);
     db.prepare('UPDATE channels SET name = ?, topic = ? WHERE id = ?').run(nextName, nextTopic, id);
