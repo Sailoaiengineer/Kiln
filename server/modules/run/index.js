@@ -9,7 +9,7 @@ import { HttpError, str } from '../../lib/http.js';
 import { requireRole, newId } from '../../lib/access.js';
 import { LANGUAGES, detectLanguage, planRun, availability, stageUnnamed } from './languages.js';
 import { parseDiagnostics } from './diagnostics.js';
-import { createSandbox, blockedAncestor, missingImages } from './sandbox.js';
+import { createSandbox, blockedAncestor, missingImages, sweepRunDirs } from './sandbox.js';
 import { initPreview } from './preview.js';
 import { initFormat } from './format.js';
 import { initTerminal } from './terminal.js';
@@ -254,6 +254,8 @@ export default {
     initFormat(ctx, sandbox, LIMITS);
     states.set(ctx, { runs, terminals, sandbox });
     if (ctx.config.sandbox === 'docker') checkDocker(ctx, sandbox).catch((e) => ctx.log('error', e));
+    // Two days: longer than a run may last (DAY_MS on This computer), so a run of another server on this data dir is never touched.
+    sweepRunDirs(ctx.config.dataDir, 2 * DAY_MS).then((n) => { if (n) ctx.log('info', `run: removed ${n} leftover run folder(s)`); }, (e) => ctx.log('warn', `run: could not clear leftover run folders: ${e.message}`));
   },
   async close(ctx) {
     const s = states.get(ctx);
