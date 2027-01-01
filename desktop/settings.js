@@ -19,6 +19,20 @@ export function defaults() {
     activeServer: null,
     localPort: null, // the port This computer last used: reused so the app's origin (and its saved sign-in) stays the same
     window: { x: null, y: null, width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT, maximized: false },
+    // In-app updates (updater.js): autoCheck is the quiet check at start (at most once a day, it only offers);
+    // lastCheck is when that check last ran (ms since 1970); skipVersion is a version the person chose to skip.
+    updates: { autoCheck: true, lastCheck: null, skipVersion: null },
+  };
+}
+
+const VERSION_RE = /^\d{1,9}\.\d{1,9}\.\d{1,9}(-[0-9A-Za-z.-]{1,40})?$/;
+
+function sanitizeUpdates(raw) {
+  const u = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  return {
+    autoCheck: u.autoCheck !== false,
+    lastCheck: Number.isFinite(u.lastCheck) && u.lastCheck >= 0 ? Math.round(u.lastCheck) : null,
+    skipVersion: typeof u.skipVersion === 'string' && VERSION_RE.test(u.skipVersion) ? u.skipVersion : null,
   };
 }
 
@@ -80,7 +94,7 @@ function sanitize(raw) {
   const d = defaults();
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return d;
   const port = Number.isInteger(raw.localPort) && raw.localPort >= 1024 && raw.localPort <= 65535 ? raw.localPort : null;
-  const s = { mode: raw.mode === 'remote' ? 'remote' : 'local', servers: [], activeServer: null, localPort: port, window: d.window };
+  const s = { mode: raw.mode === 'remote' ? 'remote' : 'local', servers: [], activeServer: null, localPort: port, window: d.window, updates: sanitizeUpdates(raw.updates) };
   const seen = new Set();
   for (const item of Array.isArray(raw.servers) ? raw.servers : []) {
     if (s.servers.length >= MAX_SERVERS) break;

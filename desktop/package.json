@@ -15,11 +15,12 @@
     "icon": "node scripts/render-icon.mjs",
     "fetch-engine": "node scripts/fetch-engine.mjs",
     "restart:kiln": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/restart-kiln.ps1",
+    "update:kiln": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update-kiln.ps1",
     "build:web": "npm --prefix .. run build",
-    "dist": "npm run build:web && electron-builder",
-    "dist:mac": "npm run build:web && electron-builder --mac",
-    "dist:win": "npm run fetch-engine && npm run build:web && electron-builder --win",
-    "dist:linux": "npm run build:web && electron-builder --linux"
+    "dist": "npm run build:web && electron-builder --publish never",
+    "dist:mac": "npm run build:web && electron-builder --mac --publish never",
+    "dist:win": "npm run fetch-engine && npm run build:web && electron-builder --win --publish never",
+    "dist:linux": "npm run build:web && electron-builder --linux --publish never"
   },
   "build": {
     "appId": "dev.kiln.app",
@@ -50,6 +51,7 @@
       "secrets.js",
       "window-state.js",
       "diagnostics.js",
+      "updater.js",
       "picker/**",
       "package.json"
     ],
@@ -150,7 +152,8 @@
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "${productName}-Setup-${version}.${ext}"
     },
     "linux": {
       "category": "Development",
@@ -162,7 +165,14 @@
       "maintainer": "Kiln contributors <noreply@kiln.invalid>",
       "executableName": "kiln"
     },
-    "publish": null,
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "saileshrajaram1-cmyk",
+        "repo": "Kiln-1",
+        "releaseType": "release"
+      }
+    ],
     "afterPack": "scripts/win-icon.cjs"
   },
   "devDependencies": {

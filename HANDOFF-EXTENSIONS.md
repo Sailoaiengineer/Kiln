@@ -80,3 +80,47 @@ npm run desktop
 ```
 
 This uses the real Kiln profile and creates `Kiln Projects` in the home folder. For a throwaway profile, use the test driver `desktop/test-e2e/drive.mjs`. It uses `<work folder>\fixture` as its test extension if that exists, and otherwise copies in `desktop/test-e2e/test-extension`.
+
+## In-app updates (branch in-app-updates)
+
+Branch `in-app-updates`, made from `extensions` at 1af35ef, in a cloud session on Linux on 2027-01-01. Not pushed by that session, not merged. Nothing here has run on Windows yet.
+
+### What it does
+
+- **Help > Check for Updates…** (also a button in the About box, and in the Kiln menu on a Mac). Kiln asks GitHub for the latest release of `saileshrajaram1-cmyk/Kiln-1`, reads its `latest.yml`, and if that version is newer than the running one shows "Kiln X is available (you have Y). Download and install now?". On **Download and install** it downloads the installer (progress in the taskbar button), checks its size and sha512 against `latest.yml`, and refuses to run it if either differs. Then it asks **Install and restart** / **Later**. Install and restart starts the installer with `/S --updated --force-run` and quits Kiln; the installer updates in place and opens Kiln again.
+- **Quiet check at start:** at most once a day, 15 seconds after the window opens, only in the installed app. It only offers (Download and install / Later / Skip this version / Release notes) and never installs by itself. Errors stay in the log (`[kiln] update check failed: ...`). Turn it off with **Help > Check for Updates at Start** (saved in `settings.json` as `updates.autoCheck`; `updates.lastCheck` and `updates.skipVersion` are stored there too). `KILN_NO_UPDATE_CHECK=1` also turns it off for one run.
+- **Other platforms and dev copies** (`npm run desktop`): Kiln says it cannot update itself there and offers the release page.
+- **Safety:** requests go only to `https://api.github.com` (the release lookup) and `https://github.com`, `https://objects.githubusercontent.com`, `https://release-assets.githubusercontent.com` (downloads). Redirects are followed by hand, up to 5, and each must stay on those hosts. No login or token is sent. Drafts and pre-releases are never offered. The installer file name must be plain (`Kiln-Setup-1.2.3.exe`), and the GitHub asset's size must match `latest.yml` too. Downloads go to `%TEMP%\kiln-update` (older files there are deleted first; a matching file already there is reused).
+- **Code:** `desktop/updater.js` (no new dependencies; electron-updater is not used). Pure, tested parts: `compareVersions`/`isNewer` (semver incl. pre-release order), `parseLatestYml`, `selectInstaller`, `planFromRelease`, `isAllowedUrl`, `sha512Matches`, `repoFromPackage`, `shouldAutoCheck`. `createUpdater()` holds the dialogs, with Electron passed in so tests fake it. Menu items in `desktop/menu.js`, wiring in `desktop/main.js`, `updates` settings in `desktop/settings.js`.
+- **Which repo:** `build.publish` in `desktop/package.json` (`provider: github, owner: saileshrajaram1-cmyk, repo: Kiln-1`). Kiln reads it from its own packed `package.json`; `FALLBACK_REPO` in `updater.js` is used only if that entry is removed. The same entry makes electron-builder write `latest.yml` (and `app-update.yml` inside the app, which Kiln does not use).
+
+### Build changes
+
+- Every `dist*` script now passes `--publish never`, so electron-builder writes `latest.yml` but never tries to upload (and needs no GitHub token).
+- `nsis.artifactName` is `${productName}-Setup-${version}.${ext}`, so the installer is `desktop\dist\Kiln-Setup-X.Y.Z.exe` with no spaces. That name is the same in `latest.yml` and on GitHub (GitHub would otherwise rename spaces, and `latest.yml` would name a file that does not exist).
+- `updater.js` is in `build.files` (the packaging test checks every module `main.js` imports).
+
+### How to publish an update so Kiln finds it
+
+1. Raise `"version"` in `desktop/package.json` (for example `0.4.0` to `0.4.1`; it must be plain `X.Y.Z` to be offered). Commit.
+2. `cd desktop; npm run dist:win`. Check `desktop\dist\` for `Kiln-Setup-X.Y.Z.exe` and `latest.yml` (and `Kiln-Setup-X.Y.Z.exe.blockmap`, which is optional).
+3. On GitHub, Kiln-1 > Releases > Draft a new release: tag `vX.Y.Z` on the commit you built, upload **both** `Kiln-Setup-X.Y.Z.exe` and `latest.yml` (do not rename either, do not edit `latest.yml`), leave **"Set as a pre-release" unticked**, and publish (a draft is invisible to the API). The newest published non-pre-release is what Kiln sees as "latest".
+4. An installed Kiln from before this branch has no updater: install this branch's build once by hand. From then on, Help > Check for Updates… or `npm run update:kiln` does it.
+
+The installer is not signed, so SmartScreen (or the browser) may warn on each update. Kiln in `C:\Program Files\Kiln` (installed for all users) makes the installer ask for administrator rights each time (UAC); if that prompt is refused, the update does not happen and Kiln stays closed until started again.
+
+### Terminal command
+
+`cd desktop; npm run update:kiln` runs `desktop/scripts/update-kiln.ps1`: finds the installed Kiln and its version (registry `DisplayVersion`, else the exe's version), reads the latest release's `latest.yml`, compares, downloads the installer to `%TEMP%\kiln-update`, checks size and sha512, stops Kiln with `restart-kiln.ps1 -NoStart`, runs the installer with `/S --updated` and waits, then starts Kiln. Options after `--`: `-Check` (only report), `-Force` (install even if not newer), `-Path <folder or Kiln.exe>`, `-Repo owner/name`. Exit codes are listed in the script's help (`Get-Help .\scripts\update-kiln.ps1 -Full`). `Kiln.exe --update` was not added.
+
+### Tests
+
+Desktop `npm test`: 292 pass, 0 fail, 3 skipped (269 before; 20 in the new `test/updater.test.js`, 3 new menu tests, 1 new settings test, and the settings defaults test updated). App `npm test`: 262 pass, unchanged.
+
+### Not checked yet
+
+- Nothing was run in Electron (no Electron binary in the cloud session) or on Windows: the menu items, dialogs, taskbar progress, the quiet start check, and the real download from GitHub (no release exists yet to download).
+- The silent update itself: that `/S --updated --force-run` updates a Kiln installed with the assisted (`oneClick: false`) installer in place, asks for UAC for a per-machine install, and starts Kiln afterwards. This was read from electron-builder 26's NSIS templates (`installer.nsi` elevates a silent per-machine upgrade; `--force-run` starts the app after a silent install), not tried. Also unknown: whether the extension engine's `node.exe` is always gone before the installer replaces files (Kiln stops it when quitting).
+- The EACCES fallback (start the installer through PowerShell `Start-Process -Verb RunAs`) is tested only with a fake.
+- `update-kiln.ps1` has never been parsed or run: PowerShell is not available in the cloud session. Try `npm run update:kiln -- -Check` first.
+- That `npm run dist:win` really writes `latest.yml` with `--publish never` and names the file `Kiln-Setup-X.Y.Z.exe` (read from electron-builder's code, and the config passes its schema check, but no build was run).

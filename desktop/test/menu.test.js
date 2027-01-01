@@ -54,3 +54,41 @@ test('accelerators are set and switch server and about call their actions', () =
     if (i.accelerator) assert.match(i.accelerator, /^[A-Za-z0-9+]+$/);
   }
 });
+
+test('Help has Check for Updates and the start-up tick when the updater actions exist', () => {
+  let checks = 0; const ticks = [];
+  for (const platform of ['win32', 'linux', 'darwin']) {
+    const tpl = buildMenuTemplate({
+      platform, isDev: false, updates: { autoCheck: false },
+      actions: { ...actions, checkForUpdates: () => checks++, setAutoUpdate: (on) => ticks.push(on) },
+    });
+    const help = find(tpl, 'Help').submenu;
+    assert.equal(help[0].label, 'About Kiln');
+    const item = help.find((i) => i.label === 'Check for Updates…');
+    assert.ok(item, platform);
+    item.click();
+    const tick = help.find((i) => i.label === 'Check for Updates at Start');
+    assert.equal(tick.type, 'checkbox');
+    assert.equal(tick.checked, false);
+    tick.click({ checked: true });
+    if (platform === 'darwin') assert.ok(find(tpl, 'Kiln').submenu.some((i) => i.label === 'Check for Updates…'));
+  }
+  assert.equal(checks, 3);
+  assert.deepEqual(ticks, [true, true, true]);
+  const on = buildMenuTemplate({ platform: 'win32', isDev: false, actions: { ...actions, checkForUpdates() {}, setAutoUpdate() {} } });
+  assert.equal(flat(on).find((i) => i.label === 'Check for Updates at Start').checked, true);
+});
+
+test('without updater actions the menu has no update items', () => {
+  const tpl = buildMenuTemplate({ platform: 'win32', isDev: false, actions });
+  assert.equal(flat(tpl).some((i) => /Update/.test(i.label ?? '')), false);
+});
+
+test('main.js wires the updater into the menu and the start-up check', async () => {
+  const { readFileSync } = await import('node:fs');
+  const main = readFileSync(new URL('../main.js', import.meta.url), 'utf8');
+  assert.match(main, /checkForUpdates: \(\) => updater\.check\(\)/);
+  assert.match(main, /setAutoUpdate: /);
+  assert.match(main, /updater\.scheduleStartupCheck\(\)/);
+  assert.match(main, /from '\.\/updater\.js'/);
+});
