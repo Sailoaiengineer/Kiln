@@ -22,6 +22,7 @@ async function load(projectId, hooks) {
   } catch (e) {
     console.error('[extensions]', e);
     hostError = `Extensions could not start: ${e.message}`;
+    document.getElementById('vs-root')?.remove(); // a half-started workbench would sit over Kiln's editor
     return import('../editor.js');
   }
 }
