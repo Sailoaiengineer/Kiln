@@ -1,6 +1,6 @@
 // Module: sync. y-websocket compatible Yjs server on /yjs/<docName> plus in-process doc services for other modules.
 // Doc names: project:<id> (files map of Y.Text) and scene:<id>. One in-memory Y.Doc per name, persisted to yjs_docs.
-import { projectFiles } from '../../lib/project-files.js';
+import { projectFiles, watchProjectFiles } from '../../lib/project-files.js';
 import * as Y from 'yjs';
 import * as syncProtocol from 'y-protocols/sync';
 import * as awarenessProtocol from 'y-protocols/awareness';
@@ -166,6 +166,8 @@ export default {
     const rooms = new Map(); // name -> { name, doc, awareness, conns, dirtySince, saveTimer, unloadTimer, holdUntil }
     const loading = new Map(); // name -> load promise, so concurrent first loads share one
     const listeners = new Map(); // name -> Set<fn(update, origin)>
+    const fileListeners = new Map(); // project doc name -> Set<fn(paths | null)>, see onFilesChanged
+    const tellFiles = (name, paths) => { for (const fn of fileListeners.get(name) ?? []) { try { fn(paths); } catch (e) { ctx.log('error', e); } } };
     const docHooks = { load: new Set(), unload: new Set() }; // fn(name, doc), before a doc is destroyed (history flushes here)
     const runHooks = (set, name, doc) => { for (const fn of set) { try { fn(name, doc); } catch (e) { ctx.log('error', e); } } };
     const conns = new Set();
@@ -258,8 +260,10 @@ export default {
               try { fn(update, origin); } catch (e) { ctx.log('error', e); }
             }
           });
+          if (name.startsWith('project:')) watchProjectFiles(doc, (paths) => tellFiles(name, paths), () => fileListeners.get(name)?.size > 0);
           rooms.set(name, room);
           runHooks(docHooks.load, name, doc);
+          tellFiles(name, null); // the stored state may differ from what listeners last saw
           if (repaired) markDirty(room);
           return room;
         })().finally(() => loading.delete(name)));
@@ -393,6 +397,20 @@ export default {
         if (!listeners.has(name)) listeners.set(name, new Set());
         listeners.get(name).add(fn);
         return () => listeners.get(name)?.delete(fn);
+      },
+      // For the extension mirror: the project's file paths, with each text read only when asked for.
+      async fileView(projectId) {
+        const files = new Map();
+        for (const [path, t] of projectFiles(await getDoc(`project:${projectId}`))) if (t instanceof Y.Text) files.set(path, t);
+        return { size: files.size, keys: () => files.keys(), has: (path) => files.has(path), text: (path) => files.get(path)?.toString() };
+      },
+      // fn(paths) after each change to the project's files: the paths whose text, existence or name changed, or null when
+      // unknown (first change after listening, or the doc was loaded again), meaning any file may have changed.
+      onFilesChanged(projectId, fn) {
+        const name = `project:${projectId}`;
+        if (!fileListeners.has(name)) fileListeners.set(name, new Set());
+        fileListeners.get(name).add(fn);
+        return () => fileListeners.get(name)?.delete(fn);
       },
       onDocLoad(fn) { docHooks.load.add(fn); },
       onDocUnload(fn) { docHooks.unload.add(fn); },

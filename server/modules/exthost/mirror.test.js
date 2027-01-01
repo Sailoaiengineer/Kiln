@@ -127,3 +127,107 @@ test('disk edits still arrive by themselves after a deleted folder was restored'
   for (let i = 0; i < 60 && !s.doc.has('later.txt'); i++) await new Promise((r) => setTimeout(r, 50));
   assert.equal(s.doc.get('later.txt'), 'late');
 });
+
+// A sync service like the real one: a Y.Doc, per-path change notices, texts read only when asked. The watcher is a fake that
+// the test fires by hand (or never), so each test decides exactly what the mirror hears.
+async function live(t, files, { scanEveryMs } = {}) {
+  const Y = await import('yjs');
+  const { projectFiles, watchProjectFiles } = await import('../../lib/project-files.js');
+  const dir = await mkdtemp(join(tmpdir(), 'kiln-mirror-'));
+  const ydoc = new Y.Doc(), map = ydoc.getMap('files');
+  for (const [p, s] of Object.entries(files)) map.set(p, new Y.Text(s));
+  const textReads = [];
+  const sync = {
+    fileView: async () => {
+      const v = projectFiles(ydoc);
+      return { size: v.size, keys: () => v.keys(), has: (p) => v.has(p), text: (p) => { textReads.push(p); return v.get(p)?.toString(); } };
+    },
+    getProjectFiles: async () => { throw new Error('the whole project should not be read'); },
+    writeFile: async (_p, path, text) => { ydoc.transact(() => { const y = map.get(path); if (y) { y.delete(0, y.length); y.insert(0, text); } else map.set(path, new Y.Text(text)); }); },
+    deleteFile: async (_p, path) => { map.delete(path); },
+    onFilesChanged: (_id, fn) => watchProjectFiles(ydoc, fn),
+    onDocUpdate: () => { throw new Error('not used when change notices exist'); },
+  };
+  let fire = null;
+  const watch = (_root, _opts, fn) => { fire = fn; return { close() {}, on() {} }; };
+  const stateFile = join(dir, 'state.json');
+  const m = await createMirror({ root: join(dir, 'p'), stateFile, projectId: 'x', sync, watch, scanEveryMs });
+  t.after(async () => { await m.close(); await rm(dir, { recursive: true, force: true, maxRetries: 5 }); });
+  await new Promise((r) => setTimeout(r, 20));
+  await m.settle(); // the pass some notices asked for while the first one ran
+  const at = (p) => join(dir, 'p', p);
+  const text = (p) => map.get(p)?.toString();
+  const edit = (p, s) => ydoc.transact(() => { const y = map.get(p); y.delete(0, y.length); y.insert(0, s); });
+  const fs = await import('node:fs/promises');
+  const mtimes = async () => Object.fromEntries(await Promise.all(Object.keys(files).map(async (p) => [p, (await fs.stat(at(p))).mtimeMs])));
+  return { m, at, text, edit, map, textReads, stateFile, mtimes, fire: (name) => fire('change', name) };
+}
+
+test('a watcher event for one file: only that file is read and synced', async (t) => {
+  const s = await live(t, { 'a.txt': 'one', 'b.txt': 'two', 'src/c.txt': 'three' });
+  const before = s.m.stats();
+  await writeFile(s.at('src/c.txt'), 'changed'); s.fire(join('src', 'c.txt')); // the OS separator, as fs.watch gives it
+  await s.m.settle();
+  const after = s.m.stats();
+  assert.equal(s.text('src/c.txt'), 'changed');
+  assert.equal(after.full, before.full, 'no full pass');
+  assert.equal(after.paths, 1);
+  assert.equal(after.diskReads - before.diskReads, 1);
+});
+
+test('a watcher event without a file name runs a full pass', async (t) => {
+  const s = await live(t, { 'a.txt': 'one', 'b.txt': 'two' });
+  const before = s.m.stats();
+  await writeFile(s.at('b.txt'), 'changed'); s.fire(null);
+  await s.m.settle();
+  assert.equal(s.m.stats().full, before.full + 1);
+  assert.equal(s.text('b.txt'), 'changed');
+});
+
+test('a Kiln edit to one file writes only that file and reads no other text', async (t) => {
+  const s = await live(t, { 'a.txt': 'one', 'b.txt': 'two', 'c.txt': 'three' });
+  const times = await s.mtimes(), before = s.m.stats();
+  s.textReads.length = 0;
+  s.edit('b.txt', 'typed');
+  await s.m.settle();
+  const after = s.m.stats();
+  assert.equal(await readFile(s.at('b.txt'), 'utf8'), 'typed');
+  assert.equal(after.full, before.full, 'no full pass');
+  assert.equal(after.diskWrites - before.diskWrites, 1);
+  assert.deepEqual([...new Set(s.textReads)], ['b.txt'], 'no other doc text was read');
+  const now = await s.mtimes();
+  assert.equal(now['a.txt'], times['a.txt']); assert.equal(now['c.txt'], times['c.txt']);
+});
+
+test('the state file is not written again when nothing changed', async (t) => {
+  const s = await live(t, { 'a.txt': 'one' });
+  const { mtimeMs } = await (await import('node:fs/promises')).stat(s.stateFile);
+  const before = s.m.stats();
+  await s.m.flush(); s.fire('a.txt'); await s.m.settle();
+  assert.equal(s.m.stats().stateWrites, before.stateWrites);
+  assert.equal((await (await import('node:fs/promises')).stat(s.stateFile)).mtimeMs, mtimeMs);
+  s.edit('a.txt', 'two'); await s.m.settle();
+  assert.equal(s.m.stats().stateWrites, before.stateWrites + 1);
+});
+
+test('the periodic scan catches a disk change the watcher never reported', async (t) => {
+  const s = await live(t, { 'a.txt': 'one', 'b.txt': 'two' }, { scanEveryMs: 50 });
+  await writeFile(s.at('a.txt'), 'missed'); await writeFile(s.at('new.txt'), 'new'); // no fire(): the watcher missed both
+  for (let i = 0; i < 100 && (s.text('a.txt') !== 'missed' || s.text('new.txt') !== 'new'); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(s.text('a.txt'), 'missed'); assert.equal(s.text('new.txt'), 'new');
+  await rm(s.at('b.txt')); // a delete is seen by the scan too, and still needs two passes
+  for (let i = 0; i < 100 && s.map.has('b.txt'); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(s.map.has('b.txt'), false);
+});
+
+test('incremental passes keep the merge rules: conflicts, deletes, folder events', async (t) => {
+  const s = await live(t, { 'a.txt': 'one', 'd/x.txt': 'x', 'd/y.txt': 'y' });
+  s.edit('a.txt', 'mine'); await writeFile(s.at('a.txt'), 'theirs'); s.fire('a.txt'); await s.m.settle();
+  assert.equal(s.text('a.txt'), 'mine'); assert.equal(await readFile(s.at('a.txt'), 'utf8'), 'mine');
+  await rm(s.at('d'), { recursive: true }); s.fire('d'); await s.m.settle();
+  assert.equal(s.map.has('d/x.txt'), true, 'one pass is not enough for a delete');
+  await new Promise((r) => setTimeout(r, 250)); await s.m.settle();
+  assert.equal(s.map.has('d/x.txt'), false); assert.equal(s.map.has('d/y.txt'), false);
+  s.map.delete('a.txt'); await s.m.settle();
+  assert.equal(existsSync(s.at('a.txt')), false, 'a Kiln delete removes the disk file');
+});

@@ -80,3 +80,36 @@ npm run desktop
 ```
 
 This uses the real Kiln profile and creates `Kiln Projects` in the home folder. For a throwaway profile, use the test driver `desktop/test-e2e/drive.mjs`. It uses `<work folder>\fixture` as its test extension if that exists, and otherwise copies in `desktop/test-e2e/test-extension`.
+
+## Faster folder sync (branch mirror-incremental)
+
+Branched from `extensions` at 1af35ef. Not pushed. The project <-> folder mirror (`server/modules/exthost/mirror.js`) used to read, stringify and hash every file on both sides on every pass, and a pass ran after every keystroke-save (the workbench autosaves every 300 ms). It now looks only at the paths that changed.
+
+What changed:
+- The folder watcher's file names (backslashes turned into `/`) and a new doc-side notice name the dirty paths. `sync` gained two services, `fileView(projectId)` (paths, texts read only when asked for) and `onFilesChanged(projectId, fn)` (paths whose text, existence or name changed; `null` when unknown). They are built on `watchProjectFiles` in `server/lib/project-files.js`. Nothing else in `sync` changed.
+- Caches: disk `{size, mtimeMs, inode, hash}` per path, and the doc text's hash per path (dropped by every notice for that path). A file changed in the last 2 s is always read again, because a second write can keep the same mtime.
+- A full pass still runs at start, on a watcher event with no file name (overflow), a watcher error, a notice with no paths (doc reloaded), a deleted root folder, whenever a synced file is gone from disk (so the emptied/swapped folder check and the two-pass delete work as before), and when two names differ only by case.
+- Safety net: every 60 s the folder is walked and stat-ed (no reads). A file whose stat the cache has not seen is passed incrementally; a file gone means a full pass. It does not load the project doc unless something changed, so idle docs still unload.
+- The state file is written only when its text changed.
+- The merge rules are the same: three-way by hash, Kiln wins a conflict and the disk text goes to Version History, an edit beats a delete, a disk delete needs two passes, private and unstorable files as before. `flush()` is still a full pass; a sync without `onFilesChanged` (test fakes) works as before.
+
+Measured in the cloud session (Linux, Node 22, real mirror.js, a real Y.Doc and the real fs.watch, 2,000 files x 8 KB; the benchmark script is not in the repo). "Busy" is main-thread time (event loop utilisation):
+
+| | before | after |
+|---|---|---|
+| typing: 20 one-letter edits, 300 ms apart (main thread busy) | 4,089 ms of 7.5 s | 187 ms |
+| one disk edit: in the project after | 433 ms (674 ms busy) | 159 ms (16 ms busy, mostly the 150 ms debounce) |
+| 2,000 disk edits: all in the project after | 1,695 ms (1,380 ms busy) | 1,088 ms (821 ms busy) |
+| full pass, nothing changed | ~380 ms | ~90 ms |
+| whole-project reads (getProjectFiles) during typing | 19 | 0 |
+
+Risks:
+- A missed watcher event for a file whose size and mtime did not change is not seen (same limit as git). The 2 s rule covers the usual case of two quick saves.
+- The doc side trusts the change notices. A doc changed with no notice (only possible while it is not loaded) is covered by the `null` notice sent on every load.
+- The periodic scan costs one walk and a stat per file each minute (about 30-60 ms for 2,000 files).
+
+To check on Windows:
+- `fs.watch` recursive gives `src\a.txt`: edit a file in VS Code's view and in Notepad, and check it shows in Kiln within a second; type in Kiln and check the disk file follows.
+- Rename a folder in Explorer, delete a folder, and rename `readme.md` to `README.md`: each should end as before (the case rename runs a full pass).
+- `git checkout` of another branch in the project folder (many events at once): should settle to the same files on both sides.
+- Leave Kiln idle for a few minutes with the folder open and check Task Manager shows no steady CPU use.

@@ -684,3 +684,25 @@ test('writeFile changes only the differing part and keeps emoji whole', async ()
     assert.ok(updates.length === 1 && updates[0] < 200, 'a one-letter change is a small update');
   } finally { await t.close(); }
 });
+
+test('onFilesChanged names the changed paths, and fileView reads only the texts asked for', async () => {
+  const t = await boot();
+  try {
+    const { pid } = setupProject(t.ctx);
+    const { sync } = t.ctx.services;
+    await sync.writeFile(pid, 'a.txt', 'one'); await sync.writeFile(pid, 'b.txt', 'two');
+    const seen = [];
+    const off = sync.onFilesChanged(pid, (paths) => seen.push(paths && [...paths].sort()));
+    await sync.writeFile(pid, 'a.txt', 'ONE'); // a text edit before anything was known still names its path
+    await sync.writeFile(pid, 'c.txt', 'new'); await sync.deleteFile(pid, 'b.txt');
+    const doc = await sync.getDoc(`project:${pid}`);
+    doc.transact(() => doc.getMap('files').get('c.txt').setAttribute('kilnPath', 'd/c.txt')); // a rename names both paths
+    assert.deepEqual(seen, [['a.txt'], ['c.txt'], ['b.txt'], ['c.txt', 'd/c.txt']]);
+    const view = await sync.fileView(pid);
+    assert.deepEqual([...view.keys()].sort(), ['a.txt', 'd/c.txt']);
+    assert.equal(view.size, 2); assert.equal(view.has('b.txt'), false);
+    assert.equal(view.text('a.txt'), 'ONE'); assert.equal(view.text('b.txt'), undefined);
+    off(); await sync.writeFile(pid, 'a.txt', 'x');
+    assert.equal(seen.length, 4, 'no notices after off()');
+  } finally { await t.close(); }
+});

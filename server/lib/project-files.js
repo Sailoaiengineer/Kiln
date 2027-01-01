@@ -37,3 +37,32 @@ export function projectFiles(doc) {
   };
   return view;
 }
+
+// Calls fn(paths) after each transaction that changed files: the paths whose text, existence or name changed, or null when
+// that can't be told (names changed before anything was known). active() false stops the work while nobody listens.
+export function watchProjectFiles(doc, fn, active = () => true) {
+  const raw = doc.getMap('files');
+  let known = null; // Y.Text -> path, as projectFiles names them
+  const snapshot = () => new Map([...projectFiles(doc)].map(([path, text]) => [text, path]));
+  const handler = (events) => {
+    if (!active()) { known = null; return; }
+    const changed = new Set();
+    const renamed = events.some((e) => e.target === raw || e.keysChanged.size); // added, deleted or renamed files
+    if (!known || renamed) {
+      const before = known;
+      known = snapshot(); // after the change: the same naming as before it when only texts changed
+      if (!before && renamed) return fn(null);
+      if (before) for (const [text, path] of known) if (before.get(text) !== path) changed.add(path);
+      if (before) for (const [text, path] of before) if (known.get(text) !== path) changed.add(path);
+    }
+    for (const e of events) {
+      if (e.target === raw) continue;
+      const path = known.get(raw.get(e.path[0]));
+      if (path === undefined) { known = null; return fn(null); }
+      changed.add(path);
+    }
+    if (changed.size) fn([...changed]);
+  };
+  raw.observeDeep(handler);
+  return () => raw.unobserveDeep(handler);
+}
