@@ -20,7 +20,7 @@ import { guessLanguage } from './run/guess-language.js';
 import { createChatStore } from './chat/store.js';
 import { mountChatView, attachChat, paintChatBadge } from './chat/chat-view.js';
 import { chatMode } from './chat/notify.js';
-import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, monacoIdFor, suggestedName, nameToSave, websitePage, runnableLanguage, notRunnableText, pickOrder } from './run/unsaved.js';
+import { isUntitled, unsavedRunPlan, effectiveLanguage, extensionFor, modelLanguageFor, languageForModel, languageChoices, suggestedName, nameToSave, websitePage, runnableLanguage, notRunnableText, pickOrder } from './run/unsaved.js';
 import { mountPreview } from './run/preview.js';
 import './shell/shell.css';
 import './shell/dialogs.css';
@@ -341,6 +341,8 @@ async function loadEditor() {
     onViewOpened(id) { vsView = vsViews.some((v) => v.id === id) ? id : null; if (S.leftPane !== 'extensions') showView('extensions'); else markRail(); },
     onError: (msg) => toast(msg, 'triangle-alert'),
     onNewFile: () => newTextFile(),
+    onPickLanguage: (path) => pickUntitledLanguage(path, 'Pick a language, or type to search', true),
+    onModelLanguage: (path, id) => untitledLanguagePicked(path, id),
   });
   vsOn = !!ed.commands;
   $('#shell').classList.toggle('vs-on', vsOn);
@@ -549,13 +551,21 @@ let langData = null; // GET /api/run/languages, once loaded
 const serverLanguages = () => (langData ? Promise.resolve(langData) : get('/api/run/languages').then((l) => (langData = l)));
 const guessOf = (path) => guessLanguage((P && filesMap(P.proj.doc).get(path)?.toString()) ?? '');
 const untitledLanguage = (path) => effectiveLanguage(unsavedLang.get(path), guessOf(path));
-const languageName = (id) => (!id ? 'Plain Text' : id === 'html' ? 'HTML' : langData?.find((l) => l.id === id)?.name ?? id);
+const languageName = (id) => (!id ? 'Plain Text' : id === 'html' ? 'HTML' : langData?.find((l) => l.id === id)?.name ?? languageChoices([]).find((l) => l.id === id)?.name ?? id);
 // The status bar and the colours show the language the tab runs as: its pick, else a sure guess.
 // path: the file the language is for. With VS Code's editor a new file becomes S.active only once VS Code has opened it.
 function applyUntitledLanguage(path = S.active) {
   updateStatusBar();
   if (!P || !isUntitled(path)) return;
-  ed?.setModelLanguage(path, monacoIdFor(extensionFor(untitledLanguage(path), langData)));
+  ed?.setModelLanguage(path, modelLanguageFor(untitledLanguage(path), langData));
+}
+// A language picked for an Untitled file in VS Code's own list (status bar) is kept as if picked in Kiln's.
+function untitledLanguagePicked(path, modelId) {
+  if (!P || !isUntitled(path)) return;
+  const id = languageForModel(modelId, langData);
+  if (id === (unsavedLang.get(path) ?? null)) return;
+  if (id) unsavedLang.set(path, id); else unsavedLang.delete(path);
+  updateStatusBar();
 }
 let untitledTimer = 0;
 // Typing can change the guessed language, so the status bar and colours follow after a short pause.
@@ -564,12 +574,12 @@ function untitledTyped() {
   clearTimeout(untitledTimer);
   untitledTimer = setTimeout(applyUntitledLanguage, 300);
 }
-// "Which language is this?" list: the languages the server runs. Resolves to the id picked for the tab, or null.
+// "Which language is this?" list: every language Kiln knows; the ones Run cannot run say so. Resolves to the id picked for the tab, or null.
 async function pickUntitledLanguage(path, placeholder = 'Which language is this?', plain = false) {
   try { await serverLanguages(); } catch (e) { toast(`Languages unavailable: ${e.message}`, 'triangle-alert'); return null; }
   const id = await new Promise((resolve) => quickPick({
     placeholder,
-    items: [...(plain ? [{ label: 'Plain Text', desc: '', run: () => resolve(null) }] : []), ...pickOrder([{ id: 'html', name: 'HTML (website)' }, ...langData], guessOf(path)?.id).map((l) => ({ label: l.name, desc: l.available === false ? 'not installed' : '', run: () => resolve(l.id) }))],
+    items: [...(plain ? [{ label: 'Plain Text', desc: '', run: () => resolve(null) }] : []), ...pickOrder(languageChoices(langData), guessOf(path)?.id).map((l) => ({ label: l.name, desc: !l.runs ? 'colours only, no Run' : l.available === false ? 'not installed' : '', run: () => resolve(l.id) }))],
     onClose: () => resolve(null),
   }));
   if (id) { unsavedLang.set(path, id); applyUntitledLanguage(path); }
@@ -585,12 +595,14 @@ async function resolveRun(path) {
   const page = websitePageFor(path);
   if (page) { openPreview(page); return null; }
   if (!isUntitled(path)) return {};
-  let plan = unsavedRunPlan(unsavedLang.get(path), guessOf(path));
+  await serverLanguages().catch(() => {});
+  let plan = unsavedRunPlan(unsavedLang.get(path), guessOf(path), langData);
   if (plan.action === 'ask') {
     const id = await pickUntitledLanguage(path);
     if (!id) return null;
-    plan = unsavedRunPlan(id, null);
+    plan = unsavedRunPlan(id, null, langData);
   }
+  if (plan.action === 'cant') { toast(`Kiln can’t run ${languageName(unsavedLang.get(path))}. Pick another language from the status bar to run it.`, 'info'); return null; }
   if (plan.action === 'save') { saveAs(path, 'Name this website so the preview can open it. Use index.html or any free name.', (to) => { if (/\.html?$/i.test(to)) openPreview(to); }); return null; }
   return { language: plan.language };
 }
