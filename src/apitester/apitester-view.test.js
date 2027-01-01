@@ -73,3 +73,15 @@ test('not a folder on This computer: it says so; a Viewer cannot send', async ()
   const v = setup({ canEdit: false }); v.view.render(); await tick();
   assert.match(v.host.innerHTML, /data-ap="send" disabled/);
 });
+
+test('switching projects forgets the saved pick, so Delete cannot remove a same-named request of the new project', async () => {
+  let id = 'p1';
+  const host = { innerHTML: '', addEventListener: (t, f) => { host[t] = f; }, removeEventListener: () => {}, querySelector: () => null };
+  const api = { get: async () => ({ requests: [{ name: 'health', method: 'GET', url: 'http://x/', headers: [], body: '' }] }), post: async () => ({ requests: [] }) };
+  const view = mountApiTester(host, { api, project: () => ({ id, linked: true, canEdit: true }) });
+  view.render(); await tick();
+  host.change({ target: { dataset: { ap: 'pick' }, value: 'health' } }); await tick();
+  assert.match(host.innerHTML, /data-ap="delete" >/);
+  id = 'p2'; view.render();
+  assert.match(host.innerHTML, /data-ap="delete" disabled/);
+});

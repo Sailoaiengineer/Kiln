@@ -15,7 +15,7 @@ export function mountApiTester(host, { project, api }) {
   function render() {
     const p = project();
     if (!p?.linked) { host.innerHTML = '<p class="ap-empty">The API tester works for a folder opened on This computer. Open a folder to use it.</p>'; S.forId = null; return; }
-    if (S.forId !== p.id) { S.forId = p.id; S.saved = []; S.res = null; S.error = ''; loadSaved(); }
+    if (S.forId !== p.id) { S.forId = p.id; S.saved = []; S.pick = ''; S.res = null; S.error = ''; loadSaved(); } // the last project's saved pick must not delete a same-named one here
     const edit = p.canEdit && !S.busy;
     host.innerHTML = `<div class="ap">
       <div class="ap-bar">
@@ -75,9 +75,11 @@ export function mountApiTester(host, { project, api }) {
     let req;
     try { req = request(); } catch (e) { S.error = e.message; S.res = null; render(); return; }
     S.busy = true; S.error = ''; render();
-    try { S.res = await api.post(`/api/folder/${p.id}/http/send`, req); S.view = 'body'; }
-    catch (e) { S.error = e.message; S.res = null; }
-    S.busy = false; render();
+    let res = null, error = '';
+    try { res = await api.post(`/api/folder/${p.id}/http/send`, req); } catch (e) { error = e.message; }
+    S.busy = false;
+    if (S.forId === p.id) { S.res = res; S.error = error; if (res) S.view = 'body'; } // an answer for a project left meanwhile is dropped
+    render();
   }
 
   async function saveNow() {

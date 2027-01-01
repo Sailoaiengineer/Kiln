@@ -298,8 +298,10 @@ export function mountHistory(host, deps) {
     if (!open) lastFocus = document.activeElement; // re-opening while open must not remember the drawer itself
     open = true;
     root.hidden = false;
-    if (path !== S.path) {
-      S.path = path; S.versions = null; S.selId = null; S.confirming = false; S.opError = ''; S.diffError = '';
+    const pid = deps.projectId();
+    if (pid !== S.pid) { S.deleted = null; S.deletedError = ''; S.delOpError = ''; }
+    if (path !== S.path || pid !== S.pid) { // the same path in another project is another file
+      S.path = path; S.pid = pid; S.versions = null; S.selId = null; S.confirming = false; S.opError = ''; S.diffError = '';
     }
     if (!path) S.tab = 'deleted'; // no file to show history for, so offer the deleted files
     unwatch?.();

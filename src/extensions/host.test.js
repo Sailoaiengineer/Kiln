@@ -205,3 +205,12 @@ test('a picked theme comes back after a restart, and only for its own extension'
     if (before) Object.defineProperty(globalThis, 'localStorage', before); else delete globalThis.localStorage;
   }
 });
+
+test('teardown while a load is in flight (VS Code\'s editor took over) starts nothing afterwards', async () => {
+  const { host, log } = setup({ list: [TODO], code: { 'kiln.todo-tree': 'x' }, files: new Map(), active: { path: null } });
+  const p = host.load('p1');
+  host.teardown();
+  await p;
+  assert.equal(log.frames.length, 0);
+  assert.equal(host.list().length, 0);
+});

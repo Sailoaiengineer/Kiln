@@ -46,8 +46,8 @@ export function createExtensionHost({ api, env, frameHost = () => null, onChange
 
   // Loads the project's extensions from the server and starts the ones that are on and allowed.
   async function load(projectId) {
-    const seq = ++loadSeq;
     if (projectId !== pid) teardown();
+    const seq = ++loadSeq;
     pid = projectId;
     if (!projectId) return;
     const res = await api.get(`/api/projects/${projectId}/extensions`).catch((e) => { env.toast?.(`Extensions unavailable: ${e.message}`, 'triangle-alert'); return null; });
@@ -276,6 +276,7 @@ export function createExtensionHost({ api, env, frameHost = () => null, onChange
   }
 
   function teardown() {
+    loadSeq++; // a load still in flight must not bring the list back (VS Code's editor tears Kiln's extensions down while one runs)
     for (const id of [...frames.keys()]) deactivate(id);
     items = new Map();
     clearTimeout(notifyTimer);

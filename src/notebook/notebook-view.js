@@ -227,7 +227,7 @@ function mountView(s, host, monaco, { canEdit, toast }) {
 
   function cellHtml(c, i) {
     const run = s.running.has(c.id);
-    const count = c.cell_type === 'code' ? `[${run ? '*' : c.execution_count ?? ' '}]` : '';
+    const count = c.cell_type === 'code' ? `[${run ? '*' : esc(c.execution_count ?? ' ')}]` : ''; // from the file: escaped
     const md = c.cell_type === 'markdown' && !editing.has(c.id);
     return `<div class="nb-cell nb-${c.cell_type} ${selected === c.id ? 'sel' : ''}" data-id="${esc(c.id)}" tabindex="-1">
       <div class="nb-gutter">
