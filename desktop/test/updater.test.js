@@ -344,6 +344,42 @@ test('createUpdater: Later installs nothing; a bad download shows an error and r
   }
 });
 
+test('createUpdater: with afterQuit the installer starts only once Kiln has closed; Later at the last step is Later', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'kiln-update-'));
+  try {
+    const e = fakeElectron({ responses: [0, 0, 0, 0] });
+    const sp = fakeSpawn();
+    const queued = [];
+    const base = { ...e, getSettings: () => ({}), platform: 'win32', isPackaged: true, repo: REPO, tempDir: dir, fetchImpl: fakeGitHub().fetchImpl, spawnImpl: sp.spawnImpl, afterQuit: (fn) => queued.push(fn) };
+    const u = createUpdater(base);
+    assert.equal((await u.check()).status, 'installing');
+    assert.deepEqual(e.quits, ['installing Kiln 0.5.0']);
+    assert.equal(sp.calls.length, 0, 'nothing runs while Kiln still holds its files');
+    assert.equal(queued.length, 1);
+    // The quit was cancelled (unsaved changes: Stay) and the person asks again: still one installer.
+    assert.equal((await u.check()).status, 'installing');
+    assert.equal(queued.length, 1);
+    await queued[0]();
+    assert.equal(sp.calls.length, 1);
+    assert.deepEqual(sp.calls[0].args, INSTALLER_ARGS);
+
+    const failing = fakeElectron({ responses: [0, 0] });
+    const q2 = [];
+    const bad = fakeSpawn({ fail: () => Object.assign(new Error('gone'), { code: 'ENOENT' }) });
+    await createUpdater({ ...base, ...failing, spawnImpl: bad.spawnImpl, afterQuit: (fn) => q2.push(fn) }).check();
+    await q2[0]();
+    assert.equal(failing.dialogs.at(-1).type, 'error');
+    assert.match(failing.dialogs.at(-1).detail, /gone/);
+
+    const later = fakeElectron({ responses: [0, 1] });
+    const r = await createUpdater({ ...base, ...later }).check();
+    assert.equal(r.status, 'later');
+    assert.deepEqual(later.quits, []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('createUpdater: up to date, other platforms and development copies', async () => {
   const same = fakeElectron({ version: '0.5.0' });
   const base = { getSettings: () => ({}), repo: REPO, fetchImpl: fakeGitHub().fetchImpl, spawnImpl: fakeSpawn().spawnImpl };

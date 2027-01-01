@@ -7,7 +7,8 @@
 //      the version, the installer's file name, its sha512 (base64) and its size.
 //   3. If that version is newer than app.getVersion(), offer it. On the person's click, download the
 //      installer to a temp folder, check its size and sha512, and refuse it if either differs.
-//   4. Start the installer with `/S --updated --force-run` and quit Kiln. The NSIS installer that
+//   4. Quit Kiln and, once its windows and local server have closed (afterQuit), start the installer with
+//      `/S --updated --force-run`. The NSIS installer that
 //      electron-builder makes then updates in place (asking Windows for permission when Kiln is
 //      installed for all users) and starts Kiln again.
 //
@@ -376,11 +377,16 @@ export function launchInstaller(file, { spawnImpl = spawn, args = INSTALLER_ARGS
 // Wires the check to Electron's dialogs. Everything Electron-specific is passed in, so tests can fake it.
 //   getSettings(): the settings object (reads and writes settings.updates); persist(): saves it.
 //   quit(reason): quits Kiln (main.js's quit, which closes the local server first).
+//   afterQuit(fn): runs fn once Kiln has closed its windows and the local server, just before it exits. The installer
+//   starts there, so it never replaces files that Kiln or the extension engine's node.exe still hold, and a quit the
+//   person cancels (unsaved changes: Stay) starts no installer under them; the update then runs at the next quit.
+//   Without afterQuit the installer starts at once, before the quit.
 export function createUpdater({
-  app, dialog, shell, getWindow = () => null, getSettings, persist = () => {}, quit, log = () => {},
+  app, dialog, shell, getWindow = () => null, getSettings, persist = () => {}, quit, log = () => {}, afterQuit,
   platform = process.platform, isPackaged = true, repo, tempDir, fetchImpl = globalThis.fetch, spawnImpl = spawn, now = () => Date.now(),
 }) {
   let busy = false;
+  let installQueued = false; // an installer waits for the quit (afterQuit)
   const win = () => {
     const w = getWindow();
     return w && !w.isDestroyed?.() ? w : null;
@@ -427,9 +433,23 @@ export function createUpdater({
       defaultId: 0,
       cancelId: 1,
     });
-    if (response !== 0) return;
-    await launchInstaller(dest, { spawnImpl });
+    if (response !== 0) return false;
+    if (!afterQuit) {
+      await launchInstaller(dest, { spawnImpl });
+    } else if (!installQueued) {
+      installQueued = true;
+      afterQuit(async () => {
+        try {
+          await launchInstaller(dest, { spawnImpl });
+          log('update: installer started', dest);
+        } catch (err) {
+          log('update: the installer could not be started:', err.message);
+          await dialog.showMessageBox({ type: 'error', title: 'Kiln', message: 'The Kiln update could not be started.', detail: `${err.message}\n\nThe installer is at ${dest}. Kiln will close; start Kiln again from the Start menu.`, buttons: ['OK'] });
+        }
+      });
+    }
     quit(`installing Kiln ${found.version}`);
+    return true;
   }
 
   // quiet: the check at start. It says nothing unless an update is there, and never installs by itself.
@@ -478,7 +498,7 @@ export function createUpdater({
         return { status: 'page', found };
       }
       if (choice !== 'Download and install') return { status: 'later', found };
-      await install(found);
+      if (!(await install(found))) return { status: 'later', found };
       return { status: 'installing', found };
     } catch (err) {
       progress(-1);
