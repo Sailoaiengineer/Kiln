@@ -140,6 +140,34 @@ test('reconnects after the server drops the socket, and resyncs what it missed',
   }
 });
 
+test('an edit made offline survives releasing the doc: it reaches the server on reconnect', async () => {
+  const t1 = await tab(), t2 = await tab();
+  const sockets = [];
+  const keep = (req, socket) => sockets.push(socket);
+  server.on('upgrade', keep);
+  useToken(alice.token);
+  const a = t1.openDoc(docName);
+  try {
+    await a.whenSynced;
+    const [aSocket] = sockets.splice(0);
+    aSocket.destroy();
+    await waitFor(() => a.status() === 'offline');
+    createFile(a.doc, 'offline-then-closed.js', 'kept');
+    a.release(); // e.g. the person switched project while offline
+    useToken(bob.token);
+    const b = t2.openDoc(docName);
+    try {
+      await waitFor(() => readFile(b.doc, 'offline-then-closed.js') === 'kept', 8000);
+    } finally { b.release(); }
+    const c = t1.openDoc(docName); // drained and destroyed once delivered: a fresh doc
+    assert.notEqual(c.doc, a.doc);
+    c.release();
+  } finally {
+    server.off('upgrade', keep);
+    useToken(alice.token);
+  }
+});
+
 test('a non-member is denied (close 4403) and is not retried', async () => {
   const t = await tab();
   useToken(eve.token);
